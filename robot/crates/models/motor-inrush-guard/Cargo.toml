@@ -1,0 +1,19 @@
+[package]
+name = "motor-inrush-guard"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Rafael Koch <rafael.koch@gmx.net>"]
+description = "HAL-free Motor Inrush Guard: bounds every upward duty change, applies decreases at once and sequences direction reversals"
+repository = "https://github.com/1-rafael-1/explorer-robot"
+
+[lints]
+workspace = true
+
+[features]
+# Host test harness only; the crate itself is always `no_std`.
+std = []
+
+[[test]]
+name = "guard"
+required-features = ["std"]

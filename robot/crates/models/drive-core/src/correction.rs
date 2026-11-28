@@ -47,6 +47,12 @@ const MAX_ITERATIONS: u8 = 15;
 /// Settle wait after the turn stops and after each pulse (ms).
 const SETTLE_MS: u64 = 400;
 /// Starting speed for the first pulse (0-100 %).
+///
+/// The motor driver's Motor Inrush Guard shapes each pulse like any other start
+/// from rest (ADR-0060): a 35 % pulse ramps in at the Duty Slew Limit for about
+/// 65 ms of its 400 ms timeout, losing about 8 % of its motion integral. This
+/// speed and `ITER_TIMEOUT_MS` are retuned only if the iteration count or a
+/// pulse timeout degrades as a result.
 const SPEED_START: u8 = 35;
 /// Speed reduction per iteration.
 const SPEED_STEP: u8 = 2;

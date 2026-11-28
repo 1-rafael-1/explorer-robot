@@ -35,8 +35,8 @@ do not start a precision pass while a calibration report is on screen.
   reason. Add `100` to the regression only with a ≥ 2 A supply.
 - The **discarded warm-up** each boot runs before measuring (see §2) is the same
   20-step raw pair sweep, so it also hits the pair 100 % step and needs the
-  ≥ 2 A supply. It adds roughly 50 s of motion before the calibration or the
-  regression.
+  ≥ 2 A supply. It adds roughly 56 s of motion (≈ 50 s of pair steps plus the
+  ≈ 6 s probe) before the calibration or the regression.
 - Secure the board. For a free-standing test, put the motors on their brackets
   with nothing in the tracks, and keep hands and cables clear of the wheels.
 - Keep the rangefinders covered if the tracks are free-standing: the cover
@@ -134,10 +134,30 @@ corrected-divergence regression. It logs `bench-precision: ...` and one final
 The warm-up is product behaviour, not a bench-only step: **both** the Motor
 Calibration and the Basic Motor Test begin with a discarded 20-step **raw** pair
 sweep (forward and reverse, 10–100 %) that dwells `motor_sweep::WARMUP_DWELL_MS`
-(2 500 ms) per step — `2 500 ms × 20 ≈ 50 s`. It logs each step as
-`motor-warmup: dir=<Forward|Reverse> p=<power>` and then `motor-warmup: complete`;
-grep for `motor-warmup:` to confirm it ran. The results are thrown away: the
-warm-up feeds neither the calibration nor the test or the regression.
+(2 500 ms) per step — `2 500 ms × 20 ≈ 50 s` — followed by a permanent **step
+probe** of about 6 s, so the whole warm-up is ≈ 56 s. It logs each warm-up step as
+`motor-warmup: <Forward|Reverse> <power>%`, each probe phase as
+`motor-warmup: probe <Forward|Reverse> <power>%`, and then
+`motor-warmup: complete`; grep for `motor-warmup:` to confirm it ran. The results
+are thrown away: the warm-up feeds neither the calibration nor the test or the
+regression.
+
+After the twenty steps the probe runs four raw `SetTracksRaw` phases on both
+tracks, with these exact log lines and durations:
+
+1. `motor-warmup: probe Forward 30%` — 1 000 ms
+   (`motor_sweep::WARMUP_PROBE_LOW_MS`);
+2. `motor-warmup: probe Forward 100%` — 2 000 ms
+   (`motor_sweep::WARMUP_PROBE_HIGH_MS`);
+3. `motor-warmup: probe Reverse 30%` — 1 000 ms;
+4. `motor-warmup: probe Reverse 100%` — 2 000 ms,
+
+then brakes. The 30 → 100 % phase in each direction exercises the same-sign step
+that a start from rest does not, and the two `%` values give the AD3 capture a
+known phase boundary: forward then reverse, low then high. The probe respects an
+operator Stop and the floor-drop gate between phases, runs in both Procedures and
+in the measure-phase regression (`run_warm_up(None)` uses a plain timer), and,
+like the twenty steps, feeds neither the calibration nor the test.
 
 Its purpose is to remove the cold low-duty imbalance from the measurement: the
 HIL pass showed cold friction, not rounding, was the dominant low-power effect.
