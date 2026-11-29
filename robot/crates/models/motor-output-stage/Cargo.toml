@@ -1,0 +1,22 @@
+[package]
+name = "motor-output-stage"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Rafael Koch <rafael.koch@gmx.net>"]
+description = "Pure Motor Output Stage: owns the Motor Inrush Guard, the Latched Stop and the caller-supplied elapsed advance"
+repository = "https://github.com/1-rafael-1/explorer-robot"
+
+[lints]
+workspace = true
+
+[dependencies]
+motor-inrush-guard = { path = "../motor-inrush-guard" }
+
+[features]
+# Host test harness only; the crate itself is always `no_std`.
+std = []
+
+[[test]]
+name = "stage"
+required-features = ["std"]

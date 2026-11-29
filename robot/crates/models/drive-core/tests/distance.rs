@@ -446,7 +446,7 @@ fn a_stalled_encoder_fails_after_the_stall_timeout() {
 }
 
 #[test]
-fn a_single_motor_zero_fails_as_an_encoder_anomaly() {
+fn an_asymmetric_start_within_the_grace_is_not_a_fault() {
     let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
     assert_eq!(
@@ -454,16 +454,161 @@ fn a_single_motor_zero_fails_as_an_encoder_anomaly() {
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
 
-    // Left stood still while the right moved 100 counts.
+    // The right track breaks away a sample before the left. Inside the startup
+    // grace this is progress, not an Encoder Anomaly.
     assert_eq!(
         step(&mut intent, 1_040, enc(100, 200, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    // Both tracks have now moved. The accepted sample kept the right track's
+    // 100 counts.
+    assert_eq!(
+        step(&mut intent, 1_060, enc(200, 260, 1_060), yaw(0.0, 1_060)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+    assert_distance_telemetry(
+        intent.cancellation_telemetry(1_060),
+        (0.5260, 0.8417),
+        (100, 160),
+        (5.2604, 5.2604),
+        60,
+    );
+}
+
+#[test]
+fn a_single_motor_zero_after_both_tracks_started_faults() {
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    // Both tracks move once, closing the startup grace.
+    assert_eq!(
+        step(&mut intent, 1_040, enc(200, 200, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    // Now a single track standing still is a genuine anomaly.
+    assert_eq!(
+        step(&mut intent, 1_060, enc(200, 300, 1_060), yaw(0.0, 1_060)),
         IntentAction::Finished
     );
 
     let (fault, telemetry) = failed(intent.outcome());
     assert_eq!(fault, DriveFault::EncoderAnomaly);
     assert_eq!(fault.label(), "EncoderAnomaly");
-    assert_distance_telemetry(telemetry, (0.0, 0.0), (0, 0), (5.2604, 5.2604), 40);
+    assert_distance_telemetry(telemetry, (0.5260, 0.5260), (100, 100), (5.2604, 5.2604), 60);
+}
+
+#[test]
+fn the_catch_up_sample_that_swaps_the_still_track_is_not_a_fault() {
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    // The right track moves first, the left stands still.
+    assert_eq!(
+        step(&mut intent, 1_040, enc(100, 200, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    // On the catch-up sample the left moves and the right stands still. The
+    // grace must still be open: checking the flags after this sample would
+    // close it and fault on the swap.
+    assert_eq!(
+        step(&mut intent, 1_060, enc(200, 200, 1_060), yaw(0.0, 1_060)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_080, enc(300, 300, 1_080), yaw(0.0, 1_080)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    assert_distance_telemetry(
+        intent.cancellation_telemetry(1_080),
+        (1.0521, 1.0521),
+        (200, 200),
+        (5.2604, 5.2604),
+        80,
+    );
+}
+
+#[test]
+fn one_track_never_starting_faults_after_the_grace() {
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    // The left track never moves. Every single-zero sample inside the 500 ms
+    // grace is accepted and keeps the right track's counts.
+    let mut now_ms = 1_040;
+    let mut right = 110;
+    while now_ms < 1_500 {
+        assert_eq!(
+            step(&mut intent, now_ms, enc(100, right, now_ms), yaw(0.0, now_ms)),
+            IntentAction::SetTracks { left: 60, right: 60 }
+        );
+        now_ms += 20;
+        right += 10;
+    }
+
+    // The command was issued at 1 000, so 1 500 is the first sample outside the
+    // grace: a dead encoder must still fault.
+    assert_eq!(
+        step(&mut intent, 1_500, enc(100, right, 1_500), None),
+        IntentAction::Finished
+    );
+
+    let (fault, telemetry) = failed(intent.outcome());
+    assert_eq!(fault, DriveFault::EncoderAnomaly);
+    assert_eq!(fault.label(), "EncoderAnomaly");
+    assert_distance_telemetry(telemetry, (0.0, 1.210), (0, 230), (5.2604, 5.2604), 500);
+}
+
+#[test]
+fn a_mid_leg_single_motor_zero_still_faults() {
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_040, enc(110, 110, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    // Paired progress for well over the grace.
+    let mut now_ms = 1_060;
+    let mut counts = 110;
+    while now_ms <= 2_000 {
+        counts += 10;
+        assert_eq!(
+            step(&mut intent, now_ms, enc(counts, counts, now_ms), yaw(0.0, now_ms)),
+            IntentAction::SetTracks { left: 60, right: 60 }
+        );
+        now_ms += 20;
+    }
+
+    // A single-track zero mid-leg is not a start asymmetry and still faults.
+    assert_eq!(
+        step(&mut intent, 2_020, enc(counts, counts + 10, 2_020), None),
+        IntentAction::Finished
+    );
+
+    let (fault, telemetry) = failed(intent.outcome());
+    assert_eq!(fault, DriveFault::EncoderAnomaly);
+    assert_eq!(fault.label(), "EncoderAnomaly");
+    assert_distance_telemetry(telemetry, (2.5776, 2.5776), (490, 490), (5.2604, 5.2604), 1_020);
 }
 
 #[test]

@@ -764,6 +764,8 @@ dependencies = [
  "link-state",
  "micromath",
  "motor-cal",
+ "motor-inrush-guard",
+ "motor-output-stage",
  "moving_median",
  "nalgebra",
  "nanorand",
@@ -1253,6 +1255,17 @@ name = "motor-cal"
 version = "0.1.0"
 dependencies = [
  "drive-geometry",
+]
+
+[[package]]
+name = "motor-inrush-guard"
+version = "0.1.0"
+
+[[package]]
+name = "motor-output-stage"
+version = "0.1.0"
+dependencies = [
+ "motor-inrush-guard",
 ]
 
 [[package]]

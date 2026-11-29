@@ -65,6 +65,8 @@ dmp-cal = { path = "crates/models/dmp-cal" }
 drive-core = { path = "crates/models/drive-core" }
 drive-geometry = { path = "crates/models/drive-geometry" }
 motor-cal = { path = "crates/models/motor-cal" }
+motor-inrush-guard = { path = "crates/models/motor-inrush-guard" }
+motor-output-stage = { path = "crates/models/motor-output-stage" }
 indicator-led = { path = "crates/models/indicator-led" }
 st7789-async = { path = "crates/drivers/st7789-async" }
 coin-d6 = { path = "crates/drivers/coin-d6" }

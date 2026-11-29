@@ -171,6 +171,24 @@ impl SweepProgress {
 /// How long each warm-up step dwells before the next, in milliseconds.
 pub const WARMUP_DWELL_MS: u64 = 2500;
 
+/// How long each 30 % phase of the warm-up step probe holds, in milliseconds.
+pub const WARMUP_PROBE_LOW_MS: u64 = 1000;
+
+/// How long each 100 % phase of the warm-up step probe holds, in milliseconds.
+pub const WARMUP_PROBE_HIGH_MS: u64 = 2000;
+
+/// The four phases of the warm-up step probe, in order: direction, power
+/// percent and dwell.
+///
+/// Each direction runs a 30 % phase and then a 100 % phase, so the probe
+/// exercises the same-sign 30 → 100 % step that a cold start does not.
+const WARMUP_PROBE_STEPS: [(Direction, u8, u64); 4] = [
+    (Direction::Forward, 30, WARMUP_PROBE_LOW_MS),
+    (Direction::Forward, 100, WARMUP_PROBE_HIGH_MS),
+    (Direction::Reverse, 30, WARMUP_PROBE_LOW_MS),
+    (Direction::Reverse, 100, WARMUP_PROBE_HIGH_MS),
+];
+
 /// Enable both drivers and (re)start the encoder sampler at [`SAMPLE_INTERVAL_MS`].
 ///
 /// [`run_sweep`] calls this before its first step and [`stop_encoders`] after its
@@ -610,13 +628,18 @@ where
     end
 }
 
-/// Run a discarded 20-step raw pair sweep that warms the motors before measuring.
+/// Run a discarded raw pair sweep and step probe that warm the motors before
+/// measuring.
 ///
 /// This mirrors the load of the measured sweep (forward and reverse, 10 to 100 %)
-/// for [`WARMUP_DWELL_MS`] × 20 ≈ 50 s, but it is discarded: nothing here feeds the
-/// calibration or the test. It commands raw `SetTracksRaw` on purpose, so no curve
-/// is applied — the point is to load the drivetrain, not to hit a corrected speed.
-/// The encoder sampler is not started; the measured sweep does that.
+/// for [`WARMUP_DWELL_MS`] × 20 ≈ 50 s, then runs a permanent ≈ 6 s step probe
+/// ([`WARMUP_PROBE_LOW_MS`] + [`WARMUP_PROBE_HIGH_MS`] in each direction), so the
+/// whole warm-up is ≈ 56 s. It is discarded: nothing here feeds the calibration or
+/// the test. It commands raw `SetTracksRaw` on purpose, so no curve is applied —
+/// the point is to load the drivetrain and exercise a 30 → 100 % same-sign step in
+/// both directions, not to hit a corrected speed. Each probe phase logs
+/// `motor-warmup: probe <direction> <power>%` so an AD3 capture can be aligned to
+/// the step. The encoder sampler is not started; the measured sweep does that.
 ///
 /// `claim` is `Some` inside a Procedure, where the Stop latch, the floor-drop gate
 /// and the phase/progress updates apply; it is `None` for the bench regression,
@@ -656,6 +679,35 @@ pub async fn run_warm_up(claim: Option<&Claim>, progress: SweepProgress) -> Swee
                 None => Timer::after(Duration::from_millis(WARMUP_DWELL_MS)).await,
             }
             step_index += 1;
+        }
+    }
+
+    for (direction, power, dwell_ms) in WARMUP_PROBE_STEPS {
+        if let Some(claim) = claim {
+            if claim.is_stop_requested() {
+                return SweepEnd::Stopped;
+            }
+            if perception::is_floor_drop_detected() {
+                return SweepEnd::Aborted(FLOOR_DROP_REASON);
+            }
+            claim.phase("Warm-up probe", Some(progress.percent(TOTAL_STEPS))).await;
+        }
+
+        let signed = signed_speed(direction, power);
+        motor_driver::send_motor_command(MotorCommand::SetTracksRaw {
+            left_speed: signed,
+            right_speed: signed,
+        })
+        .await;
+        info!("motor-warmup: probe {=str} {=u8}%", direction_label(direction), power);
+
+        match claim {
+            Some(claim) => {
+                if claim.wait_or_stop(dwell_ms).await {
+                    return SweepEnd::Stopped;
+                }
+            }
+            None => Timer::after(Duration::from_millis(dwell_ms)).await,
         }
     }
 

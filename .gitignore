@@ -11,6 +11,9 @@ target/
 # scratch files used for handoffs and temp things for my agents
 .scratch/
 
+# Local bench captures: raw scope exports, not reusable setup files
+hardware/testing/captures/
+
 # graphify knowledge-graph output (generated: graph.json, graph.html, report, AST cache)
 graphify-out/
 
