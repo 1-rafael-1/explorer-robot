@@ -198,7 +198,7 @@ fn a_continuous_drive_fails_on_encoder_timeout_without_telemetry() {
 }
 
 #[test]
-fn a_continuous_drive_fails_on_a_single_motor_zero_without_telemetry() {
+fn a_continuous_drive_fails_on_a_single_motor_zero_after_both_tracks_started() {
     let mut intent = Intent::new(continuous(60), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
     assert_eq!(
@@ -206,8 +206,14 @@ fn a_continuous_drive_fails_on_a_single_motor_zero_without_telemetry() {
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
 
+    // Both tracks move once, closing the startup grace.
     assert_eq!(
-        step(&mut intent, 1_040, enc(100, 200, 1_040), yaw(0.0, 1_040)),
+        step(&mut intent, 1_040, enc(200, 200, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    assert_eq!(
+        step(&mut intent, 1_060, enc(200, 300, 1_060), yaw(0.0, 1_060)),
         IntentAction::Finished
     );
 
@@ -215,6 +221,29 @@ fn a_continuous_drive_fails_on_a_single_motor_zero_without_telemetry() {
     assert_eq!(fault, DriveFault::EncoderAnomaly);
     assert_eq!(fault.label(), "EncoderAnomaly");
     assert_eq!(telemetry, CompletionTelemetry::None);
+}
+
+#[test]
+fn a_continuous_drive_accepts_an_asymmetric_start_within_the_grace() {
+    let mut intent = Intent::new(continuous(60), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    // The right track breaks away a sample before the left.
+    assert_eq!(
+        step(&mut intent, 1_040, enc(100, 200, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_060, enc(200, 260, 1_060), yaw(0.0, 1_060)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    assert_eq!(intent.outcome(), None);
+    assert_eq!(intent.cancellation_telemetry(1_060), CompletionTelemetry::None);
 }
 
 // ── Cancellation and the heading wait ────────────────────────────────────────

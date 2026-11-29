@@ -73,6 +73,12 @@ const STRAIGHT_IMU_MAX_CORRECTION: f32 = 8.0;
 const STRAIGHT_IMU_CORRECTION_SCALE: f32 = 0.15;
 /// Stall timeout during distance driving (milliseconds).
 const STALL_TIMEOUT_MS: u64 = 1500;
+/// Startup grace for the single-track-zero Encoder Anomaly (milliseconds).
+///
+/// The worst 100 % Start Ramp is 250 ms at a rail at or below the 6 V target;
+/// 500 ms is about twice that plus breakaway margin, and one third of the
+/// 1500 ms stall timeout.
+const STARTUP_GRACE_MS: u64 = 500;
 /// Upper bound on the initial heading-reference wait (milliseconds).
 const HEADING_REFERENCE_WAIT_MS: u64 = 50;
 /// Poll interval inside the heading-reference wait (milliseconds).
@@ -220,6 +226,12 @@ pub struct DistanceState {
     last_encoder_seen_ms: u64,
     /// Previous encoder measurement for computing deltas.
     last_encoder_measurement: Option<EncoderSample>,
+    /// Absolute time of the first track command, for the startup grace.
+    startup_grace_started_ms: Option<u64>,
+    /// Whether the left track has produced a non-zero delta since that command.
+    left_moved_since_start: bool,
+    /// Whether the right track has produced a non-zero delta since that command.
+    right_moved_since_start: bool,
     /// Start time (ms) used for duration telemetry.
     started_at_ms: u64,
     /// Where the step machine is between adapter actions.
@@ -311,6 +323,9 @@ impl DistanceState {
             last_encoder_timestamp_ms: 0,
             last_encoder_seen_ms: started_at_ms,
             last_encoder_measurement: None,
+            startup_grace_started_ms: None,
+            left_moved_since_start: false,
+            right_moved_since_start: false,
             started_at_ms,
             phase: Phase::Start,
             pending_outcome: None,
@@ -433,6 +448,10 @@ impl DistanceState {
     /// Command the base speed scaled by the track ratios and wait one tick.
     #[allow(clippy::cast_possible_truncation)]
     fn apply_initial_tracks(&mut self, now_ms: u64) -> Step {
+        if self.startup_grace_started_ms.is_none() {
+            self.startup_grace_started_ms = Some(now_ms);
+        }
+
         let signed_base = signed_speed(self.base_speed, self.direction);
         let left = roundf(f32::from(signed_base) * self.left_ratio) as i8;
         let right = roundf(f32::from(signed_base) * self.right_ratio) as i8;
@@ -507,6 +526,12 @@ impl DistanceState {
         let right_delta = calculate_delta_u16(measurement.right, previous.right);
         self.last_encoder_measurement = Some(measurement);
 
+        let both_started = self.left_moved_since_start && self.right_moved_since_start;
+        let grace_open = !both_started
+            && self
+                .startup_grace_started_ms
+                .is_some_and(|start| now_ms.saturating_sub(start) < STARTUP_GRACE_MS);
+
         if left_delta == 0 && right_delta == 0 {
             if now_ms.saturating_sub(self.last_progress_ms) >= STALL_TIMEOUT_MS {
                 return EncoderRead::Failed(DriveFault::Stall);
@@ -514,11 +539,18 @@ impl DistanceState {
             return EncoderRead::NoUpdate;
         }
 
-        // Exactly one track still: a single-motor-zero anomaly.
-        if left_delta == 0 || right_delta == 0 {
+        // Exactly one track has a zero delta. During the Start Ramp the tracks
+        // can break away a sample apart; fault only once the grace has ended.
+        if (left_delta == 0 || right_delta == 0) && !grace_open {
             return EncoderRead::Failed(DriveFault::EncoderAnomaly);
         }
 
+        if left_delta != 0 {
+            self.left_moved_since_start = true;
+        }
+        if right_delta != 0 {
+            self.right_moved_since_start = true;
+        }
         self.last_progress_ms = now_ms;
         self.accumulated_left_revs += f32::from(left_delta) / self.counts_per_rev;
         self.accumulated_right_revs += f32::from(right_delta) / self.counts_per_rev;
