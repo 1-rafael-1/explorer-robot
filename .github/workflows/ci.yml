@@ -87,6 +87,9 @@ jobs:
       - name: Test motor-inrush-guard (host)
         run: cargo test -p motor-inrush-guard --features std --target x86_64-unknown-linux-gnu --tests
 
+      - name: Test motor-output-stage (host)
+        run: cargo test -p motor-output-stage --features std --target x86_64-unknown-linux-gnu --tests
+
       - name: Test drive-geometry (host)
         run: cargo test -p drive-geometry --features std --target x86_64-unknown-linux-gnu --tests
 

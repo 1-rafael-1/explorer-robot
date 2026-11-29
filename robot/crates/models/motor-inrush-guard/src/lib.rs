@@ -9,10 +9,21 @@
 //!
 //! The model holds two independent per-track states, each with a target duty, the
 //! applied duty and a remaining reversal hold. It never reads a clock: the caller
-//! supplies elapsed milliseconds to [`MotorInrushGuard::advance`]. It is
-//! `#![no_std]`, allocation-free and depends on no HAL, motor driver or UI code.
-//! The `std` feature exists only to enable the host integration tests under
-//! `tests/`; the library never links `std`.
+//! supplies elapsed milliseconds to [`MotorInrushGuard::advance`]. Read the result
+//! through [`MotorInrushGuard::outputs`], which yields one **Shaped Track Output**
+//! per track — a signed logical duty or a brake — so a caller cannot observe a duty
+//! while the track is braking. It is `#![no_std]`, allocation-free and depends on
+//! no HAL, motor driver or UI code. The `std` feature exists only to enable the
+//! host integration tests under `tests/`; the library never links `std`.
+//!
+//! # Public interface
+//!
+//! The guard is commanded and read through [`set_targets`](MotorInrushGuard::set_targets),
+//! [`set_target`](MotorInrushGuard::set_target), [`advance`](MotorInrushGuard::advance),
+//! [`outputs`](MotorInrushGuard::outputs) and [`reset`](MotorInrushGuard::reset), plus
+//! [`target_per_mille`](MotorInrushGuard::target_per_mille) for the requested target.
+//! There is no separate applied-duty or braking read: the shaped output is the only
+//! way to observe what the track will do.
 //!
 //! # Units
 //!
@@ -55,14 +66,32 @@ pub enum Track {
     Right,
 }
 
+/// One track's **Shaped Track Output**: a signed logical duty per-mille, or a
+/// brake.
+///
+/// A track that is braking as part of a **Reversal Sequence** yields
+/// [`Brake`](Self::Brake); every other track yields [`Duty`](Self::Duty) of its
+/// applied duty. A zero that is not braking is `Duty(0)`, not `Brake`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackOutput {
+    /// A signed logical duty, in per-mille. Zero means coast.
+    Duty(i16),
+    /// The track is braking as part of a **Reversal Sequence**.
+    Brake,
+}
+
 /// The Motor Inrush Guard: two independent per-track shaping states.
 ///
 /// Create it with [`new`](Self::new), command it with
 /// [`set_target`](Self::set_target) or [`set_targets`](Self::set_targets),
-/// advance the shaping with [`advance`](Self::advance), and read the result with
-/// [`applied_per_mille`](Self::applied_per_mille),
-/// [`applied_pair`](Self::applied_pair) and
-/// [`is_braking`](Self::is_braking).
+/// advance the shaping with [`advance`](Self::advance), and read one
+/// **Shaped Track Output** per track with [`outputs`](Self::outputs). Use
+/// [`reset`](Self::reset) to return both tracks to rest. The requested target
+/// remains readable through [`target_per_mille`](Self::target_per_mille).
+///
+/// The shaped output is the only duty read: there are no separate applied-duty
+/// or braking accessors, so a caller cannot observe a duty while the track is
+/// braking.
 #[derive(Clone, Copy, Debug)]
 pub struct MotorInrushGuard {
     /// The left track's shaping state.
@@ -110,26 +139,14 @@ impl MotorInrushGuard {
         self.state(track).target
     }
 
-    /// The applied duty for one track, in per-mille.
-    #[must_use]
-    pub const fn applied_per_mille(&self, track: Track) -> i16 {
-        self.state(track).applied
-    }
-
-    /// The applied duties as `(left, right)`, in per-mille.
-    #[must_use]
-    pub const fn applied_pair(&self) -> (i16, i16) {
-        (self.left.applied, self.right.applied)
-    }
-
-    /// Whether one track is braking as part of a reversal.
+    /// The **Shaped Track Output** for both tracks as `(left, right)`.
     ///
-    /// This is true from the reversal command until the new direction's first
-    /// non-zero applied duty, so the brake is not released for the tick between
-    /// the end of the hold and the start of the ramp.
+    /// A braking track yields [`TrackOutput::Brake`]; every other track yields
+    /// [`TrackOutput::Duty`] of its applied duty, including an applied duty of
+    /// zero.
     #[must_use]
-    pub const fn is_braking(&self, track: Track) -> bool {
-        self.state(track).braking
+    pub const fn outputs(&self) -> (TrackOutput, TrackOutput) {
+        (self.left.output(), self.right.output())
     }
 
     /// Advance both tracks by `elapsed_ms` milliseconds.
@@ -188,6 +205,16 @@ impl TrackState {
         hold_ms: 0,
         braking: false,
     };
+
+    /// This track's shaped output: a brake while braking, otherwise its applied
+    /// duty.
+    const fn output(&self) -> TrackOutput {
+        if self.braking {
+            TrackOutput::Brake
+        } else {
+            TrackOutput::Duty(self.applied)
+        }
+    }
 
     /// Apply a new target to this track.
     const fn set_target(&mut self, target_per_mille: i16) {

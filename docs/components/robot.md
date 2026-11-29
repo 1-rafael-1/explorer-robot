@@ -125,6 +125,12 @@ cargo test -p lidar-cloud --features std --target x86_64-unknown-linux-gnu --tes
 cargo test -p touch-ui --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p dmp-cal --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p motor-cal --features std --target x86_64-unknown-linux-gnu --tests
+cargo test -p motor-inrush-guard --features std --target x86_64-unknown-linux-gnu --tests
+cargo test -p motor-output-stage --features std --target x86_64-unknown-linux-gnu --tests
+cargo test -p drive-geometry --features std --target x86_64-unknown-linux-gnu --tests
+cargo test -p drive-core --features std --target x86_64-unknown-linux-gnu --tests
+cargo test -p rangefinder --features std --target x86_64-unknown-linux-gnu --tests
+cargo test -p vl53l1x --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p link-protocol --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p link-core --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p claim-slot --features std --target x86_64-unknown-linux-gnu --tests

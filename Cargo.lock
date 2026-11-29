@@ -765,6 +765,7 @@ dependencies = [
  "micromath",
  "motor-cal",
  "motor-inrush-guard",
+ "motor-output-stage",
  "moving_median",
  "nalgebra",
  "nanorand",
@@ -1259,6 +1260,13 @@ dependencies = [
 [[package]]
 name = "motor-inrush-guard"
 version = "0.1.0"
+
+[[package]]
+name = "motor-output-stage"
+version = "0.1.0"
+dependencies = [
+ "motor-inrush-guard",
+]
 
 [[package]]
 name = "moving_median"

@@ -41,23 +41,30 @@
 //! through the loaded curve would measure the corrected duty and re-derive a
 //! near-identity curve.
 //!
-//! # Motor Inrush Guard
+//! # Motor Output Stage
 //!
-//! Every resolved `SetTracks` target passes through a driver-owned Motor Inrush
-//! Guard before it reaches the pins. Every upward change — a start from rest, a
-//! large same-sign increase, or the new direction after a Reversal Sequence — is
-//! shaped at the Duty Slew Limit (4 per-mille/ms, advanced every 5 ms); a
-//! same-sign decrease and a zero target apply at once; a direction change brakes
-//! that track, holds it for 120 ms, then ramps the new direction. The guard holds
-//! logical per-mille, so the left inversion is applied only at the hardware
-//! write. A command that arrives mid-ramp overwrites the target, and the next
-//! tick continues from the applied duty.
+//! Every resolved `SetTracks` target passes through one pure Motor Output Stage
+//! before it reaches the pins. The stage owns the Motor Inrush Guard and a
+//! Latched Stop, and every command path — `SetTracks`, `SetTracksRaw`,
+//! `BrakeAll`, `CoastAll` and `SetAllDriversEnable` — calls the stage and writes
+//! the shaped pair it returns. The stage holds logical per-mille, so the left
+//! inversion is applied only at the hardware write, through one `hardware_duty`
+//! helper that both the log's hardware duty and the pins use.
+//!
+//! The guard shapes every upward change at the Duty Slew Limit (4 per-mille/ms);
+//! a same-sign decrease and a zero target apply at once; a direction change
+//! brakes that track, holds it for 120 ms, then ramps the new direction. A
+//! command that arrives mid-ramp overwrites the target, and the next tick
+//! continues from the applied duty.
 //!
 //! The main loop selects between the command channel and the 5 ms shaping tick,
-//! so the command channel keeps draining during a ramp. `BrakeAll`, `CoastAll`
-//! and `SetAllDriversEnable` reset the guard, latch the stop and write their
-//! state immediately; the tick does nothing while a stop is latched, and a later
-//! `SetTracks`/`SetTracksRaw` clears the latch and starts a fresh ramp from zero.
+//! so the command channel keeps draining during a ramp. The tick measures the
+//! actual elapsed time between ticks and passes it to the stage, which clamps a
+//! delayed step to 50 ms (`MAX_RAMP_STEP_MS`). `BrakeAll`, `CoastAll` and
+//! `SetAllDriversEnable` stop through the stage, which latches the stop; the tick
+//! always writes the stage's output, but a latched stop cannot be undone by a
+//! tick. A later `SetTracks`/`SetTracksRaw` clears the latch and starts a fresh
+//! ramp from zero.
 //!
 //! # Architecture
 //!
@@ -85,7 +92,8 @@ use embassy_rp::{
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 use embassy_time::{Duration, Instant, Ticker, Timer};
 use motor_cal::{Track as CurveTrack, resolve_track_speed};
-use motor_inrush_guard::{MotorInrushGuard, Track as GuardTrack};
+use motor_inrush_guard::TrackOutput;
+use motor_output_stage::{MotorOutputStage, StopKind};
 
 use crate::system::state::{calibration, motion, power};
 
@@ -105,8 +113,8 @@ const LEFT_MOTOR_INVERTED: bool = true;
 /// Command queue depth — enough for drive task bursts without blocking.
 const COMMAND_QUEUE_SIZE: usize = 16;
 
-/// The Motor Inrush Guard's shaping tick, in milliseconds: the interval at which
-/// the main loop advances the guard and rewrites the PWM and direction pins.
+/// The Motor Output Stage's shaping tick, in milliseconds: the interval at which
+/// the main loop advances the stage and rewrites the PWM and direction pins.
 const RAMP_TICK_MS: u32 = 5;
 
 /// Command channel for motor control operations.
@@ -218,16 +226,11 @@ impl PwmChannels {
         };
         let _ = pwm.set_duty_cycle_fraction(speed.unsigned_abs(), 1000);
     }
-
-    fn set_both(&mut self, left_speed: i16, right_speed: i16) {
-        self.set_speed(Track::Left, left_speed);
-        self.set_speed(Track::Right, right_speed);
-    }
 }
 
 /// The motor outputs: both PWM channels and both direction pin pairs.
 ///
-/// Grouping them lets the command path and the guard tick write the same
+/// Grouping them lets the command path and the stage tick write the same
 /// hardware with one call each, and keeps the argument counts down.
 struct Outputs<'a> {
     pwm: PwmChannels,
@@ -236,54 +239,50 @@ struct Outputs<'a> {
 }
 
 impl Outputs<'_> {
-    /// Write one track's applied duty after the guard.
+    /// Write one track's **Shaped Track Output** to the hardware.
     ///
     /// A braking track is written as `Brake` with zero duty. Otherwise the
-    /// direction follows the applied duty and a zero applied duty keeps the
-    /// existing `Coast` mapping. The left inversion is applied here, after the
-    /// guard, so everything above this write stays logical.
-    fn write_track(&mut self, track: Track, logical_applied: i16, braking: bool) {
-        let hardware_applied = if LEFT_MOTOR_INVERTED && track == Track::Left {
-            -logical_applied
-        } else {
-            logical_applied
-        };
+    /// logical duty is inverted for the left motor by [`hardware_duty`], the
+    /// direction follows the hardware duty and a zero duty keeps the existing
+    /// `Coast` mapping. The left inversion is applied here, after the stage, so
+    /// everything above this write stays logical.
+    fn write_track(&mut self, track: Track, output: TrackOutput) {
         let pins = match track {
             Track::Left => &mut self.left,
             Track::Right => &mut self.right,
         };
-        if braking {
-            pins.set_direction(MotorDirection::Brake);
-            self.pwm.set_speed(track, 0);
-        } else {
-            pins.set_direction(speed_to_direction(hardware_applied));
-            self.pwm.set_speed(track, hardware_applied);
+        match output {
+            TrackOutput::Brake => {
+                pins.set_direction(MotorDirection::Brake);
+                self.pwm.set_speed(track, 0);
+            }
+            TrackOutput::Duty(logical) => {
+                let hardware = hardware_duty(track, logical);
+                pins.set_direction(speed_to_direction(hardware));
+                self.pwm.set_speed(track, hardware);
+            }
         }
     }
 
-    /// Write the guard's currently applied duty and braking flags to the pins.
-    fn write(&mut self, guard: &MotorInrushGuard) {
-        let (left, right) = guard.applied_pair();
-        self.write_track(Track::Left, left, guard.is_braking(GuardTrack::Left));
-        self.write_track(Track::Right, right, guard.is_braking(GuardTrack::Right));
-    }
-
-    /// Brake both tracks with zero duty.
-    fn brake(&mut self) {
-        self.left.set_direction(MotorDirection::Brake);
-        self.right.set_direction(MotorDirection::Brake);
-        self.pwm.set_both(0, 0);
-    }
-
-    /// Coast both tracks with zero duty.
-    fn coast(&mut self) {
-        self.left.set_direction(MotorDirection::Coast);
-        self.right.set_direction(MotorDirection::Coast);
-        self.pwm.set_both(0, 0);
+    /// Write the stage's shaped pair to the pins, left then right.
+    fn write(&mut self, shaped: (TrackOutput, TrackOutput)) {
+        self.write_track(Track::Left, shaped.0);
+        self.write_track(Track::Right, shaped.1);
     }
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────
+
+/// The hardware duty for a track: the left motor's leads are reversed, so its
+/// hardware output is the negation of the logical duty. Everything above this
+/// helper stays logical.
+const fn hardware_duty(track: Track, logical_per_mille: i16) -> i16 {
+    if LEFT_MOTOR_INVERTED && matches!(track, Track::Left) {
+        -logical_per_mille
+    } else {
+        logical_per_mille
+    }
+}
 
 /// Convert speed value to motor direction.
 const fn speed_to_direction(speed: i16) -> MotorDirection {
@@ -351,16 +350,16 @@ fn calculate_voltage_compensation(rail_voltage: f32) -> f32 {
 
 /// Process a `SetTracks`-family command: resolve each track through the loaded
 /// curve when `apply_curve` is set, apply voltage compensation, hand the resolved
-/// target to the Motor Inrush Guard, publish the requested speeds to motion
-/// state, then write whatever duty the guard currently applies.
+/// target to the Motor Output Stage, publish the requested speeds to motion
+/// state, then write the shaped pair the stage returns.
 ///
 /// Every upward change the guard sees is shaped at the Duty Slew Limit; a
-/// same-sign decrease and a zero target apply at once. The guard holds the
+/// same-sign decrease and a zero target apply at once. The stage holds the
 /// resolved target, so the voltage compensation sampled for this command is held
 /// for the whole ramp and the tick never re-resolves it.
 async fn process_set_tracks(
     outputs: &mut Outputs<'_>,
-    guard: &mut MotorInrushGuard,
+    stage: &mut MotorOutputStage,
     voltage_comp: f32,
     apply_curve: bool,
     left: i8,
@@ -378,11 +377,11 @@ async fn process_set_tracks(
     let final_left = resolve_track_speed(curve.as_ref(), CurveTrack::Left, left, voltage_comp);
     let final_right = resolve_track_speed(curve.as_ref(), CurveTrack::Right, right, voltage_comp);
 
-    // The left leads are reversed relative to the right, so the physical output
-    // is the negation of the logically resolved command. This is the *target*
-    // inversion the log reports; the guard keeps the logical duty and `Outputs`
-    // applies the inversion again at the hardware write.
-    let hardware_left = if LEFT_MOTOR_INVERTED { -final_left } else { final_left };
+    // The left leads are reversed relative to the right, so the physical output is
+    // the negation of the logically resolved command. The log's hardware duty uses
+    // the same `hardware_duty` helper as the hardware write, so the two cannot
+    // disagree; the stage keeps the logical duty.
+    let hardware_left = hardware_duty(Track::Left, final_left);
 
     debug!(
         "SetTracks{}: logical [{}, {}] -> resolved_permille [{}, {}] (vcomp: {}); hardware_permille left {} (inverted={})",
@@ -401,18 +400,29 @@ async fn process_set_tracks(
         left, final_left, hardware_left, LEFT_MOTOR_INVERTED
     );
 
-    // The resolved target is what the guard shapes. It holds the logical duty and
+    // The resolved target is what the stage shapes. It holds the logical duty and
     // ramps every upward change from the currently applied duty, so a retarget
-    // mid-ramp continues rather than restarting.
-    guard.set_targets(final_left, final_right);
+    // mid-ramp continues rather than restarting. Setting targets also clears any
+    // latched stop.
+    let shaped = stage.set_targets(final_left, final_right);
 
     // Publish the requested (pre-correction) speeds to motion state so other
     // tasks (drive, orchestrator) see what was asked for, not the applied duty.
     motion::set_track_speeds(left, right).await;
 
-    // Write the duty the guard currently applies — the target for a decrease or
-    // zero, and the start of a ramp for an increase.
-    outputs.write(guard);
+    // Write the shaped output — the target for a decrease or zero, and the start
+    // of a ramp for an increase.
+    outputs.write(shaped);
+}
+
+/// Stop both tracks through the stage and publish zero motion state.
+///
+/// `BrakeAll` and `CoastAll` share this path so the stop invariant — stop the
+/// stage, write exactly the returned output, publish zero — lives in one place.
+async fn stop_all(outputs: &mut Outputs<'_>, stage: &mut MotorOutputStage, kind: StopKind) {
+    let shaped = stage.stop(kind);
+    outputs.write(shaped);
+    motion::set_track_speeds(0, 0).await;
 }
 
 /// Process a motor command.
@@ -420,8 +430,7 @@ async fn process_set_tracks(
 async fn process_command(
     outputs: &mut Outputs<'_>,
     standby: &mut Output<'_>,
-    guard: &mut MotorInrushGuard,
-    latched: &mut bool,
+    stage: &mut MotorOutputStage,
     voltage_comp: f32,
     command: MotorCommand,
 ) {
@@ -430,37 +439,28 @@ async fn process_command(
             left_speed,
             right_speed,
         } => {
-            *latched = false;
-            process_set_tracks(outputs, guard, voltage_comp, true, left_speed, right_speed).await;
+            process_set_tracks(outputs, stage, voltage_comp, true, left_speed, right_speed).await;
         }
         MotorCommand::SetTracksRaw {
             left_speed,
             right_speed,
         } => {
-            *latched = false;
-            process_set_tracks(outputs, guard, voltage_comp, false, left_speed, right_speed).await;
+            process_set_tracks(outputs, stage, voltage_comp, false, left_speed, right_speed).await;
         }
         MotorCommand::BrakeAll => {
             debug!("Braking all motors");
-            guard.reset();
-            *latched = true;
-            outputs.brake();
-            motion::set_track_speeds(0, 0).await;
+            stop_all(outputs, stage, StopKind::Brake).await;
         }
         MotorCommand::CoastAll => {
             debug!("Coasting all motors");
-            guard.reset();
-            *latched = true;
-            outputs.coast();
-            motion::set_track_speeds(0, 0).await;
+            stop_all(outputs, stage, StopKind::Coast).await;
         }
         MotorCommand::SetAllDriversEnable { enabled } => {
             info!("Motor driver enable: {}", enabled);
-            // Reset and write zero so a later re-enable cannot restore a stale
-            // duty; the latch keeps the tick from undoing the zero.
-            guard.reset();
-            *latched = true;
-            outputs.coast();
+            // Stop (coast) through the stage so a later re-enable cannot restore
+            // a stale duty; the latch keeps the tick from undoing the zero.
+            let shaped = stage.stop(StopKind::Coast);
+            outputs.write(shaped);
             if enabled {
                 standby.set_high();
             } else {
@@ -551,25 +551,29 @@ pub async fn motor_driver(
     // Track whether motors are currently active (any motor speed != 0)
     let mut motors_active = false;
 
-    // The single Motor Inrush Guard owned by this task loop, the latched-stop
-    // flag that freezes it after a safety command, and the shaping tick.
-    let mut guard = MotorInrushGuard::new();
-    let mut latched = false;
+    // The single Motor Output Stage owned by this task loop: it holds the guard
+    // and the latched stop, and this loop writes the shaped pair it returns.
+    let mut stage = MotorOutputStage::new();
     let mut ticker = Ticker::every(Duration::from_millis(u64::from(RAMP_TICK_MS)));
+    // The wall-clock time the stage was last advanced, so each tick can pass the
+    // real elapsed time rather than the nominal interval.
+    let mut last_advance = Instant::now();
 
-    // Main loop: select between the command channel and the guard's 5 ms tick, so
+    // Main loop: select between the command channel and the stage's 5 ms tick, so
     // the command channel keeps draining during a ramp and no command path ever
     // awaits a timer.
     loop {
         let command = match select(receive_motor_command(), ticker.next()).await {
             Either::First(command) => command,
             Either::Second(()) => {
-                // A latched stop is never undone by a tick: skip the guard
-                // entirely until a new `SetTracks` clears the latch.
-                if !latched {
-                    guard.advance(RAMP_TICK_MS);
-                    outputs.write(&guard);
-                }
+                let now = Instant::now();
+                let elapsed_ms =
+                    u32::try_from(now.saturating_duration_since(last_advance).as_millis()).unwrap_or(u32::MAX);
+                last_advance = now;
+                // Always write the shaped output, even while a stop is latched, so
+                // the hardware keeps seeing the latched stop. The stage's advance
+                // is a no-op while latched, so a tick cannot undo a stop.
+                outputs.write(stage.advance(elapsed_ms));
                 continue;
             }
         };
@@ -619,14 +623,6 @@ pub async fn motor_driver(
         }
 
         motors_active = next_motors_active;
-        process_command(
-            &mut outputs,
-            &mut standby,
-            &mut guard,
-            &mut latched,
-            voltage_compensation,
-            command,
-        )
-        .await;
+        process_command(&mut outputs, &mut standby, &mut stage, voltage_compensation, command).await;
     }
 }
