@@ -576,10 +576,13 @@ const fn is_prompt_procedure(procedure: Procedure) -> bool {
 async fn handle_menu_item(ui: &mut Ui, item: Item) {
     match item {
         Item::ScreenEntry(ScreenEntry::RoomScan) => enter_room_scan(ui).await,
-        // Attempt Straight is a value-entry flow, and the submenus and System Info
-        // are opened by the model on its own: nothing starts here.
+        // Attempt Straight is a value-entry flow, and the submenus, the System Info
+        // section entries and the detail pages are opened by the model on its own:
+        // nothing starts here.
         Item::Procedure(Procedure::AttemptStraight)
         | Item::Submenu(_)
+        | Item::Info(_)
+        | Item::InfoPage(_)
         | Item::ScreenEntry(ScreenEntry::SystemInfo | ScreenEntry::Link) => {}
         Item::Procedure(procedure) => start_procedure(ui, procedure).await,
     }
@@ -894,7 +897,7 @@ async fn refresh_screens(ui: &mut Ui, last_activity: &mut Activity) -> bool {
 
     *last_activity = snapshot.activity;
 
-    if ui.screen() == Screen::SystemInfo {
+    if shows_system_info(ui.screen()) {
         redraw |= ui.set_system_info(read_system_info().await);
     }
 
@@ -994,30 +997,79 @@ async fn refresh_running_screen(ui: &mut Ui, snapshot: &Snapshot) -> bool {
     ui.set_status(status_view(snapshot, readout))
 }
 
-/// Refresh the System Info snapshot when the model is showing that screen.
+/// Refresh the System Info snapshot when the model is showing any info screen.
 async fn refresh_system_info_on_entry(ui: &mut Ui) {
-    if ui.screen() == Screen::SystemInfo {
+    if shows_system_info(ui.screen()) {
         let info = read_system_info().await;
         ui.set_system_info(info);
     }
 }
 
-/// Read the battery and the three calibration statuses into a neutral snapshot.
+/// Whether `screen` is one of the System Info screens fed by the snapshot.
+const fn shows_system_info(screen: Screen) -> bool {
+    matches!(
+        screen,
+        Screen::SystemInfo | Screen::SystemInfoCalibration | Screen::InfoPage(_)
+    )
+}
+
+/// Read the measurements, build identities and calibration statuses into a
+/// neutral snapshot.
 ///
 /// The lock order documented by the state modules is respected: the power
-/// accessor is called before `CALIBRATION_STATE` is locked.
+/// accessor is called first, then `CALIBRATION_STATE` is locked, and the
+/// independent link snapshot is read last. No lock is held across an await.
+///
+/// The robot identity is its compiled stamp, so it is always present. The
+/// Bridge identity comes from the retained link snapshot and is dropped when it
+/// is absent or stale, so the panel shows `—` rather than a fake Bridge build.
 async fn read_system_info() -> SystemInfo {
     let battery = power::get_battery_snapshot().await;
+    let compensation = battery
+        .rail_voltage
+        .map(crate::task::motor_driver::voltage_compensation);
+
     let (motor, distance, dmp) = {
         let state = calibration::CALIBRATION_STATE.lock().await;
         (state.motor_cal_status, state.distance_cal_status, state.dmp_cal_status)
     };
 
+    let now_ms = Instant::now().as_millis();
+    let sample_age_ms = battery.rail_sampled_at.map(|sampled_at| {
+        let age_ms = now_ms.saturating_sub(sampled_at.as_millis());
+        u32::try_from(age_ms).unwrap_or(u32::MAX)
+    });
+
+    let link = link::snapshot(now_ms).await;
+    let bridge_identity = match link.bridge_identity {
+        Some(identity) if !link.bridge_identity_stale => Some(identity),
+        _ => None,
+    };
+
     SystemInfo {
         battery_level: battery.level,
         battery_voltage: battery.voltage,
+        rail_voltage: battery.rail_voltage,
+        compensation,
+        sample_age_ms,
+        robot_identity: map_identity(crate::build_identity::build_info()),
+        bridge_identity,
+        protocol_major: link_protocol::PROTOCOL_MAJOR,
+        protocol_minor: link_protocol::PROTOCOL_MINOR,
         motor_calibration: calibration::ui_status(motor),
         distance_calibration: calibration::ui_status(distance),
         dmp_calibration: calibration::ui_status(dmp),
+    }
+}
+
+/// Map the firmware's wire build stamp onto the panel's neutral identity.
+fn map_identity(build: link_protocol::BuildInfo) -> touch_ui::BuildIdentity {
+    touch_ui::BuildIdentity {
+        version_major: build.version_major(),
+        version_minor: build.version_minor(),
+        version_patch: build.version_patch(),
+        commit: build.commit().map(|commit| *commit.as_bytes()),
+        dirty: build.flags().contains(link_protocol::BuildInfoFlags::DIRTY),
+        build_unix: build.build_unix(),
     }
 }

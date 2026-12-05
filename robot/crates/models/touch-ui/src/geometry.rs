@@ -146,8 +146,22 @@ pub const RANGEFINDER_FOOTER_H: u32 = 20;
 /// footer, in pixels.
 pub const RANGEFINDER_FOOTER_GAP: u32 = 4;
 
-/// Height of one System Info row, in pixels.
-pub const INFO_ROW_H: u32 = 26;
+/// Number of rows a System Info detail page budgets.
+///
+/// A page that would need more is split into another page, not made scrollable.
+pub const INFO_PAGE_ROWS: usize = 12;
+
+/// Height of one System Info detail-page row, in pixels.
+///
+/// This is the Basic Motor Test Result Report's density: twelve rows at an
+/// eleven-pixel pitch fit the space below the header without scrolling.
+pub const INFO_PAGE_ROW_H: u32 = 11;
+
+/// Width of a detail-page row's label column, in pixels.
+///
+/// The longest Firmware and Power labels (`Robot commit`, `Bridge commit`,
+/// `Comp factor`, `Sample age`) fit in sixteen glyphs of the six-pixel font.
+pub const INFO_PAGE_LABEL_W: u32 = 96;
 
 /// Height of one compact Link info row, in pixels.
 ///
@@ -802,15 +816,50 @@ pub const fn link_result_line_rect(index: usize) -> Rectangle {
     )
 }
 
-/// The on-screen rectangle of System Info row `index`.
+/// The on-screen rectangle of the System Info detail-page area: the full height
+/// below the header, inset from the side edges.
 #[must_use]
-pub const fn info_row_rect(index: usize) -> Rectangle {
+pub const fn info_page_area() -> Rectangle {
+    Rectangle::new(
+        Point::new(SIDE_MARGIN as i32, list_top() as i32),
+        Size::new(FB_W as u32 - 2 * SIDE_MARGIN, FB_H as u32 - list_top()),
+    )
+}
+
+/// The on-screen rectangle of System Info detail-page row `index`.
+///
+/// The twelve rows share [`info_page_area`] at the fixed [`INFO_PAGE_ROW_H`]
+/// pitch and the block is centred, so every row fits inside the 240-pixel
+/// framebuffer and no two rows overlap.
+#[must_use]
+pub const fn info_page_row_rect(index: usize) -> Rectangle {
+    let area = info_page_area();
+    let block = INFO_PAGE_ROWS as u32 * INFO_PAGE_ROW_H;
+    let offset = area.size.height.saturating_sub(block) / 2;
     Rectangle::new(
         Point::new(
-            SIDE_MARGIN as i32,
-            HEADER_H as i32 + BUTTON_GAP as i32 + index as i32 * INFO_ROW_H as i32,
+            area.top_left.x,
+            area.top_left.y + offset as i32 + (index as u32).saturating_mul(INFO_PAGE_ROW_H) as i32,
         ),
-        Size::new(FB_W as u32 - 2 * SIDE_MARGIN, INFO_ROW_H),
+        Size::new(area.size.width, INFO_PAGE_ROW_H),
+    )
+}
+
+/// The on-screen rectangle of the label cell in detail-page row `index`.
+#[must_use]
+pub const fn info_page_label_rect(index: usize) -> Rectangle {
+    let row = info_page_row_rect(index);
+    Rectangle::new(row.top_left, Size::new(INFO_PAGE_LABEL_W, row.size.height))
+}
+
+/// The on-screen rectangle of the value cell in detail-page row `index`,
+/// starting after the label column.
+#[must_use]
+pub const fn info_page_value_rect(index: usize) -> Rectangle {
+    let row = info_page_row_rect(index);
+    Rectangle::new(
+        Point::new(row.top_left.x + INFO_PAGE_LABEL_W as i32, row.top_left.y),
+        Size::new(row.size.width - INFO_PAGE_LABEL_W, row.size.height),
     )
 }
 

@@ -194,7 +194,7 @@ impl Ui {
         max_scroll_for(self.screen.items().len())
     }
 
-    /// The System Info snapshot the status screen renders.
+    /// The snapshot the System Info section menu and detail pages render.
     #[must_use]
     pub const fn system_info(&self) -> &SystemInfo {
         &self.system_info
@@ -592,13 +592,18 @@ impl Ui {
         // The body is drawn before the header so items scrolled above the list
         // top are painted over by the header background.
         match self.screen {
-            Screen::SystemInfo => widgets::draw_system_info(d, &self.system_info)?,
+            Screen::InfoPage(page) => widgets::draw_info_page(d, page, &self.system_info)?,
             Screen::ValueEntry(flow) => widgets::draw_value_entry(d, flow, self.value, pressed)?,
             Screen::Status => widgets::draw_status(d, &self.status)?,
             Screen::Prompt => widgets::draw_prompt(d, &self.prompt, pressed)?,
             Screen::RoomScan => widgets::draw_room_scan(d, self.radar.as_ref(), self.sensor_state)?,
             Screen::Link => widgets::draw_link(d, &self.link, pressed)?,
-            Screen::MainMenu | Screen::Calibrate | Screen::DriveMode | Screen::TestMode => {
+            Screen::MainMenu
+            | Screen::Calibrate
+            | Screen::DriveMode
+            | Screen::TestMode
+            | Screen::SystemInfo
+            | Screen::SystemInfoCalibration => {
                 self.render_list(d, pressed)?;
             }
         }

@@ -1,13 +1,13 @@
-//! The neutral System Info snapshot and its row formatting.
+//! The neutral System Info snapshot the detail pages read.
 //!
-//! The firmware maps its own sensor and calibration state onto [`SystemInfo`]
-//! and hands it to the UI; no firmware type crosses this boundary. The row
-//! wording matches the firmware's former `format_battery_level_line`,
-//! `format_battery_voltage_line`, and `format_cal_line` helpers.
+//! The firmware maps its own sensor, calibration and build state onto
+//! [`SystemInfo`] and hands it to the UI; no firmware type crosses this
+//! boundary. The snapshot is data-only and [`Copy`]: the rows for a page are
+//! built on demand by [`crate::info_page`], never retained here.
 
-use crate::buffer::TextBuf;
+pub use link_state::BuildIdentity;
 
-/// The status of one calibration, as shown on the System Info screen.
+/// The status of one calibration, as shown on the calibration pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CalibrationStatus {
     /// A calibration is loaded and usable.
@@ -37,17 +37,32 @@ impl Default for CalibrationStatus {
     }
 }
 
-/// A neutral snapshot of the robot state the System Info screen shows.
+/// A neutral snapshot of the robot state the System Info pages show.
 ///
-/// `battery_level` and `battery_voltage` are `None` until a reading is
-/// available; the three calibration statuses default to
-/// [`CalibrationStatus::Unknown`].
+/// Every measurement is `None` until it is read, the build identities start
+/// neutral, and the three calibration statuses default to
+/// [`CalibrationStatus::Unknown`]. The pages render an unread value as the
+/// unknown marker rather than inventing one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SystemInfo {
     /// Battery level as a percentage, or `None` when unread.
     pub battery_level: Option<u8>,
-    /// Battery voltage in volts, or `None` when unread.
+    /// Pack-terminal voltage in volts, or `None` when unread.
     pub battery_voltage: Option<f32>,
+    /// Measured motor rail voltage in volts, or `None` when unread.
+    pub rail_voltage: Option<f32>,
+    /// The voltage-compensation factor applied to the rail, or `None`.
+    pub compensation: Option<f32>,
+    /// Age of the rail sample in milliseconds, or `None` when unread.
+    pub sample_age_ms: Option<u32>,
+    /// The robot's compiled build identity.
+    pub robot_identity: BuildIdentity,
+    /// The Bridge's latest build identity, or `None` when absent or stale.
+    pub bridge_identity: Option<BuildIdentity>,
+    /// The link-protocol major version.
+    pub protocol_major: u8,
+    /// The link-protocol minor version.
+    pub protocol_minor: u8,
     /// Motor calibration status.
     pub motor_calibration: CalibrationStatus,
     /// Distance calibration status.
@@ -57,28 +72,31 @@ pub struct SystemInfo {
 }
 
 impl SystemInfo {
-    /// A snapshot with no battery reading and every calibration unknown.
+    /// A snapshot with no measurement, neutral identities, protocol `0.0` and
+    /// every calibration unknown.
     #[must_use]
     pub const fn new() -> Self {
         Self {
             battery_level: None,
             battery_voltage: None,
+            rail_voltage: None,
+            compensation: None,
+            sample_age_ms: None,
+            robot_identity: BuildIdentity {
+                version_major: 0,
+                version_minor: 0,
+                version_patch: 0,
+                commit: None,
+                dirty: false,
+                build_unix: 0,
+            },
+            bridge_identity: None,
+            protocol_major: 0,
+            protocol_minor: 0,
             motor_calibration: CalibrationStatus::Unknown,
             distance_calibration: CalibrationStatus::Unknown,
             dmp_calibration: CalibrationStatus::Unknown,
         }
-    }
-
-    /// The five rows, in display order.
-    #[must_use]
-    pub fn rows(&self) -> [TextBuf; 5] {
-        [
-            battery_level_line(self.battery_level),
-            battery_voltage_line(self.battery_voltage),
-            calibration_line("Motor", self.motor_calibration),
-            calibration_line("Dist", self.distance_calibration),
-            calibration_line("DMP Cal", self.dmp_calibration),
-        ]
     }
 }
 
@@ -87,31 +105,4 @@ impl Default for SystemInfo {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Format the battery level row, e.g. `Batt  87%` or `Batt --%`.
-fn battery_level_line(level: Option<u8>) -> TextBuf {
-    let mut line = TextBuf::new();
-    match level {
-        Some(lvl) => line.fill(format_args!("Batt {lvl:>3}%")),
-        None => line.fill(format_args!("Batt --%")),
-    }
-    line
-}
-
-/// Format the battery voltage row, e.g. `Batt  7.4V` or `Batt --.-V`.
-fn battery_voltage_line(voltage: Option<f32>) -> TextBuf {
-    let mut line = TextBuf::new();
-    match voltage {
-        Some(volts) => line.fill(format_args!("Batt {volts:>4.1}V")),
-        None => line.fill(format_args!("Batt --.-V")),
-    }
-    line
-}
-
-/// Format one calibration row, e.g. `Motor: Loaded`.
-fn calibration_line(prefix: &'static str, status: CalibrationStatus) -> TextBuf {
-    let mut line = TextBuf::new();
-    line.fill(format_args!("{prefix}: {label}", label = status.label()));
-    line
 }

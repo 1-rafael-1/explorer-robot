@@ -7,8 +7,9 @@
 //! returns to, and whether it ends only on an explicit stop, so no other table in
 //! the crate states a label or a parent relation.
 //!
-//! An entry is a [`Submenu`], a [`Procedure`] or a [`ScreenEntry`], so the domain
-//! distinction is in the type rather than in a guard.
+//! An entry is a [`Submenu`], a [`Procedure`], a [`ScreenEntry`], a System Info
+//! [`InfoSection`] or a System Info [`InfoPage`], so the domain distinction is
+//! in the type rather than in a guard.
 //!
 //! The in-list Back entries are dropped: the header Back button is the only way
 //! back.
@@ -17,16 +18,18 @@ use crate::{
     basic_motor::{BasicMotorReadout, BasicMotorSummary},
     buffer::TextBuf,
     imu::ImuReadout,
+    info_page::{InfoPage, InfoSection},
     rangefinder::RangefinderTestReadout,
 };
 
 /// One entry in a list screen.
 ///
 /// This is the single enumeration of every menu entry the crate ships, across the
-/// Main Menu and its Calibrate, Drive Mode and Test Mode submenus. Each variant
-/// supplies its [`Item::label`], its [`Item::destination`], the [`Item::parent`]
-/// Back returns to, and its [`Item::interactive`] flag, so the label a caller
-/// acts on and the entry it sees are the same data.
+/// Main Menu, its Calibrate, Drive Mode and Test Mode submenus, and the System
+/// Info section and calibration submenus. Each variant supplies its
+/// [`Item::label`], its [`Item::destination`], the [`Item::parent`] Back returns
+/// to, and its [`Item::interactive`] flag, so the label a caller acts on and the
+/// entry it sees are the same data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
     /// A submenu: Calibrate, Drive Mode, or Test Mode.
@@ -35,6 +38,10 @@ pub enum Item {
     Procedure(Procedure),
     /// A screen that is not a unit of work.
     ScreenEntry(ScreenEntry),
+    /// An entry of the System Info section menu.
+    Info(InfoSection),
+    /// A System Info detail page.
+    InfoPage(InfoPage),
 }
 
 /// The facts every Menu Entry supplies, resolved from its variant.
@@ -59,7 +66,7 @@ struct EntryFacts {
 impl Item {
     /// Project this entry's variant into its facts.
     ///
-    /// This is the only place [`Item`] matches its three variants; the accessors
+    /// This is the only place [`Item`] matches its variants; the accessors
     /// below all read this one value.
     const fn entry(self) -> EntryFacts {
         match self {
@@ -81,6 +88,20 @@ impl Item {
                 label: entry.label(),
                 destination: entry.destination(),
                 parent: entry.parent(),
+                interactive: false,
+                procedure: None,
+            },
+            Self::Info(section) => EntryFacts {
+                label: section.label(),
+                destination: section.destination(),
+                parent: Some(section.parent()),
+                interactive: false,
+                procedure: None,
+            },
+            Self::InfoPage(page) => EntryFacts {
+                label: page.title(),
+                destination: Screen::InfoPage(page),
+                parent: Some(page.parent()),
                 interactive: false,
                 procedure: None,
             },
@@ -336,7 +357,7 @@ impl Procedure {
 /// A screen that is a Menu Entry but not a unit of work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScreenEntry {
-    /// Main Menu: the System Info status screen.
+    /// Main Menu: the System Info section menu.
     SystemInfo,
     /// Test Mode: the Room Scan radar screen.
     RoomScan,
@@ -418,6 +439,23 @@ const TEST_MODE_ITEMS: [Item; 8] = [
     Item::ScreenEntry(ScreenEntry::RoomScan),
 ];
 
+/// The System Info section menu's entries, in display order.
+const INFO_SECTION_ITEMS: [Item; 5] = [
+    Item::Info(InfoSection::Firmware),
+    Item::Info(InfoSection::Power),
+    Item::Info(InfoSection::Calibration),
+    Item::Info(InfoSection::Runtime),
+    Item::Info(InfoSection::Sensors),
+];
+
+/// The System Info calibration submenu's entries, in display order.
+const INFO_CALIBRATION_ITEMS: [Item; 4] = [
+    Item::InfoPage(InfoPage::MotorCal),
+    Item::InfoPage(InfoPage::MotorCurve),
+    Item::InfoPage(InfoPage::Distance),
+    Item::InfoPage(InfoPage::Dmp),
+];
+
 /// Which menu screen the UI is showing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -429,8 +467,18 @@ pub enum Screen {
     DriveMode,
     /// The Test Mode submenu.
     TestMode,
-    /// The System Info status screen, rendered from the neutral snapshot.
+    /// The System Info section menu.
+    ///
+    /// It lists the Firmware, Power, Calibration, Runtime and Sensors sections;
+    /// each opens a detail page or the calibration submenu.
     SystemInfo,
+    /// The System Info calibration submenu.
+    ///
+    /// It lists Motor Cal, Motor Curve, Distance and DMP; each opens a detail
+    /// page whose Back returns here.
+    SystemInfoCalibration,
+    /// A full, non-scrolling System Info detail page.
+    InfoPage(InfoPage),
     /// A draggable value-entry screen for a distance flow.
     ValueEntry(ValueFlow),
     /// A running/status screen, whose content is supplied by [`StatusView`].
@@ -475,6 +523,8 @@ impl Screen {
             Self::DriveMode => Some(Item::Submenu(Submenu::DriveMode)),
             Self::TestMode => Some(Item::Submenu(Submenu::TestMode)),
             Self::SystemInfo => Some(Item::ScreenEntry(ScreenEntry::SystemInfo)),
+            Self::SystemInfoCalibration => Some(Item::Info(InfoSection::Calibration)),
+            Self::InfoPage(page) => Some(Item::InfoPage(page)),
             Self::RoomScan => Some(Item::ScreenEntry(ScreenEntry::RoomScan)),
             Self::Link => Some(Item::ScreenEntry(ScreenEntry::Link)),
             Self::ValueEntry(ValueFlow::DistanceCalibration) => Some(Item::Procedure(Procedure::DistanceCalibration)),
@@ -513,7 +563,7 @@ impl Screen {
     /// [`Item::destination`].
     ///
     /// System Info, Link, status, prompt and value-entry screens are not lists,
-    /// so they have none.
+    /// so they have none; a detail page is not a list either.
     #[must_use]
     pub const fn items(self) -> &'static [Item] {
         match self {
@@ -521,7 +571,9 @@ impl Screen {
             Self::Calibrate => &CALIBRATE_ITEMS,
             Self::DriveMode => &DRIVE_MODE_ITEMS,
             Self::TestMode => &TEST_MODE_ITEMS,
-            Self::SystemInfo | Self::ValueEntry(_) | Self::Status | Self::Prompt | Self::RoomScan | Self::Link => &[],
+            Self::SystemInfo => &INFO_SECTION_ITEMS,
+            Self::SystemInfoCalibration => &INFO_CALIBRATION_ITEMS,
+            Self::InfoPage(_) | Self::ValueEntry(_) | Self::Status | Self::Prompt | Self::RoomScan | Self::Link => &[],
         }
     }
 

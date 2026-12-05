@@ -62,23 +62,28 @@ pub async fn set_battery(level: u8, voltage: f32) {
     state.battery_voltage = Some(voltage);
 }
 
-/// A consistent snapshot of battery state, read under a single lock.
+/// A consistent snapshot of the power state, read under a single lock.
 #[derive(Clone, Copy, Debug)]
 pub struct BatterySnapshot {
     /// Battery level percentage (0-100), if available.
     pub level: Option<u8>,
     /// Pack-terminal voltage in volts, if available.
     pub voltage: Option<f32>,
+    /// Measured motor-rail voltage in volts, if available.
+    pub rail_voltage: Option<f32>,
+    /// When `rail_voltage` was sampled, if available.
+    pub rail_sampled_at: Option<Instant>,
 }
 
-/// Read both battery level and voltage under a single lock,
-/// returning a consistent snapshot even if `set_battery()` is
-/// called concurrently.
+/// Read the battery and motor-rail state under a single lock, returning a
+/// consistent snapshot even if `set_battery()` is called concurrently.
 pub async fn get_battery_snapshot() -> BatterySnapshot {
     let state = POWER_STATE.lock().await;
     BatterySnapshot {
         level: state.battery_level,
         voltage: state.battery_voltage,
+        rail_voltage: state.rail_voltage,
+        rail_sampled_at: state.rail_sampled_at,
     }
 }
 

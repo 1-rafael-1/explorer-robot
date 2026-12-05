@@ -16,25 +16,25 @@ use link_state::{
     Presence, STALE_AFTER_MS, SetupCredentials, Station, StationSsid,
 };
 use touch_ui::{
-    BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, CorrectedCheck, CorrectedMax, Correction,
-    Direction, DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint, FloorState, HeaderStatus, Hit, Item,
-    LinkAction, Procedure, PromptAction, PromptView, ProtectionState, RangeStatusName, RangefinderTestReadout,
-    ScreenEntry, SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS,
-    TestLeg, Track, Ui,
+    BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, BuildIdentity, CorrectedCheck, CorrectedMax,
+    Correction, Direction, DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint, FloorState, HeaderStatus, Hit,
+    InfoPage, InfoSection, Item, LinkAction, Procedure, PromptAction, PromptView, ProtectionState, RangeStatusName,
+    RangefinderTestReadout, ScreenEntry, SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE,
+    TAP_MIN_DURATION_MS, TestLeg, Track, UNKNOWN, Ui,
     basic_motor::{SUMMARY_POWERS, SUMMARY_TABLE_ROWS, SummaryRow},
     buffer::{TEXT_BUF_LEN, TextBuf},
     geometry::{
         BACK_MARGIN, BACK_W, BASIC_MOTOR_SUMMARY_LABEL_W, BASIC_MOTOR_SUMMARY_ROWS, FB_H, FB_W, HEADER_ACTION_GAP,
-        HEADER_H, HEADER_STATUS_W, LINK_INFO_ROW_H, LINK_INFO_ROWS, LINK_SECTION_GAP, SCROLL_MARGIN, SIDE_MARGIN,
-        back_button_rect, basic_motor_label_rect, basic_motor_readout_area, basic_motor_row_rect,
+        HEADER_H, HEADER_STATUS_W, INFO_PAGE_ROWS, LINK_INFO_ROW_H, LINK_INFO_ROWS, LINK_SECTION_GAP, SCROLL_MARGIN,
+        SIDE_MARGIN, back_button_rect, basic_motor_label_rect, basic_motor_readout_area, basic_motor_row_rect,
         basic_motor_summary_area, basic_motor_summary_cell_rect, basic_motor_summary_label_rect,
         basic_motor_summary_row_rect, basic_motor_value_rect, cancel_button_rect, header_status_rect,
-        header_title_rect, info_row_rect, link_action_rect, link_info_row_rect, link_info_top, link_result_rect,
-        max_scroll_for, menu_item_rect, nudge_minus_rect, nudge_plus_rect, panel_rect, progress_bar_rect,
-        prompt_action_rect, prompt_done_rect, prompt_instruction_rect, prompt_progress_rect, prompt_redo_rect,
-        prompt_status_rect, rangefinder_column_rect, rangefinder_footer_rect, readout_area, readout_rect,
-        readout_row_pitch, readout_row_rect, room_scan_caption_rect, save_button_rect, scroll_track_rect,
-        slider_touch_rect,
+        header_title_rect, info_page_area, info_page_label_rect, info_page_row_rect, info_page_value_rect,
+        link_action_rect, link_info_row_rect, link_info_top, link_result_rect, max_scroll_for, menu_item_rect,
+        nudge_minus_rect, nudge_plus_rect, panel_rect, progress_bar_rect, prompt_action_rect, prompt_done_rect,
+        prompt_instruction_rect, prompt_progress_rect, prompt_redo_rect, prompt_status_rect, rangefinder_column_rect,
+        rangefinder_footer_rect, readout_area, readout_rect, readout_row_pitch, readout_row_rect,
+        room_scan_caption_rect, save_button_rect, scroll_track_rect, slider_touch_rect,
     },
     imu::{Euler, ImuHealth, ImuReadout, ImuReadoutKind, MAX_IMU_ROWS, MagDiagnostics, Vector3},
     palette::{SMALL_FONT, TITLE_FONT},
@@ -213,6 +213,27 @@ fn the_menu_tree_matches_the_robot() {
         ]
         .as_slice()
     );
+    assert_eq!(
+        Screen::SystemInfo.items(),
+        [
+            Item::Info(InfoSection::Firmware),
+            Item::Info(InfoSection::Power),
+            Item::Info(InfoSection::Calibration),
+            Item::Info(InfoSection::Runtime),
+            Item::Info(InfoSection::Sensors),
+        ]
+        .as_slice()
+    );
+    assert_eq!(
+        Screen::SystemInfoCalibration.items(),
+        [
+            Item::InfoPage(InfoPage::MotorCal),
+            Item::InfoPage(InfoPage::MotorCurve),
+            Item::InfoPage(InfoPage::Distance),
+            Item::InfoPage(InfoPage::Dmp),
+        ]
+        .as_slice()
+    );
 
     // The labels are byte-identical to the strings the screens shipped.
     assert_eq!(
@@ -234,16 +255,31 @@ fn the_menu_tree_matches_the_robot() {
             "Room Scan",
         ]
     );
+    assert_eq!(
+        labels(Screen::SystemInfo),
+        ["Firmware", "Power", "Calibration", "Runtime", "Sensors"]
+    );
+    assert_eq!(
+        labels(Screen::SystemInfoCalibration),
+        ["Motor Cal", "Motor Curve", "Distance", "DMP"]
+    );
 
-    assert_eq!(Screen::SystemInfo.items(), []);
     assert_eq!(Screen::Link.items(), []);
+    assert_eq!(Screen::InfoPage(InfoPage::Firmware).items(), []);
     assert_eq!(Screen::ValueEntry(ValueFlow::DistanceCalibration).items(), []);
 }
 
 /// Test that every list screen's entries are distinct and each one is labelled.
 #[test]
 fn every_screens_items_are_distinct_and_labelled() {
-    for screen in [Screen::MainMenu, Screen::Calibrate, Screen::DriveMode, Screen::TestMode] {
+    for screen in [
+        Screen::MainMenu,
+        Screen::Calibrate,
+        Screen::DriveMode,
+        Screen::TestMode,
+        Screen::SystemInfo,
+        Screen::SystemInfoCalibration,
+    ] {
         let items = screen.items();
         assert!(!items.is_empty(), "{screen:?} has entries");
         for (index, item) in items.iter().enumerate() {
@@ -260,10 +296,17 @@ fn every_screens_items_are_distinct_and_labelled() {
 /// and every leaf is a real, labelled entry of a screen.
 #[test]
 fn every_menu_entry_is_a_listed_item() {
-    let listed: Vec<Item> = [Screen::MainMenu, Screen::Calibrate, Screen::DriveMode, Screen::TestMode]
-        .into_iter()
-        .flat_map(|screen| screen.items().iter().copied())
-        .collect();
+    let listed: Vec<Item> = [
+        Screen::MainMenu,
+        Screen::Calibrate,
+        Screen::DriveMode,
+        Screen::TestMode,
+        Screen::SystemInfo,
+        Screen::SystemInfoCalibration,
+    ]
+    .into_iter()
+    .flat_map(|screen| screen.items().iter().copied())
+    .collect();
     assert_eq!(
         listed,
         [
@@ -285,6 +328,15 @@ fn every_menu_entry_is_a_listed_item() {
             Item::Procedure(Procedure::Imu9Axis),
             Item::Procedure(Procedure::RangefinderTest),
             Item::ScreenEntry(ScreenEntry::RoomScan),
+            Item::Info(InfoSection::Firmware),
+            Item::Info(InfoSection::Power),
+            Item::Info(InfoSection::Calibration),
+            Item::Info(InfoSection::Runtime),
+            Item::Info(InfoSection::Sensors),
+            Item::InfoPage(InfoPage::MotorCal),
+            Item::InfoPage(InfoPage::MotorCurve),
+            Item::InfoPage(InfoPage::Distance),
+            Item::InfoPage(InfoPage::Dmp),
         ]
     );
 
@@ -359,7 +411,7 @@ fn back_returns_from_every_submenu() {
 #[test]
 fn every_entry_names_its_own_title_and_parent() {
     // Every entry the crate ships, with the parent it states for itself.
-    let expected: [(Item, Screen); 18] = [
+    let expected: [(Item, Screen); 27] = [
         (Item::ScreenEntry(ScreenEntry::SystemInfo), Screen::MainMenu),
         (Item::Submenu(Submenu::Calibrate), Screen::MainMenu),
         (Item::Submenu(Submenu::DriveMode), Screen::MainMenu),
@@ -378,13 +430,29 @@ fn every_entry_names_its_own_title_and_parent() {
         (Item::Procedure(Procedure::Imu9Axis), Screen::TestMode),
         (Item::Procedure(Procedure::RangefinderTest), Screen::TestMode),
         (Item::ScreenEntry(ScreenEntry::RoomScan), Screen::TestMode),
+        (Item::Info(InfoSection::Firmware), Screen::SystemInfo),
+        (Item::Info(InfoSection::Power), Screen::SystemInfo),
+        (Item::Info(InfoSection::Calibration), Screen::SystemInfo),
+        (Item::Info(InfoSection::Runtime), Screen::SystemInfo),
+        (Item::Info(InfoSection::Sensors), Screen::SystemInfo),
+        (Item::InfoPage(InfoPage::MotorCal), Screen::SystemInfoCalibration),
+        (Item::InfoPage(InfoPage::MotorCurve), Screen::SystemInfoCalibration),
+        (Item::InfoPage(InfoPage::Distance), Screen::SystemInfoCalibration),
+        (Item::InfoPage(InfoPage::Dmp), Screen::SystemInfoCalibration),
     ];
 
     // The known table covers exactly the entries the list screens show.
-    let listed: Vec<Item> = [Screen::MainMenu, Screen::Calibrate, Screen::DriveMode, Screen::TestMode]
-        .into_iter()
-        .flat_map(|screen| screen.items().iter().copied())
-        .collect();
+    let listed: Vec<Item> = [
+        Screen::MainMenu,
+        Screen::Calibrate,
+        Screen::DriveMode,
+        Screen::TestMode,
+        Screen::SystemInfo,
+        Screen::SystemInfoCalibration,
+    ]
+    .into_iter()
+    .flat_map(|screen| screen.items().iter().copied())
+    .collect();
     assert_eq!(
         listed.len(),
         expected.len(),
@@ -544,7 +612,7 @@ fn a_running_screen_reports_stop() {
     assert_eq!(ui.screen(), Screen::Status);
     assert_eq!(ui.title(), "Basic Motor Test");
     assert_eq!(ui.hit_test(back_button_rect().center()), Some(Hit::Stop));
-    assert_eq!(ui.hit_test(info_row_rect(0).center()), None);
+    assert_eq!(ui.hit_test(info_page_row_rect(0).center()), None);
 }
 
 /// Test that a running Procedure's view takes its title and parent from the
@@ -935,39 +1003,247 @@ fn the_scroll_track_sits_beside_the_list() {
     assert!(track.top_left.x > bottom_right(first).x);
 }
 
-/// Test the neutral System Info snapshot's row rendering.
-#[test]
-fn system_info_renders_the_neutral_snapshot() {
-    let info = SystemInfo {
+/// A full System Info snapshot for the detail-page tests.
+fn sample_system_info() -> SystemInfo {
+    SystemInfo {
         battery_level: Some(87),
         battery_voltage: Some(7.4),
+        rail_voltage: Some(8.1),
+        compensation: Some(0.83),
+        sample_age_ms: Some(1234),
+        robot_identity: BuildIdentity {
+            version_major: 1,
+            version_minor: 2,
+            version_patch: 3,
+            commit: Some(*b"a1b2c3d4"),
+            dirty: true,
+            build_unix: 1_731_234_567,
+        },
+        bridge_identity: Some(BuildIdentity {
+            version_major: 4,
+            version_minor: 5,
+            version_patch: 6,
+            commit: Some(*b"deadbeef"),
+            dirty: false,
+            build_unix: 1_731_239_999,
+        }),
+        protocol_major: 2,
+        protocol_minor: 2,
         motor_calibration: CalibrationStatus::Loaded,
         distance_calibration: CalibrationStatus::Missing,
         dmp_calibration: CalibrationStatus::Loaded,
-    };
-    let rows = info.rows();
-    assert_eq!(rows[0].as_str(), "Batt  87%");
-    assert_eq!(rows[1].as_str(), "Batt  7.4V");
-    assert_eq!(rows[2].as_str(), "Motor: Loaded");
-    assert_eq!(rows[3].as_str(), "Dist: Missing");
-    assert_eq!(rows[4].as_str(), "DMP Cal: Loaded");
-    assert_eq!(rows.len(), 5);
-
-    // The fifth row must still fit the existing System Info layout.
-    let last = info_row_rect(rows.len() - 1);
-    assert!(bottom_right(last).y < i32::try_from(FB_H).unwrap_or(i32::MAX));
+    }
 }
 
-/// Test that an unread snapshot reads as explicitly unknown, not as dummy
-/// values.
+/// Every detail page the System Info tree ships.
+const fn all_info_pages() -> [InfoPage; 8] {
+    [
+        InfoPage::Firmware,
+        InfoPage::Power,
+        InfoPage::MotorCal,
+        InfoPage::MotorCurve,
+        InfoPage::Distance,
+        InfoPage::Dmp,
+        InfoPage::Runtime,
+        InfoPage::Sensors,
+    ]
+}
+
+/// The rows of `page` as owned `(label, value)` pairs.
+fn info_rows(page: InfoPage, info: &SystemInfo) -> Vec<(String, String)> {
+    page.rows(info)
+        .map(|row| (row.label().to_owned(), row.value().to_owned()))
+        .collect()
+}
+
+/// Test that Firmware names both builds for a full snapshot.
 #[test]
-fn system_info_defaults_are_explicitly_unknown() {
-    let rows = SystemInfo::new().rows();
-    assert_eq!(rows[0].as_str(), "Batt --%");
-    assert_eq!(rows[1].as_str(), "Batt --.-V");
-    assert_eq!(rows[2].as_str(), "Motor: Unknown");
-    assert_eq!(rows[3].as_str(), "Dist: Unknown");
-    assert_eq!(rows[4].as_str(), "DMP Cal: Unknown");
+fn firmware_page_names_both_builds() {
+    assert_eq!(
+        info_rows(InfoPage::Firmware, &sample_system_info()),
+        vec![
+            ("Robot ver".to_owned(), "1.2.3".to_owned()),
+            ("Robot commit".to_owned(), "a1b2c3d4".to_owned()),
+            ("Robot state".to_owned(), "dirty".to_owned()),
+            ("Robot built".to_owned(), "1731234567".to_owned()),
+            ("Link ver".to_owned(), "2.2".to_owned()),
+            ("Bridge ver".to_owned(), "4.5.6".to_owned()),
+            ("Bridge commit".to_owned(), "deadbeef".to_owned()),
+            ("Bridge state".to_owned(), "clean".to_owned()),
+            ("Bridge built".to_owned(), "1731239999".to_owned()),
+        ]
+    );
+}
+
+/// Test that a missing Bridge identity reads `—` on every Bridge row while the
+/// robot's compiled stamp stays visible.
+#[test]
+fn firmware_page_shows_unknown_bridge_values() {
+    let info = SystemInfo {
+        bridge_identity: None,
+        ..sample_system_info()
+    };
+    let rows = info_rows(InfoPage::Firmware, &info);
+    assert_eq!(rows.len(), 9);
+    for (label, value) in &rows[5..] {
+        assert_eq!(value, UNKNOWN, "{label} is unknown without a Bridge");
+    }
+    assert_eq!(rows[0].1, "1.2.3", "the robot identity is always present");
+    assert_eq!(rows[3].1, "1731234567");
+}
+
+/// Test the Power page's compact measurements for a full snapshot.
+#[test]
+fn power_page_formats_a_full_snapshot() {
+    assert_eq!(
+        info_rows(InfoPage::Power, &sample_system_info()),
+        vec![
+            ("Battery".to_owned(), "87%".to_owned()),
+            ("Pack".to_owned(), "7.4V".to_owned()),
+            ("Rail".to_owned(), "8.1V".to_owned()),
+            ("Comp factor".to_owned(), "0.83".to_owned()),
+            ("Sample age".to_owned(), "1234 ms".to_owned()),
+        ]
+    );
+}
+
+/// Test that an unread Power value reads `—` rather than a dummy measurement.
+#[test]
+fn power_page_shows_unknown_values() {
+    let info = SystemInfo::new();
+    let rows = info_rows(InfoPage::Power, &info);
+    assert_eq!(rows.len(), 5);
+    for (label, value) in &rows {
+        assert_eq!(value, UNKNOWN, "{label} is unknown");
+    }
+}
+
+/// Test that a neutral snapshot renders every value as the unknown marker, so
+/// no page invents a version, a build time or a measurement.
+#[test]
+fn a_neutral_snapshot_renders_unknown_values() {
+    let info = SystemInfo::new();
+    for page in all_info_pages() {
+        for row in page.rows(&info) {
+            assert_eq!(row.value(), UNKNOWN, "{page:?} row {} is unknown", row.label());
+        }
+    }
+}
+
+/// Test that System Info is a section menu: its entries are ordered, Firmware
+/// and Power open, and Back returns to the section menu.
+#[test]
+fn system_info_is_a_section_menu() {
+    let mut ui = Ui::new();
+    tap_item(&mut ui, 0);
+    assert_eq!(ui.screen(), Screen::SystemInfo);
+    assert_eq!(
+        labels(Screen::SystemInfo),
+        ["Firmware", "Power", "Calibration", "Runtime", "Sensors"]
+    );
+
+    tap_item(&mut ui, 0);
+    assert_eq!(ui.screen(), Screen::InfoPage(InfoPage::Firmware));
+    assert_eq!(ui.title(), "Firmware");
+    tap(&mut ui, back_button_rect().center());
+    assert_eq!(ui.screen(), Screen::SystemInfo);
+
+    tap_item(&mut ui, 1);
+    assert_eq!(ui.screen(), Screen::InfoPage(InfoPage::Power));
+    assert_eq!(ui.title(), "Power");
+    tap(&mut ui, back_button_rect().center());
+    assert_eq!(ui.screen(), Screen::SystemInfo);
+}
+
+/// Test that Calibration opens the nested submenu with its four pages and that
+/// Back walks out to the section menu and then the Main Menu.
+#[test]
+fn calibration_section_opens_a_nested_menu() {
+    let mut ui = Ui::new();
+    tap_item(&mut ui, 0);
+    tap_item(&mut ui, 2);
+    assert_eq!(ui.screen(), Screen::SystemInfoCalibration);
+    assert_eq!(ui.title(), "Calibration");
+    assert_eq!(
+        labels(Screen::SystemInfoCalibration),
+        ["Motor Cal", "Motor Curve", "Distance", "DMP"]
+    );
+
+    tap_item(&mut ui, 0);
+    assert_eq!(ui.screen(), Screen::InfoPage(InfoPage::MotorCal));
+    assert_eq!(ui.title(), "Motor Cal");
+    tap(&mut ui, back_button_rect().center());
+    assert_eq!(ui.screen(), Screen::SystemInfoCalibration);
+
+    tap(&mut ui, back_button_rect().center());
+    assert_eq!(ui.screen(), Screen::SystemInfo);
+    tap(&mut ui, back_button_rect().center());
+    assert_eq!(ui.screen(), Screen::MainMenu);
+}
+
+/// Test that every detail page stays within the 12-row budget and that every
+/// row rectangle is inside the 240-pixel framebuffer.
+#[test]
+fn every_info_page_fits_the_budget_and_the_framebuffer() {
+    let info = sample_system_info();
+    let fb_h = i32::try_from(FB_H).unwrap_or(i32::MAX);
+
+    for page in all_info_pages() {
+        let rows: Vec<_> = page.rows(&info).collect();
+        assert!(rows.len() <= INFO_PAGE_ROWS, "{page:?} exceeds the row budget");
+        assert!(!rows.is_empty(), "{page:?} has at least one row");
+        for (index, row) in rows.iter().enumerate() {
+            assert!(!row.label().is_empty(), "{page:?} row {index} has a label");
+            assert!(!row.value().is_empty(), "{page:?} row {index} has a value");
+            for rect in [
+                info_page_row_rect(index),
+                info_page_label_rect(index),
+                info_page_value_rect(index),
+            ] {
+                assert!(rect.top_left.y >= 0, "{page:?} row {index} starts on screen");
+                assert!(
+                    bottom_right(rect).y < fb_h,
+                    "{page:?} row {index} ends inside the framebuffer"
+                );
+            }
+        }
+    }
+
+    let last = info_page_row_rect(INFO_PAGE_ROWS - 1);
+    assert!(bottom_right(last).y < fb_h, "the twelfth row fits");
+    assert!(bottom_right(info_page_area()).y < fb_h, "the page area fits");
+}
+
+/// Test that a detail page is not a list and never scrolls.
+#[test]
+fn info_detail_pages_do_not_scroll() {
+    let mut ui = Ui::new();
+    for page in all_info_pages() {
+        assert!(ui.show_screen(Screen::InfoPage(page)));
+        assert!(ui.screen().items().is_empty(), "{page:?} is not a list");
+        assert_eq!(ui.max_scroll(), 0, "{page:?} does not scroll");
+        assert_eq!(ui.scroll(), 0);
+
+        let start = Point::new(160, 160);
+        let _ = ui.pointer_down(start, 0);
+        let _ = ui.pointer_move(Point::new(160, -10_000), 0);
+        let _ = ui.pointer_up(0);
+        assert_eq!(ui.scroll(), 0, "{page:?} stays unscrolled");
+    }
+}
+
+/// Test that every System Info screen draws without error.
+#[test]
+fn info_screens_render() {
+    let mut ui = Ui::new();
+    ui.set_system_info(sample_system_info());
+
+    let mut screens = vec![Screen::SystemInfo, Screen::SystemInfoCalibration];
+    screens.extend(all_info_pages().into_iter().map(Screen::InfoPage));
+    for screen in screens {
+        assert!(ui.show_screen(screen));
+        render_ok(&ui);
+    }
 }
 
 /// Test that the UI holds the System Info snapshot the firmware supplies.
@@ -1042,7 +1318,7 @@ fn link_opens_from_the_main_menu_and_back_returns() {
     assert_eq!(ui.title(), "Link");
     // The info rows are not tappable, and the header still offers Back.
     assert_eq!(ui.hit_test(back_button_rect().center()), Some(Hit::Back));
-    assert_eq!(ui.hit_test(info_row_rect(0).center()), None);
+    assert_eq!(ui.hit_test(info_page_row_rect(0).center()), None);
     tap(&mut ui, back_button_rect().center());
     assert_eq!(ui.screen(), Screen::MainMenu);
 }
