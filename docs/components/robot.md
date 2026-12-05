@@ -27,6 +27,67 @@ workspaces and their build targets are described in
 update or installer. The operator path is a clone, the pinned toolchain and
 `probe-rs`; the firmware is built from source and flashed over SWD.
 
+## Build identity and System Info
+
+The firmware compiles a **Build Stamp** into the binary (ADR-0062): the package
+version, the full and short commit, a dirty flag and the build time, with no
+branch. The boot log prints it once:
+
+```text
+explorer-robot v<version> booting... commit=<full commit> dirty=<bool> build_unix_seconds=<n>
+```
+
+The stamp is never written to flash: a power cycle keeps it, and it cannot be
+lost with or confused for calibration storage. A git-less build still starts: the
+commit reads `unknown`, the commit-unknown flag is set and the dirty flag is
+clear. The robot's own stamp is always present; the Bridge's is only present while
+a fresh `BRIDGE_INFO` is in hand.
+
+**The Link side.** `link-core` stores the latest Bridge stamp from the
+unacknowledged `BRIDGE_INFO` control (`0x0006`) beside the Bridge Status, and
+publishes it into **Link State** through `LinkCore::bridge_identity()` and
+`bridge_identity_updates()`. The update counter advances on every accepted stamp,
+including a byte-identical repeat, so the Link Task can refresh the received-at
+time on the Bridge's 10 s cadence. Link State rates the identity stale after
+`BRIDGE_IDENTITY_STALE_AFTER_MS = 15_000` (one cadence plus margin), not the 2 s
+Status window, and the panel drops a stale or absent identity rather than showing
+the last Bridge build as current. `GET_IDENTITY` (`0x0008`) is answered with the
+typed `BuildInfo` ACK: the 16 payload bytes and no status byte, as ADR-0031's
+query responses specify.
+
+**The System Info pages.** `Screen::SystemInfo` is a section list — Firmware,
+Power, Calibration, Runtime, Sensors — and `Calibration` opens a nested submenu
+of Motor Cal, Motor Curve, Distance and DMP. Each detail entry is a full,
+non-scrolling page: 12 rows at an 11-pixel pitch (`INFO_PAGE_ROWS`,
+`INFO_PAGE_ROW_H`) with a 96-pixel label column. Firmware 9 rows; Power, Distance,
+DMP, Runtime and Sensors 5; Motor Cal 10; Motor Curve 11. `InfoPage` and `InfoRow`
+are pure builders in `touch-ui`; the rows are built on demand from the `Copy`
+`SystemInfo` snapshot and are never retained. Every unread value renders `—`
+(the ASCII font draws a hyphen on the glass).
+
+`read_system_info` (`robot/src/task/ui/mod.rs`) gathers the snapshot once per UI
+tick in the documented lock order: the power accessor first, then
+`CALIBRATION_STATE`, then the independent link snapshot, then the independent
+boot, LiDAR and rangefinder leaves. No lock is held across an await. It maps the
+compiled stamp and the retained link snapshot, drops the Bridge identity when it
+is absent or stale, and reads the link-protocol version from the compiled
+constants (`2.2`).
+
+**The `BootInfo` leaf.** `system/state/boot.rs` reads the `POWMAN` reset-cause
+flags once at startup into a compact flag bag (power-on, brown-out, glitch,
+debugger, RUN, watchdog, rescue) and exposes it lock-free. `Runtime` reduces the
+flags to one reset cause by precedence; the `telemetry_logs` feature still logs
+the raw flags at boot. The leaf is read-only after startup.
+
+**The calibration summary.** `CalibrationState` retains a `CalibrationSummary`
+leaf (record format version, run id, floor, per-leg breakaways, the four powers'
+counts and corrections, the measured scale and the nine DMP bias words). It is
+built once at boot load and again when a save lands, so the UI tick copies it and
+never reads flash.
+
+See the [firmware identity bench and glass pass](../agents/firmware-identity-bench.md)
+for the manual acceptance; it is **pending/manual**, not a verified result.
+
 ## Prerequisites
 
 - **Rust 1.99.1.** [`rust-toolchain.toml`](../../rust-toolchain.toml) pins one
@@ -272,3 +333,7 @@ Owning decisions:
   Link screen.
 - [ADR-0050](../../docs/adr/0050-network-identity.md) — the Device Name and the
   Station Network.
+- [ADR-0062](../../docs/adr/0062-build-identity-at-compile-time.md) — the Build
+  Stamp compiled into the firmware.
+- [ADR-0063](../../docs/adr/0063-identity-on-the-wire.md) — `GET_IDENTITY`,
+  `BRIDGE_INFO` and the System Info identity surfaces.

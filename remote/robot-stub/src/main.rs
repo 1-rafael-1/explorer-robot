@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! robot-stub --port /dev/ttyUSB0 [--persona baseline|worst-case|bridge-control]
-//!            [--action 0|1|2] [--boot-id N]
+//!            [--action 0|1|2] [--boot-id N] [--identity clean|dirty|unknown]
 //!            [--drop-every N] [--corrupt-every N] [--delay-ms N]
 //! ```
 
@@ -20,7 +20,7 @@ use std::{
 };
 
 use link_core::timing::BAUD;
-use robot_stub::{BridgeControlReport, Config, FaultKnobs, Persona, Stub, Transport, worst_case_config};
+use robot_stub::{BridgeControlReport, Config, FaultKnobs, IdentityMode, Persona, Stub, Transport, worst_case_config};
 use serialport::{DataBits, Parity, SerialPort, StopBits};
 
 /// The stub's step cadence on the wall clock, matching the firmware loop's granularity.
@@ -42,6 +42,8 @@ struct Args {
     action: Option<u8>,
     /// The Boot Id to mint for this powered link period.
     boot_id: u32,
+    /// The identity answered by `GET_IDENTITY`.
+    identity: IdentityMode,
     /// The fault knobs.
     faults: FaultKnobs,
 }
@@ -80,10 +82,11 @@ fn run() -> Result<(), String> {
         .map_err(|error| format!("opening {} at {BAUD} 8N1: {error}", args.port))?;
     let mut stub = Stub::new(config, args.boot_id, args.persona, SerialTransport { port });
     stub.set_faults(args.faults);
+    stub.set_identity(args.identity);
 
     println!(
-        "robot-stub: persona {:?} on {} at {BAUD} 8N1, boot id {:#010x}, faults {:?}",
-        args.persona, args.port, args.boot_id, args.faults
+        "robot-stub: persona {:?} on {} at {BAUD} 8N1, boot id {:#010x}, identity {:?}, faults {:?}",
+        args.persona, args.port, args.boot_id, args.identity, args.faults
     );
 
     if let Some(action) = args.action {
@@ -162,6 +165,7 @@ fn parse_args() -> Result<Args, String> {
         persona: Persona::Baseline,
         action: None,
         boot_id: DEFAULT_BOOT_ID,
+        identity: IdentityMode::Clean,
         faults: FaultKnobs::default(),
     };
     let mut index = 1;
@@ -180,6 +184,14 @@ fn parse_args() -> Result<Args, String> {
             }
             "--action" => args.action = Some(parse_number(flag, value)?),
             "--boot-id" => args.boot_id = parse_number(flag, value)?,
+            "--identity" => {
+                args.identity = match value.as_str() {
+                    "clean" => IdentityMode::Clean,
+                    "dirty" => IdentityMode::Dirty,
+                    "unknown" => IdentityMode::Unknown,
+                    other => return Err(format!("unknown identity: {other}")),
+                };
+            }
             "--drop-every" => args.faults.drop_every = parse_number(flag, value)?,
             "--corrupt-every" => args.faults.corrupt_every = parse_number(flag, value)?,
             "--delay-ms" => args.faults.delay_ms = parse_number(flag, value)?,

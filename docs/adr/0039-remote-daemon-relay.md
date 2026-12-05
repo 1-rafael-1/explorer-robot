@@ -376,3 +376,12 @@ robot.
   rewrite.
 - Revisit a remote-startable Procedure with parameters: the catalogue needs a parameter schema and
   `start_procedure` a params encoding before the daemon accepts `params`.
+
+---
+
+**Amendment (2026-12-05).** The browser is no longer opened by default. The daemon is a server
+first: a zero-flag run binds, prints the URL and serves without side effects, so CI, a systemd unit
+and an SSH session need no negative flag. `--open` is the explicit opt-in that launches the default
+browser once the URL is known; `--no-open` is removed (every in-repo caller and the unit are
+updated). The printed URL remains the terminal user's way in, and the `open` dependency is used
+only under `--open`.

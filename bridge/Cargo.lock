@@ -86,10 +86,11 @@ dependencies = [
 
 [[package]]
 name = "bridge-firmware"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bridge-core",
  "bridge-net",
+ "build-support",
  "critical-section",
  "defmt 1.2.0",
  "embassy-embedded-hal",
@@ -158,6 +159,10 @@ checksum = "f5f48f1e9b0aad0a4f05d17bdeae0fa20ff798e272a03a6940ca27ad9c5a6ae7"
 dependencies = [
  "defmt 0.3.101",
 ]
+
+[[package]]
+name = "build-support"
+version = "0.0.0"
 
 [[package]]
 name = "byte"
@@ -1578,7 +1583,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "link-protocol"
-version = "2.1.0"
+version = "2.2.0"
 
 [[package]]
 name = "linked_list_allocator"

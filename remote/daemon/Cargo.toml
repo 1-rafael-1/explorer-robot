@@ -1,6 +1,6 @@
 [package]
 name = "remote-daemon"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "The remote relay: raw TCP to the Bridge, one JSON WebSocket and the static app."
@@ -35,10 +35,14 @@ include_dir = "0.7"
 # The per-user token store (ADR-0039): a versioned `config.toml` under the platform's config dir.
 directories = "6"
 toml = "0.8"
-# The CLI surface (ADR-0039): `--host/--port`, `--no-open`, `--assets`, `--config`, `--verbose`.
+# The CLI surface (ADR-0039): `--host/--port`, `--open`, `--assets`, `--config`, `--verbose`.
 clap = { version = "4", features = ["derive"] }
-# Opening the default browser unless `--no-open` (ADR-0039).
+# Opening the default browser only when `--open` is given (ADR-0039).
 open = "5"
+
+[build-dependencies]
+# The shared compile-time build-identity probe (ADR-0062); a standalone path crate.
+build-support = { path = "../../build-support", version = "0.0.0" }
 
 [dev-dependencies]
 # The TCP/preamble seam's other end: the Bridge Stub's in-process listener (ticket 09).

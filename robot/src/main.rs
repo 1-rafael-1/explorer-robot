@@ -52,6 +52,7 @@ use crate::resources::{
 mod bench_drive_sim;
 #[cfg(any(feature = "bench_motor_calibrate", feature = "bench_motor_measure"))]
 mod bench_precision;
+pub mod build_identity;
 mod resources;
 mod system;
 mod task;
@@ -440,25 +441,44 @@ fn main() -> ! {
         .unwrap_or_else(|e| defmt::panic!("Failed to configure system clocks {}", e));
     let p = embassy_rp::init(config);
 
-    info!("explorer-robot v3 booting...");
+    info!(
+        "explorer-robot v{} booting... commit={} dirty={} build_unix_seconds={}",
+        build_identity::VERSION,
+        build_identity::COMMIT_FULL,
+        build_identity::dirty(),
+        build_identity::BUILD_UNIX_SECONDS,
+    );
 
     // Why did the previous run end? The POWMAN flags are sticky across resets, so
-    // this distinguishes a brownout/glitch from a debugger or RUN-pin reset.
+    // this distinguishes a brownout/glitch from a debugger or RUN-pin reset. Read
+    // them once and retain them for the Runtime page, whether or not the telemetry
+    // log is enabled.
+    let reset = embassy_rp::pac::POWMAN.chip_reset().read();
+    let boot_info = crate::system::state::boot::BootInfo {
+        por: reset.had_por(),
+        bor: reset.had_bor(),
+        glitch: reset.had_glitch_detect(),
+        debugger: reset.had_dp_reset_req(),
+        run: reset.had_run_low(),
+        watchdog: reset.had_watchdog_reset_powman()
+            || reset.had_watchdog_reset_powman_async()
+            || reset.had_watchdog_reset_swcore()
+            || reset.had_watchdog_reset_rsm(),
+        rescue: reset.had_rescue(),
+    };
+    crate::system::state::boot::set(boot_info);
+
     #[cfg(feature = "telemetry_logs")]
     {
-        let reset = embassy_rp::pac::POWMAN.chip_reset().read();
         info!(
             "[boot] reset: por={} bor={} glitch={} dp={} run={} wdt={} rescue={}",
-            reset.had_por(),
-            reset.had_bor(),
-            reset.had_glitch_detect(),
-            reset.had_dp_reset_req(),
-            reset.had_run_low(),
-            reset.had_watchdog_reset_powman()
-                || reset.had_watchdog_reset_powman_async()
-                || reset.had_watchdog_reset_swcore()
-                || reset.had_watchdog_reset_rsm(),
-            reset.had_rescue()
+            boot_info.por,
+            boot_info.bor,
+            boot_info.glitch,
+            boot_info.debugger,
+            boot_info.run,
+            boot_info.watchdog,
+            boot_info.rescue
         );
     }
 

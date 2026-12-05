@@ -17,6 +17,7 @@
 //! | `STOP_MOTION` | `OK`; `brake` selects `EmergencyBrake`, otherwise `Stop` |
 //! | `GET_CATALOGUE` | `OK` plus one encoded [`CataloguePage`] |
 //! | `GET_STATUS` | `OK` plus one encoded [`StatusSnapshot`] |
+//! | `GET_IDENTITY` | `OK` plus one encoded [`BuildInfo`]; idempotent, always the compiled stamp |
 //! | `DRIVE_DISTANCE`, `ROTATE_BY` | `OK` (handed to the drive job), `BUSY` (claim held or job refusing) |
 //!
 //! The wire vocabulary and the Procedure dispatch both stay where they already
@@ -26,7 +27,7 @@
 use defmt::{Debug2Format, info, warn};
 use link_core::{Inbound, LinkCore};
 use link_protocol::{
-    BridgeControlReply, CommandMessage, PayloadCodec, ProcedureId, Status,
+    BridgeControlReply, BuildInfo, CommandMessage, PayloadCodec, ProcedureId, Status,
     payload::command::{
         CATALOGUE_PAGE_SIZE, CatalogueEntry, CatalogueFlags, CataloguePage, StatusSnapshot, StopMotion,
         encode_catalogue_page,
@@ -40,6 +41,7 @@ use super::{
     streams,
 };
 use crate::{
+    build_identity,
     system::state::{activity, link},
     task::{
         drive::InterruptKind,
@@ -131,6 +133,8 @@ enum OwnedCommand {
     },
     /// `GET_STATUS`: no request payload.
     GetStatus,
+    /// `GET_IDENTITY`: no request payload; the answer is the compiled stamp.
+    GetIdentity,
     /// A message the poll surface should never yield as a request.
     Unsupported,
 }
@@ -154,6 +158,8 @@ impl OwnedCommand {
             CommandMessage::StopMotion(request) => Self::StopMotion { brake: request.brake },
             CommandMessage::GetCatalogue(request) => Self::GetCatalogue { page: request.page },
             CommandMessage::GetStatus(_) => Self::GetStatus,
+            CommandMessage::GetIdentity(_) => Self::GetIdentity,
+            CommandMessage::BuildInfo(_) => Self::Unsupported,
             CommandMessage::CataloguePage(_) | CommandMessage::StatusSnapshot(_) | CommandMessage::Ack(_) => {
                 Self::Unsupported
             }
@@ -310,6 +316,7 @@ async fn execute(command: OwnedCommand, seq: u16) -> CommandAck {
         }
         OwnedCommand::GetCatalogue { page } => catalogue_ack(page),
         OwnedCommand::GetStatus => status_ack().await,
+        OwnedCommand::GetIdentity => identity_ack(),
         OwnedCommand::DriveDistance { distance_cm, speed } => {
             // Hand off to the long-lived drive job and acknowledge immediately.
             // The job owns the claim and the queue; this loop never awaits the drive.
@@ -406,6 +413,21 @@ fn catalogue_flags(procedure: Procedure) -> CatalogueFlags {
         flags |= CatalogueFlags::AVAILABLE;
     }
     flags
+}
+
+// ── Identity ──────────────────────────────────────────────────────────────────
+
+/// Encode the compiled build stamp and answer `OK` with it.
+///
+/// The command carries no state: every request gets the same stamp compiled into this binary, so a
+/// retried or repeated request is idempotent.
+fn identity_ack() -> CommandAck {
+    let info = build_identity::build_info();
+    let mut encoded = [0u8; BuildInfo::ENCODED_LEN];
+    info.encode_into(&mut encoded).map_or_else(
+        |_| CommandAck::status_only(Status::Internal),
+        |len| CommandAck::with_result(Status::Ok, &encoded[..len]),
+    )
 }
 
 // ── Status ────────────────────────────────────────────────────────────────────

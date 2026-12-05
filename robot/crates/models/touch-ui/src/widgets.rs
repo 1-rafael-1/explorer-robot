@@ -5,6 +5,8 @@
 //! Each function draws into a generic [`DrawTarget`] and reports the target's
 //! error rather than panicking; the caller flushes the framebuffer afterwards.
 
+use core::fmt::Write as _;
+
 use embedded_graphics::{
     draw_target::{DrawTarget, DrawTargetExt},
     mono_font::{MonoFont, MonoTextStyle},
@@ -22,15 +24,16 @@ use crate::{
         BUTTON_BORDER_W, BUTTON_PAD, DIVIDER_H, FB_W, HEADER_H, LINK_INFO_ROWS, PANEL_BORDER, SCROLL_MIN_THUMB_H,
         SCROLL_W, basic_motor_label_rect, basic_motor_readout_area, basic_motor_summary_area,
         basic_motor_summary_cell_rect, basic_motor_summary_label_rect, basic_motor_summary_row_rect,
-        basic_motor_value_rect, footer_rect, header_status_rect, header_title_rect, info_row_rect, link_action_rect,
-        link_info_cell_rect, link_info_row_rect, link_result_line_rect, link_result_rect, list_view_height,
-        nudge_minus_rect, nudge_plus_rect, panel_rect, progress_bar_rect, prompt_instruction_rect,
-        prompt_progress_rect, prompt_status_rect, rangefinder_column_rect, rangefinder_footer_rect, readout_area,
-        readout_rect, readout_row_rect, room_scan_caption_rect, save_button_rect, scroll_track_rect, slider_thumb_rect,
-        slider_track_rect,
+        basic_motor_value_rect, footer_rect, header_status_rect, header_title_rect, info_page_area,
+        info_page_label_rect, info_page_value_rect, link_action_rect, link_info_cell_rect, link_info_row_rect,
+        link_result_line_rect, link_result_rect, list_view_height, nudge_minus_rect, nudge_plus_rect, panel_rect,
+        progress_bar_rect, prompt_instruction_rect, prompt_progress_rect, prompt_status_rect, rangefinder_column_rect,
+        rangefinder_footer_rect, readout_area, readout_rect, readout_row_rect, room_scan_caption_rect,
+        save_button_rect, scroll_track_rect, slider_thumb_rect, slider_track_rect,
     },
     hit::{HeaderAction, Hit, LinkAction, PromptAction},
     imu::ImuReadout,
+    info_page::InfoPage,
     palette::{ACCENT, BG, BUTTON_BG, BUTTON_BORDER, LABEL_FONT, MUTED, READOUT_FONT, SMALL_FONT, TEXT, TITLE_FONT},
     radar,
     rangefinder::RangefinderTestReadout,
@@ -621,21 +624,51 @@ where
         .map(|_| ())
 }
 
-/// Draw the System Info rows, one per line in [`SMALL_FONT`].
+/// Draw a System Info detail page: every row's label in the left column and its
+/// value in the right column.
+///
+/// The rows come from [`InfoPage::rows`], so the page content stays in one
+/// place and is built on demand. The panel's ASCII font cannot draw the unknown
+/// marker [`INFO_UNKNOWN`], so [`info_display`] draws a hyphen for it on the
+/// glass while the model keeps the canonical character. Drawing is clipped to
+/// [`info_page_area`], so a hostile over-long value cannot paint over the header.
 ///
 /// # Errors
 ///
 /// Returns the draw target's error if the text fails to draw.
-pub fn draw_system_info<D>(d: &mut D, info: &SystemInfo) -> Result<(), D::Error>
+pub fn draw_info_page<D>(d: &mut D, page: InfoPage, info: &SystemInfo) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb565>,
 {
+    let area = info_page_area();
+    let mut clipped = d.clipped(&area);
     let style = MonoTextStyle::new(SMALL_FONT, TEXT);
-    for (index, row) in info.rows().iter().enumerate() {
-        draw_left_text(d, info_row_rect(index), row.as_str(), style)?;
+
+    for (index, row) in page.rows(info).enumerate() {
+        draw_readout_line(&mut clipped, info_page_label_rect(index), row.label(), style)?;
+        let value = info_display(row.value());
+        draw_readout_line(&mut clipped, info_page_value_rect(index), value.as_str(), style)?;
     }
     Ok(())
 }
+
+/// The text the panel draws for `value`.
+///
+/// Every em dash becomes a hyphen, because the ASCII fonts cannot draw it. This
+/// covers a standalone unknown marker and an unknown cell inside a table row.
+fn info_display(value: &str) -> TextBuf {
+    let mut drawn = TextBuf::new();
+    for character in value.chars() {
+        let character = if character == UNKNOWN_CHAR { '-' } else { character };
+        if drawn.write_char(character).is_err() {
+            break;
+        }
+    }
+    drawn
+}
+
+/// The em dash the model uses for an unknown value.
+const UNKNOWN_CHAR: char = '\u{2014}';
 
 /// Draw the Link screen: a compact info block, the three Bridge Control action
 /// buttons, and the result band.

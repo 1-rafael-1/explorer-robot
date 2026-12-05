@@ -26,7 +26,10 @@ const BUFFER_LEN: usize = 256;
 const fn message_is_ack(message: &CommandMessage<'_>) -> bool {
     matches!(
         message,
-        CommandMessage::CataloguePage(_) | CommandMessage::StatusSnapshot(_) | CommandMessage::Ack(_)
+        CommandMessage::CataloguePage(_)
+            | CommandMessage::StatusSnapshot(_)
+            | CommandMessage::BuildInfo(_)
+            | CommandMessage::Ack(_)
     )
 }
 
@@ -45,7 +48,7 @@ fn assert_round_trip(message: &CommandMessage<'_>, command: Command) {
 /// Every implemented command is in `ALL`, with unique core ids that round-trip.
 #[test]
 fn command_ids_are_unique_in_range_and_round_trip() {
-    assert_eq!(Command::ALL.len(), 7, "the v1 catalogue has seven commands");
+    assert_eq!(Command::ALL.len(), 8, "the catalogue has eight commands");
 
     let mut ids = HashSet::new();
     let mut indices = HashSet::new();
@@ -73,8 +76,20 @@ fn command_ids_are_unique_in_range_and_round_trip() {
 /// Reserved and unassigned command ids stay unknown.
 #[test]
 fn reserved_command_ids_are_none() {
-    for id in [0x0000, 0x0008, 0x000F, 0x0010, 0x0015, 0x00FF, 0xFFFF] {
+    for id in [0x0000, 0x0009, 0x000F, 0x0010, 0x0015, 0x00FF, 0xFFFF] {
         assert_eq!(Command::from_wire(id), None, "{id:#06x} must be unknown");
+    }
+}
+
+/// Only the query commands replace the generic ACK with a typed response.
+#[test]
+fn only_the_query_commands_carry_typed_responses() {
+    for command in Command::ALL {
+        let expected = matches!(
+            command,
+            Command::GetCatalogue | Command::GetStatus | Command::GetIdentity
+        );
+        assert_eq!(command.is_query(), expected, "{command:?}");
     }
 }
 

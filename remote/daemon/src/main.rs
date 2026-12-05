@@ -44,7 +44,7 @@ fn start(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         serve_tests: cli.serve_tests,
         bind: cli.host,
         port: cli.port,
-        open_browser: !cli.no_open,
+        open_browser: cli.open,
         verbose: cli.verbose,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;

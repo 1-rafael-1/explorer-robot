@@ -13,8 +13,9 @@ use crate::{
     ids::{Command, Control, Event, Stream},
     payload::{
         bridge::BridgeStatus,
+        build_info::BuildInfo,
         command::{
-            AckPayload, CataloguePage, DriveDistance, GetCatalogue, GetStatus, RotateBy, StartProcedure,
+            AckPayload, CataloguePage, DriveDistance, GetCatalogue, GetIdentity, GetStatus, RotateBy, StartProcedure,
             StatusSnapshot, StopMotion, StopProcedure,
         },
         control::{BridgeControl, Hello, HelloAck, Ping, PingAck, Throttle},
@@ -120,9 +121,9 @@ pub fn encode_stream(sample: &StreamSample<'_>, out: &mut [u8]) -> Result<usize,
 
 /// One typed command payload, tagged with the command it belongs to.
 ///
-/// Requests are the seven PC-to-robot payloads. Acknowledgements are the generic
-/// [`AckPayload`] for ordinary commands and the two typed query responses for `GET_CATALOGUE` and
-/// `GET_STATUS`. The borrow is used by the opaque `START_PROCEDURE` parameters, the catalogue
+/// Requests are the PC-to-robot payloads. Acknowledgements are the generic [`AckPayload`] for
+/// ordinary commands and the typed query responses for `GET_CATALOGUE`, `GET_STATUS` and
+/// `GET_IDENTITY`. The borrow is used by the opaque `START_PROCEDURE` parameters, the catalogue
 /// labels and the status detail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandMessage<'a> {
@@ -140,10 +141,14 @@ pub enum CommandMessage<'a> {
     GetCatalogue(GetCatalogue),
     /// A `GET_STATUS` request.
     GetStatus(GetStatus),
+    /// A `GET_IDENTITY` request.
+    GetIdentity(GetIdentity),
     /// A `GET_CATALOGUE` acknowledgement.
     CataloguePage(CataloguePage<'a>),
     /// A `GET_STATUS` acknowledgement.
     StatusSnapshot(StatusSnapshot<'a>),
+    /// A `GET_IDENTITY` acknowledgement.
+    BuildInfo(BuildInfo),
     /// A generic command acknowledgement: a status plus optional result bytes.
     Ack(AckPayload<'a>),
 }
@@ -163,6 +168,7 @@ impl CommandMessage<'_> {
             Self::StopMotion(_) => Some(Command::StopMotion),
             Self::GetCatalogue(_) | Self::CataloguePage(_) => Some(Command::GetCatalogue),
             Self::GetStatus(_) | Self::StatusSnapshot(_) => Some(Command::GetStatus),
+            Self::GetIdentity(_) | Self::BuildInfo(_) => Some(Command::GetIdentity),
             Self::Ack(_) => None,
         }
     }
@@ -171,7 +177,7 @@ impl CommandMessage<'_> {
 /// Decodes one command payload, branching on `IS_ACK` (ADR-0031).
 ///
 /// A request decodes as its request type. An acknowledgement decodes as the typed response for
-/// the two query commands and as the generic [`AckPayload`] for every other command.
+/// the query commands and as the generic [`AckPayload`] for every other command.
 ///
 /// # Errors
 ///
@@ -183,6 +189,7 @@ pub fn decode_command(command: Command, is_ack: bool, bytes: &[u8]) -> Result<Co
         return match command {
             Command::GetCatalogue => CataloguePage::decode(bytes).map(CommandMessage::CataloguePage),
             Command::GetStatus => StatusSnapshot::decode(bytes).map(CommandMessage::StatusSnapshot),
+            Command::GetIdentity => BuildInfo::decode(bytes).map(CommandMessage::BuildInfo),
             Command::StartProcedure
             | Command::StopProcedure
             | Command::DriveDistance
@@ -198,6 +205,7 @@ pub fn decode_command(command: Command, is_ack: bool, bytes: &[u8]) -> Result<Co
         Command::StopMotion => StopMotion::decode(bytes).map(CommandMessage::StopMotion),
         Command::GetCatalogue => GetCatalogue::decode(bytes).map(CommandMessage::GetCatalogue),
         Command::GetStatus => GetStatus::decode(bytes).map(CommandMessage::GetStatus),
+        Command::GetIdentity => GetIdentity::decode(bytes).map(CommandMessage::GetIdentity),
     }
 }
 
@@ -216,8 +224,10 @@ pub fn encode_command(message: &CommandMessage<'_>, out: &mut [u8]) -> Result<us
         CommandMessage::StopMotion(value) => value.encode_into(out),
         CommandMessage::GetCatalogue(value) => value.encode_into(out),
         CommandMessage::GetStatus(value) => value.encode_into(out),
+        CommandMessage::GetIdentity(value) => value.encode_into(out),
         CommandMessage::CataloguePage(value) => value.encode_into(out),
         CommandMessage::StatusSnapshot(value) => value.encode_into(out),
+        CommandMessage::BuildInfo(value) => value.encode_into(out),
         CommandMessage::Ack(value) => value.encode_into(out),
     }
 }
@@ -330,7 +340,8 @@ pub fn encode_event(message: &EventMessage<'_>, out: &mut [u8]) -> Result<usize,
 /// type in both directions and [`decode_control`] ignores `IS_ACK` for it. `BRIDGE_CONTROL` has a
 /// one-byte request here; its acknowledgement is action-dependent and is decoded with
 /// [`decode_bridge_control_ack`](crate::payload::control::decode_bridge_control_ack), because the
-/// wire acknowledgement does not repeat the action.
+/// wire acknowledgement does not repeat the action. `BRIDGE_STATUS` and `BRIDGE_INFO` are
+/// unacknowledged snapshots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControlMessage<'a> {
     /// A `HELLO` request.
@@ -347,6 +358,8 @@ pub enum ControlMessage<'a> {
     BridgeControl(BridgeControl),
     /// A `BRIDGE_STATUS` snapshot.
     BridgeStatus(BridgeStatus),
+    /// A `BRIDGE_INFO` build stamp.
+    BridgeInfo(BuildInfo),
 }
 
 impl ControlMessage<'_> {
@@ -359,6 +372,7 @@ impl ControlMessage<'_> {
             Self::Throttle(_) => Control::Throttle,
             Self::BridgeControl(_) => Control::BridgeControl,
             Self::BridgeStatus(_) => Control::BridgeStatus,
+            Self::BridgeInfo(_) => Control::BridgeInfo,
         }
     }
 }
@@ -370,7 +384,7 @@ impl ControlMessage<'_> {
 /// acknowledgement cannot be decoded without the outstanding request's action, so this function
 /// reports [`CodecError::Length`] for it. Use
 /// [`decode_bridge_control_ack`](crate::payload::control::decode_bridge_control_ack) for that
-/// frame.
+/// frame. `BRIDGE_STATUS` and `BRIDGE_INFO` are unacknowledged, so `IS_ACK` is a length error.
 ///
 /// # Errors
 ///
@@ -384,9 +398,10 @@ pub fn decode_control(control: Control, is_ack: bool, bytes: &[u8]) -> Result<Co
         Control::Ping if is_ack => PingAck::decode(bytes).map(ControlMessage::PingAck),
         Control::Ping => Ping::decode(bytes).map(ControlMessage::Ping),
         Control::Throttle => Throttle::decode(bytes).map(ControlMessage::Throttle),
-        Control::BridgeControl | Control::BridgeStatus if is_ack => Err(CodecError::Length),
+        Control::BridgeControl | Control::BridgeStatus | Control::BridgeInfo if is_ack => Err(CodecError::Length),
         Control::BridgeControl => BridgeControl::decode(bytes).map(ControlMessage::BridgeControl),
         Control::BridgeStatus => BridgeStatus::decode(bytes).map(ControlMessage::BridgeStatus),
+        Control::BridgeInfo => BuildInfo::decode(bytes).map(ControlMessage::BridgeInfo),
     }
 }
 
@@ -405,6 +420,7 @@ pub fn encode_control(message: &ControlMessage<'_>, out: &mut [u8]) -> Result<us
         ControlMessage::Throttle(value) => value.encode_into(out),
         ControlMessage::BridgeControl(value) => value.encode_into(out),
         ControlMessage::BridgeStatus(value) => value.encode_into(out),
+        ControlMessage::BridgeInfo(value) => value.encode_into(out),
     }
 }
 

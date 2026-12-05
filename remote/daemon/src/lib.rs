@@ -20,6 +20,7 @@
 #![warn(missing_docs)]
 
 pub mod app;
+pub mod build_identity;
 pub mod cli;
 pub mod clock;
 pub mod config;

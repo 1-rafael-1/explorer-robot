@@ -34,7 +34,7 @@ fn all_covers_every_variant_with_unique_in_range_ids() {
 /// Reserved and unassigned ids are unknown rather than a panic or a wrong variant.
 #[test]
 fn reserved_and_unassigned_ids_are_none() {
-    for id in [0x0000, 0x0007, 0x000F, 0x0010, 0x0014, 0x00FF, 0xFFFF] {
+    for id in [0x0000, 0x0007, 0x0008, 0x000F, 0x0010, 0x0014, 0x00FF, 0xFFFF] {
         assert_eq!(Stream::from_wire(id), None, "{id:#06x} must be unknown");
     }
 }

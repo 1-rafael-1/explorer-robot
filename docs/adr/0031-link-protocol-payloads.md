@@ -244,3 +244,15 @@ directions:
 
 The counters are cumulative since the Bridge's boot. The robot consumes the control snapshot and
 does not re-emit it; the daemon consumes the stream directly from the Bridge.
+
+---
+
+**Amendment (2026-12-05, ADR-0063).** `BRIDGE_INFO` joins the control ids and the Bridge-originated
+stream band, and `GET_IDENTITY` joins the command ids. The control list now reads `0x0001 HELLO`,
+`0x0002 PING`, `0x0003 THROTTLE`, `0x0004 BRIDGE_CONTROL`, `0x0005 BRIDGE_STATUS`,
+`0x0006 BRIDGE_INFO`; `0x0007+` reserved. The Bridge-originated stream band is `0x0007
+BRIDGE_STATUS`, `0x0008 BRIDGE_INFO`; the rest of the band stays free. `Command::GetIdentity =
+0x0008` is a new command with an empty request and a typed `BuildInfo` ACK. The robot's `Stream`
+catalogue stays exactly six entries, and the core stream ids outside the Bridge band are unchanged.
+`BRIDGE_INFO` is unacknowledged (control and stream) and carries the 16-byte `BuildInfo`; the typed
+`GET_IDENTITY` ACK carries its payload with no status byte, like `GET_CATALOGUE` and `GET_STATUS`.

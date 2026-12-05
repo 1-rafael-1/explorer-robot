@@ -25,7 +25,7 @@ multiple_crate_versions = "allow"
 edition      = "2024"
 name         = "bridge-firmware"
 rust-version = "1.99"
-version      = "0.1.0"
+version      = "0.2.0"
 
 # `src/bin/stack-soak.rs` is auto-discovered as the `stack-soak` binary: the ticket-09
 # language spike, kept as the regression soak (see its module doc). The `bridge` firmware
@@ -88,6 +88,9 @@ critical-section = "1.2.0"
 heapless         = { version = "0.9", features = ["defmt", "portable-atomic"] }
 portable-atomic  = "1"
 static_cell      = "2.1.1"
+
+[build-dependencies]
+build-support = { path = "../build-support", version = "0.0.0" }
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html
 [profile.dev]

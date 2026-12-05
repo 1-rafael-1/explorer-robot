@@ -18,6 +18,40 @@ artifact. You build the image from source and write it over USB with `espflash`.
 The Wi-Fi credentials and Pairing Token are device state on the `bridge_data`
 partition, not repository files.
 
+## Build identity
+
+The Bridge compiles its own **Build Stamp** into the image (ADR-0062) and prints it
+once at boot:
+
+```text
+bridge build: version=<version> commit=<full commit> dirty=<bool> built_unix=<n>
+```
+
+There is no branch. The stamp is never written to the `bridge_data` partition, so
+a reset and a power cycle keep the compiled value and erasing the credential
+record cannot remove it; flashing a new image replaces it with that image's
+stamp. A git-less build still runs: the commit reads `unknown` and the
+commit-unknown flag is set.
+
+The Bridge originates the same 16-byte `BuildInfo` payload as `BRIDGE_INFO` in both
+directions (ADR-0063): an unacknowledged control frame (`0x0006`) to the robot and
+a coalesced stream (`0x0008`) to the daemon. `emit_bridge_info` encodes the stamp
+once and sends it at boot and every 10 seconds (`BRIDGE_INFO_PERIOD`) to both
+peers, reusing one sequence number per stamp. The repeat recovers a lost frame, a
+Bridge reset and a daemon that connects late. The pump's `offer_bridge_info`
+queues the stream latest-wins in the same ring as robot streams and is skipped
+silently when no client is authenticated, so it never pollutes the
+`dropped_without_client` counter that counts robot frames. A full ring drops the
+stream; the robot's control copy is unaffected.
+
+`BRIDGE_STATUS` is unchanged: 61 bytes at 1 Hz. The static identity does not
+repeat sixty times a minute, and the status payload keeps its shape and delivery
+classes. The Bridge still forwards every robot/daemon frame under the
+`PROTOCOL_MAJOR` it was built with; under the 2.2.0 minor bump an old Bridge stays
+transparent but never emits `BRIDGE_INFO`, so the panel and app read `—` until the
+Wi-Fi firmware is updated. The bench case, not the runtime, enforces that update
+([firmware identity bench](../agents/firmware-identity-bench.md), **pending/manual**).
+
 ## Prerequisites
 
 All commands below start at the repository root and enter `bridge/`; run
@@ -79,7 +113,7 @@ cargo build
 Expected output on a warm tree:
 
 ```text
-   Compiling bridge-firmware v0.1.0 (/path/to/bridge)
+   Compiling bridge-firmware v0.2.0 (/path/to/bridge)
     Finished `dev` profile [optimized + debuginfo] target(s) in 0.48s
 ```
 
@@ -433,3 +467,7 @@ Owning decisions:
   Bridge Status.
 - [ADR-0050](../../docs/adr/0050-network-identity.md) — the Device Name, the DHCP
   hostname and the Station Network SSID.
+- [ADR-0062](../../docs/adr/0062-build-identity-at-compile-time.md) — the Build
+  Stamp compiled into the Bridge image.
+- [ADR-0063](../../docs/adr/0063-identity-on-the-wire.md) — `BRIDGE_INFO` and the
+  Bridge stream band.

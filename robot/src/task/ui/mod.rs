@@ -40,15 +40,16 @@ use embassy_time::{Duration, Instant, Ticker, Timer};
 use link_state::LinkPhase;
 use touch_ui::{
     BasicMotorReadout, BasicMotorSummary, DRAG_RENDER_MS, DmpCalibrationSnapshot, Hit, ImuReadout, ImuReadoutKind,
-    Item, Procedure, PromptAction, RangefinderTestReadout, Readout, Screen, ScreenEntry, SensorState, StatusView,
-    SystemInfo, TICK_MS, Ui, ValueFlow,
+    Item, Procedure, PromptAction, RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, Readout,
+    ResetCause, ResetFlags, Screen, ScreenEntry, SensorState, StatusView, SystemInfo, TICK_MS, Ui, ValueFlow,
 };
 
 use crate::{
     resources::PanelResources,
     system::state::{
         activity::{self, Activity, Snapshot, Stage},
-        calibration, dmp_cal, imu_test, link, motor_readout, perception, power, rangefinder_test,
+        boot, calibration, dmp_cal, imu_test, link, motor_readout, perception, power, rangefinder as rangefinder_state,
+        rangefinder_test,
     },
     task::{
         autonomous_mode::{attempt_straight_line, coast_obstacle_avoid},
@@ -576,10 +577,13 @@ const fn is_prompt_procedure(procedure: Procedure) -> bool {
 async fn handle_menu_item(ui: &mut Ui, item: Item) {
     match item {
         Item::ScreenEntry(ScreenEntry::RoomScan) => enter_room_scan(ui).await,
-        // Attempt Straight is a value-entry flow, and the submenus and System Info
-        // are opened by the model on its own: nothing starts here.
+        // Attempt Straight is a value-entry flow, and the submenus, the System Info
+        // section entries and the detail pages are opened by the model on its own:
+        // nothing starts here.
         Item::Procedure(Procedure::AttemptStraight)
         | Item::Submenu(_)
+        | Item::Info(_)
+        | Item::InfoPage(_)
         | Item::ScreenEntry(ScreenEntry::SystemInfo | ScreenEntry::Link) => {}
         Item::Procedure(procedure) => start_procedure(ui, procedure).await,
     }
@@ -894,7 +898,7 @@ async fn refresh_screens(ui: &mut Ui, last_activity: &mut Activity) -> bool {
 
     *last_activity = snapshot.activity;
 
-    if ui.screen() == Screen::SystemInfo {
+    if shows_system_info(ui.screen()) {
         redraw |= ui.set_system_info(read_system_info().await);
     }
 
@@ -994,30 +998,161 @@ async fn refresh_running_screen(ui: &mut Ui, snapshot: &Snapshot) -> bool {
     ui.set_status(status_view(snapshot, readout))
 }
 
-/// Refresh the System Info snapshot when the model is showing that screen.
+/// Refresh the System Info snapshot when the model is showing any info screen.
 async fn refresh_system_info_on_entry(ui: &mut Ui) {
-    if ui.screen() == Screen::SystemInfo {
+    if shows_system_info(ui.screen()) {
         let info = read_system_info().await;
         ui.set_system_info(info);
     }
 }
 
-/// Read the battery and the three calibration statuses into a neutral snapshot.
+/// Whether `screen` is one of the System Info screens fed by the snapshot.
+const fn shows_system_info(screen: Screen) -> bool {
+    matches!(
+        screen,
+        Screen::SystemInfo | Screen::SystemInfoCalibration | Screen::InfoPage(_)
+    )
+}
+
+/// Read the measurements, build identities, calibration statuses, the retained
+/// calibration summary, the boot reset cause and the sensor leaves into a neutral
+/// snapshot.
 ///
 /// The lock order documented by the state modules is respected: the power
-/// accessor is called before `CALIBRATION_STATE` is locked.
+/// accessor is called first, then `CALIBRATION_STATE` is locked, then the
+/// independent link snapshot, and finally the independent boot, `LiDAR` and
+/// rangefinder leaves. No lock is held across an await.
+///
+/// The robot identity is its compiled stamp, so it is always present. The
+/// Bridge identity comes from the retained link snapshot and is dropped when it
+/// is absent or stale, so the panel shows `—` rather than a fake Bridge build.
 async fn read_system_info() -> SystemInfo {
     let battery = power::get_battery_snapshot().await;
-    let (motor, distance, dmp) = {
+    let compensation = battery.compensation;
+
+    let (motor, distance, dmp, calibration_summary) = {
         let state = calibration::CALIBRATION_STATE.lock().await;
-        (state.motor_cal_status, state.distance_cal_status, state.dmp_cal_status)
+        (
+            state.motor_cal_status,
+            state.distance_cal_status,
+            state.dmp_cal_status,
+            state.calibration_summary,
+        )
     };
+
+    let now_ms = Instant::now().as_millis();
+    let sample_age_ms = battery.rail_sampled_at.map(|sampled_at| {
+        let age_ms = now_ms.saturating_sub(sampled_at.as_millis());
+        u32::try_from(age_ms).unwrap_or(u32::MAX)
+    });
+
+    let link = link::snapshot(now_ms).await;
+    let bridge_identity = match link.bridge_identity {
+        Some(identity) if !link.bridge_identity_stale => Some(identity),
+        _ => None,
+    };
+
+    // Independent leaves: the boot flags and the LiDAR status are lock-free,
+    // and the rangefinder snapshot takes only its own mutex for the copy.
+    let boot = boot::get();
+    let rangefinder = rangefinder_state::snapshot().await.map(map_rangefinder);
+    let uptime_ms = u32::try_from(Instant::now().as_millis()).unwrap_or(u32::MAX);
 
     SystemInfo {
         battery_level: battery.level,
         battery_voltage: battery.voltage,
+        rail_voltage: battery.rail_voltage,
+        compensation,
+        sample_age_ms,
+        robot_identity: map_identity(crate::build_identity::build_info()),
+        bridge_identity,
+        protocol_major: link_protocol::PROTOCOL_MAJOR,
+        protocol_minor: link_protocol::PROTOCOL_MINOR,
         motor_calibration: calibration::ui_status(motor),
         distance_calibration: calibration::ui_status(distance),
         dmp_calibration: calibration::ui_status(dmp),
+        calibration: calibration_summary,
+        uptime_ms,
+        reset_cause: ResetCause::from_flags(ResetFlags {
+            watchdog: boot.watchdog,
+            brownout: boot.bor,
+            power_on: boot.por,
+            debug_run: boot.debugger || boot.run,
+            glitch: boot.glitch,
+            rescue: boot.rescue,
+        }),
+        lidar: map_sensor_state(lidar::status()),
+        rangefinder,
+        imu: None,
+    }
+}
+
+/// Map the pair telemetry onto the panel's neutral pair summary.
+fn map_rangefinder(snapshot: rangefinder_state::RangefinderTelemetry) -> RangefinderPairSummary {
+    RangefinderPairSummary {
+        pair: pair_protection(snapshot.pair),
+        front: sensor_summary(snapshot.front),
+        rear: sensor_summary(snapshot.rear),
+    }
+}
+
+/// Map one sensor's telemetry onto the panel's neutral summary.
+fn sensor_summary(sensor: rangefinder_state::SensorTelemetry) -> RangefinderSensorSummary {
+    RangefinderSensorSummary {
+        state: sensor_protection(sensor.state),
+        range_mm: sensor.range_mm,
+        status: sensor.status.map(range_status_name),
+    }
+}
+
+/// Map the driver's pair state onto the panel's Protection state.
+const fn pair_protection(state: rangefinder::PairState) -> touch_ui::ProtectionState {
+    match state {
+        rangefinder::PairState::Off => touch_ui::ProtectionState::Off,
+        rangefinder::PairState::Arming => touch_ui::ProtectionState::Arming,
+        rangefinder::PairState::Armed => touch_ui::ProtectionState::Armed,
+        rangefinder::PairState::Degraded => touch_ui::ProtectionState::Degraded,
+        rangefinder::PairState::Failed => touch_ui::ProtectionState::Failed,
+    }
+}
+
+/// Map one sensor's pair state onto the panel's Protection state.
+const fn sensor_protection(state: rangefinder::SensorState) -> touch_ui::ProtectionState {
+    match state {
+        rangefinder::SensorState::Waiting => touch_ui::ProtectionState::Arming,
+        rangefinder::SensorState::Armed => touch_ui::ProtectionState::Armed,
+        rangefinder::SensorState::Recovering => touch_ui::ProtectionState::Degraded,
+        rangefinder::SensorState::Failed => touch_ui::ProtectionState::Failed,
+    }
+}
+
+/// Map the driver's Range Status onto the panel's neutral status name.
+const fn range_status_name(status: rangefinder::RangeStatus) -> touch_ui::RangeStatusName {
+    match status {
+        rangefinder::RangeStatus::Valid => touch_ui::RangeStatusName::Valid,
+        rangefinder::RangeStatus::MinRangeClipped => touch_ui::RangeStatusName::MinRangeClipped,
+        rangefinder::RangeStatus::NoWrapCheck => touch_ui::RangeStatusName::NoWrapCheck,
+        rangefinder::RangeStatus::SignalFail => touch_ui::RangeStatusName::SignalFail,
+        rangefinder::RangeStatus::OutOfBounds => touch_ui::RangeStatusName::OutOfBounds,
+        rangefinder::RangeStatus::MinRangeFail => touch_ui::RangeStatusName::MinRangeFail,
+        rangefinder::RangeStatus::SigmaFail => touch_ui::RangeStatusName::SigmaFail,
+        rangefinder::RangeStatus::WrapFail => touch_ui::RangeStatusName::WrapFail,
+        rangefinder::RangeStatus::XtalkFail => touch_ui::RangeStatusName::XtalkFail,
+        rangefinder::RangeStatus::HardwareFail => touch_ui::RangeStatusName::HardwareFail,
+        rangefinder::RangeStatus::Synchronization => touch_ui::RangeStatusName::Synchronization,
+        rangefinder::RangeStatus::NoUpdate => touch_ui::RangeStatusName::NoUpdate,
+        rangefinder::RangeStatus::Unknown(_) => touch_ui::RangeStatusName::Unknown,
+    }
+}
+
+/// Map the firmware's wire build stamp onto the panel's neutral identity.
+fn map_identity(build: link_protocol::BuildInfo) -> touch_ui::BuildIdentity {
+    touch_ui::BuildIdentity {
+        version_major: build.version_major(),
+        version_minor: build.version_minor(),
+        version_patch: build.version_patch(),
+        commit: build.commit().map(|commit| *commit.as_bytes()),
+        dirty: build.flags().contains(link_protocol::BuildInfoFlags::DIRTY),
+        build_unix: build.build_unix(),
     }
 }

@@ -25,6 +25,8 @@
 //! - [`widgets`] holds the drawing functions.
 //! - [`system_info`] holds the neutral System Info snapshot the firmware maps
 //!   onto.
+//! - [`info_page`] holds the System Info section menu, its detail pages and the
+//!   on-demand row builders.
 //! - [`basic_motor`] holds the neutral Basic Motor Test Readout the firmware
 //!   maps onto and the label/value formatting the panel draws.
 //! - [`imu`] holds the neutral IMU Test Readout the firmware maps onto and the
@@ -64,10 +66,12 @@
 
 pub mod basic_motor;
 pub mod buffer;
+pub mod calibration;
 pub mod dmp_cal;
 pub mod geometry;
 pub mod hit;
 pub mod imu;
+pub mod info_page;
 pub mod palette;
 pub mod radar;
 pub mod rangefinder;
@@ -81,12 +85,20 @@ pub use basic_motor::{
     BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, CorrectedCheck, CorrectedMax, Correction,
     Direction, StepIndex, SummaryRow, SummaryStatus, TestLeg, Track,
 };
+pub use calibration::{
+    CALIBRATION_LEGS, CALIBRATION_POINTS, CalibrationSummary, DistanceCalibrationSummary, DmpBiasSummary,
+    MotorCalibrationSummary,
+};
 pub use dmp_cal::{DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint};
 pub use embedded_graphics;
 pub use hit::{HeaderAction, Hit, LinkAction, PromptAction};
 pub use imu::{Euler, ImuHealth, ImuReadout, ImuReadoutKind, MagDiagnostics, Vector3};
+pub use info_page::{InfoPage, InfoRow, InfoRows, InfoSection, UNKNOWN};
 pub use rangefinder::{FloorState, ProtectionState, RangeStatusName, RangefinderTestReadout, SensorReadout};
 pub use screens::{Item, Procedure, PromptView, Readout, Screen, ScreenEntry, StatusView, Submenu, ValueFlow};
 pub use sensor::SensorState;
-pub use system_info::{CalibrationStatus, SystemInfo};
+pub use system_info::{
+    BuildIdentity, CalibrationStatus, RangefinderPairSummary, RangefinderSensorSummary, ResetCause, ResetFlags,
+    SystemInfo,
+};
 pub use ui::{DRAG_RENDER_MS, HeaderStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS, TICK_MS, Ui};

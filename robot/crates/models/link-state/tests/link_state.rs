@@ -5,9 +5,9 @@
 //! crate itself is always `no_std`.
 
 use link_state::{
-    BridgeFlags, BridgeStatus, ControlOutcome, ControlReply, ControlStatus, LinkPhase, LinkState,
-    PAIRING_CODE_CAPACITY, PASSPHRASE_CAPACITY, PairingCode, Peer, Presence, SSID_CAPACITY, STALE_AFTER_MS,
-    SetupCredentials, Snapshot, Station, StationSsid,
+    BRIDGE_IDENTITY_STALE_AFTER_MS, BridgeFlags, BridgeStatus, BuildIdentity, ControlOutcome, ControlReply,
+    ControlStatus, LinkPhase, LinkState, PAIRING_CODE_CAPACITY, PASSPHRASE_CAPACITY, PairingCode, Peer, Presence,
+    SSID_CAPACITY, STALE_AFTER_MS, SetupCredentials, Snapshot, Station, StationSsid,
 };
 
 /// The four link phases are distinct and presence takes precedence over peer.
@@ -83,6 +83,8 @@ fn the_off_snapshot_is_neutral() {
     assert_eq!(snapshot.peer, Peer::NoPeer);
     assert!(snapshot.bridge.is_none());
     assert!(!snapshot.bridge_stale);
+    assert!(snapshot.bridge_identity.is_none());
+    assert!(!snapshot.bridge_identity_stale);
     assert_eq!(snapshot.control, ControlOutcome::Idle);
 }
 
@@ -232,6 +234,127 @@ fn the_ssid_does_not_affect_staleness() {
     assert!(state.snapshot(10_001 + STALE_AFTER_MS).bridge_stale);
 }
 
+/// A Bridge Build Identity is stale only when it is older than one 10 s cadence plus margin.
+#[test]
+fn bridge_identity_is_stale_only_after_its_own_threshold() {
+    let mut state = LinkState::new();
+    state.set_presence(Presence::Ready);
+    state.set_bridge_identity(sample_identity(), 10_000);
+
+    let fresh = state.snapshot(10_001);
+    assert!(fresh.bridge_identity.is_some(), "the identity must be readable");
+    assert!(!fresh.bridge_identity_stale, "a fresh stamp must not be stale");
+
+    let boundary = state.snapshot(10_000 + BRIDGE_IDENTITY_STALE_AFTER_MS);
+    assert!(boundary.bridge_identity.is_some());
+    assert!(
+        !boundary.bridge_identity_stale,
+        "exactly the threshold old must not be stale"
+    );
+
+    let expired = state.snapshot(10_001 + BRIDGE_IDENTITY_STALE_AFTER_MS);
+    assert!(
+        expired.bridge_identity.is_some(),
+        "a stale identity must still be readable"
+    );
+    assert!(expired.bridge_identity_stale, "older than the threshold must be stale");
+
+    // The 2 s status threshold does not apply to the identity.
+    let after_status_threshold = state.snapshot(10_000 + STALE_AFTER_MS + 1);
+    assert!(
+        !after_status_threshold.bridge_identity_stale,
+        "the identity uses its own, longer threshold"
+    );
+
+    let backwards = state.snapshot(9_000);
+    assert!(
+        !backwards.bridge_identity_stale,
+        "a backwards clock must not mark the identity stale"
+    );
+}
+
+/// A state with no Bridge Build Identity never reports staleness.
+#[test]
+fn no_bridge_identity_is_not_stale() {
+    let state = LinkState::new();
+    let snapshot = state.snapshot(999_999);
+    assert!(
+        snapshot.bridge_identity.is_none(),
+        "a new state must have no Build Identity"
+    );
+    assert!(!snapshot.bridge_identity_stale, "a missing identity must not be stale");
+}
+
+/// The first identity is stored and a newer one replaces it.
+#[test]
+fn a_bridge_identity_is_stored_and_replaced() {
+    let mut state = LinkState::new();
+    assert!(state.snapshot(0).bridge_identity.is_none());
+
+    let first = sample_identity();
+    state.set_bridge_identity(first, 1_000);
+    assert_eq!(state.snapshot(1_000).bridge_identity, Some(first));
+
+    let second = BuildIdentity {
+        build_unix: 1_700_000_123,
+        commit: Some(*b"01234567"),
+        dirty: true,
+        ..first
+    };
+    state.set_bridge_identity(second, 2_000);
+    assert_eq!(
+        state.snapshot(2_000).bridge_identity,
+        Some(second),
+        "the newest identity wins"
+    );
+}
+
+/// An unknown commit is carried as `None`, not an invented hash.
+#[test]
+fn an_unknown_commit_is_none() {
+    let mut state = LinkState::new();
+    let identity = BuildIdentity {
+        commit: None,
+        dirty: false,
+        ..sample_identity()
+    };
+    state.set_bridge_identity(identity, 0);
+
+    let Some(stored) = state.snapshot(0).bridge_identity else {
+        return;
+    };
+    assert_eq!(stored.commit, None, "a no-git stamp has no commit");
+    assert!(!stored.dirty, "a no-git stamp is never dirty");
+}
+
+/// The snapshot exposes every neutral Build Identity field.
+#[test]
+fn snapshot_exposes_the_neutral_build_identity_fields() {
+    let mut state = LinkState::new();
+    state.set_bridge_identity(sample_identity(), 0);
+
+    let Some(identity) = state.snapshot(0).bridge_identity else {
+        return;
+    };
+    assert_eq!(identity.version_major, 1);
+    assert_eq!(identity.version_minor, 2);
+    assert_eq!(identity.version_patch, 3);
+    assert_eq!(identity.commit, Some(*b"abcdef12"));
+    assert!(identity.dirty);
+    assert_eq!(identity.build_unix, 1_700_000_000);
+}
+
+/// The new field does not change the Bridge Status staleness rule.
+#[test]
+fn the_build_identity_does_not_affect_bridge_status_staleness() {
+    let mut state = LinkState::new();
+    state.set_bridge_status(sample_status(), 10_000);
+    state.set_bridge_identity(sample_identity(), 10_000);
+
+    assert!(!state.snapshot(10_000 + STALE_AFTER_MS).bridge_stale);
+    assert!(state.snapshot(10_001 + STALE_AFTER_MS).bridge_stale);
+}
+
 /// A control request moves from Idle to Pending to an answered setup reply.
 #[test]
 fn control_outcome_transitions_to_answered_setup() {
@@ -340,6 +463,7 @@ fn clear_returns_to_the_disabled_state() {
     state.set_presence(Presence::Ready);
     state.set_peer(Peer::PeerLive);
     state.set_bridge_status(sample_status(), 1_000);
+    state.set_bridge_identity(sample_identity(), 1_000);
     state.set_control(ControlOutcome::TimedOut);
 
     state.clear();
@@ -349,6 +473,8 @@ fn clear_returns_to_the_disabled_state() {
     assert_eq!(snapshot.peer, Peer::NoPeer, "clear must return to NoPeer");
     assert!(snapshot.bridge.is_none(), "clear must drop the Bridge Status");
     assert!(!snapshot.bridge_stale, "a dropped status is not stale");
+    assert!(snapshot.bridge_identity.is_none(), "clear must drop the Build Identity");
+    assert!(!snapshot.bridge_identity_stale, "a dropped identity is not stale");
     assert_eq!(snapshot.control, ControlOutcome::Idle, "clear must reset control");
     assert_eq!(state.presence(), Presence::Off);
 }
@@ -393,5 +519,17 @@ const fn sample_status() -> BridgeStatus {
         wdt_feeds: 5,
         wdt_withheld: 6,
         ssid: None,
+    }
+}
+
+/// A representative Bridge Build Identity for the tests.
+const fn sample_identity() -> BuildIdentity {
+    BuildIdentity {
+        version_major: 1,
+        version_minor: 2,
+        version_patch: 3,
+        commit: Some(*b"abcdef12"),
+        dirty: true,
+        build_unix: 1_700_000_000,
     }
 }

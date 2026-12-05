@@ -108,6 +108,27 @@ test('the Relay discovers the Bridge, opens the Session and sends the snapshot',
   );
 });
 
+test('the System section names the Robot and Bridge builds', async () => {
+  const identity = await waitFor(
+    () =>
+      session.store.state.identity.robot &&
+      session.store.state.identity.bridge &&
+      session.store.state.identity,
+    'the Robot and Bridge build identities',
+  );
+  for (const [name, build] of [
+    ['robot', identity.robot],
+    ['bridge', identity.bridge],
+  ]) {
+    assertEqual(build.version.major, 0, `${name} version major`);
+    assertEqual(build.version.minor, 1, `${name} version minor`);
+    assertEqual(build.version.patch, 0, `${name} version patch`);
+    assertEqual(build.commit, 'abcdef12', `${name} short commit`);
+    assertEqual(build.dirty, false, `${name} is clean`);
+    assertEqual(build.build_unix, 1_700_000_000, `${name} build time`);
+  }
+});
+
 test('the App Snapshot and live Streams carry motion and activity', async () => {
   const motion = await waitFor(() => session.store.state.streams.motion, 'the motion Stream');
   assert(motion && typeof motion.v === 'object' && motion.v != null, 'the motion sample has a value');

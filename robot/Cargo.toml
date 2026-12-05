@@ -1,6 +1,6 @@
 [package]
 name = "explorer-robot"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 authors = ["Rafael Koch <rafael.koch@gmx.net>"]
@@ -91,3 +91,6 @@ embedded-io-async = "0.7.0"
 sequential-storage = "7.1.0"
 embedded-storage-async = "0.4.1"
 assign-resources = "0.5.0"
+
+[build-dependencies]
+build-support = { path = "../build-support", version = "0.0.0" }

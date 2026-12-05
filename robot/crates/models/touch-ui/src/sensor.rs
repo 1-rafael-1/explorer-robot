@@ -19,6 +19,9 @@ pub enum SensorState {
 
 impl SensorState {
     /// The short caption that names this state on screen.
+    ///
+    /// The `LiDAR` noun is part of the caption for the Room Scan screen. Use
+    /// [`Self::state_label`] when the row already names the sensor.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -26,6 +29,17 @@ impl SensorState {
             Self::Warming => "LiDAR warming",
             Self::Streaming => "LiDAR streaming",
             Self::Failed => "LiDAR failed",
+        }
+    }
+
+    /// The lifecycle name alone, without the sensor noun.
+    #[must_use]
+    pub const fn state_label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Warming => "Warming",
+            Self::Streaming => "Streaming",
+            Self::Failed => "Failed",
         }
     }
 }

@@ -539,6 +539,7 @@ pub async fn motor_driver(
     info!("Waiting for motor rail voltage reading...");
     let initial_voltage = wait_for_rail_voltage().await;
     let mut voltage_compensation = calculate_voltage_compensation(initial_voltage);
+    power::set_compensation(voltage_compensation).await;
     info!(
         "Motor rail: {}V, voltage compensation: {}",
         initial_voltage, voltage_compensation
@@ -619,6 +620,7 @@ pub async fn motor_driver(
                     voltage_compensation, new_comp, current_voltage
                 );
                 voltage_compensation = new_comp;
+                power::set_compensation(new_comp).await;
             }
         }
 

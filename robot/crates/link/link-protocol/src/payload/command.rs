@@ -1,4 +1,4 @@
-//! Typed payloads for the seven v1 commands and their two typed query responses (ADR-0031).
+//! Typed payloads for the command catalogue and its typed query responses (ADR-0031, ADR-0063).
 //!
 //! | id | command | request layout | max bytes |
 //! |---|---|---|---|
@@ -9,9 +9,11 @@
 //! | `0x0005` | `STOP_MOTION` | `brake u8` | 1 |
 //! | `0x0006` | `GET_CATALOGUE` | `page u8` | 1 |
 //! | `0x0007` | `GET_STATUS` | none | 0 |
+//! | `0x0008` | `GET_IDENTITY` | none | 0 |
 //!
 //! Every ordinary command ACK is an [`AckPayload`]: one status byte plus optional result bytes.
-//! The two query commands replace that generic ACK with [`CataloguePage`] and [`StatusSnapshot`].
+//! The query commands replace that generic ACK with [`CataloguePage`], [`StatusSnapshot`] and
+//! [`BuildInfo`](crate::payload::build_info::BuildInfo).
 //!
 //! Semantic validation — availability, claims, drive-busy and per-Procedure parameter schemas —
 //! belongs to the firmware. These codecs enforce only ADR-0031's layout, the speed range
@@ -314,7 +316,30 @@ impl<'a> PayloadCodec<'a> for GetStatus {
     }
 }
 
-/// The generic ACK payload of every command except the two query responses.
+/// A `GET_IDENTITY` request, which has no payload.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GetIdentity;
+
+impl GetIdentity {
+    /// The encoded payload length in bytes.
+    pub const ENCODED_LEN: usize = 0;
+}
+
+impl<'a> PayloadCodec<'a> for GetIdentity {
+    fn decode(bytes: &'a [u8]) -> Result<Self, CodecError> {
+        if bytes.is_empty() {
+            Ok(Self)
+        } else {
+            Err(CodecError::Length)
+        }
+    }
+
+    fn encode_into(&self, _out: &mut [u8]) -> Result<usize, EncodeError> {
+        Ok(Self::ENCODED_LEN)
+    }
+}
+
+/// The generic ACK payload of every command except the typed query responses.
 ///
 /// ADR-0030: an ACK is the original frame with `IS_ACK` set and its payload is a status byte plus
 /// optional result bytes. An unassigned status byte is a value error.

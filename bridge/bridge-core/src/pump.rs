@@ -181,6 +181,25 @@ impl BridgePump {
         }
     }
 
+    /// Queues a Bridge-originated build stamp for the authenticated client.
+    ///
+    /// The stamp is coalesced by its stream id in the same latest-wins ring as robot streams.
+    /// With no authenticated client it is skipped silently (it must not pollute the
+    /// `dropped_without_client` counter, which counts robot frames).
+    pub fn offer_bridge_info(&mut self, seq: Seq, payload: &[u8]) -> Decision {
+        if !self.auth.is_authenticated() {
+            return Decision::Ignored;
+        }
+
+        match self
+            .ring
+            .push_stream(BridgeStream::Info.wire_id(), seq, Flags::default(), payload)
+        {
+            PushOutcome::Stored | PushOutcome::Replaced => Decision::Queued,
+            PushOutcome::Dropped => Decision::DroppedFull,
+        }
+    }
+
     /// Removes and returns the oldest client-bound entry.
     pub fn pop(&mut self) -> Option<Entry<'_>> {
         self.ring.pop()

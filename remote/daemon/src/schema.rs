@@ -19,6 +19,56 @@ pub const SERVICE_NAME: &str = "explorer-remote";
 /// The Activity-only Manual Drive id (ADR-0031); the app owns its label.
 pub const MANUAL_DRIVE_ID: u16 = 0x000D;
 
+/// A build identity's manual version components.
+///
+/// The version is a human label assembled from the package's `CARGO_PKG_VERSION`, not a protocol
+/// version. A component that does not fit `u8` is a build error, so the values here are always the
+/// published ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildVersion {
+    /// The major component.
+    pub major: u8,
+    /// The minor component.
+    pub minor: u8,
+    /// The patch component.
+    pub patch: u8,
+}
+
+/// The canonical build identity carried by `/version.json` and the snapshot's `identity`.
+///
+/// The version is a human label and the short commit is the identity; `commit` is `null` when the
+/// build had no git checkout, never an invented hash. A dirty identity still carries its commit,
+/// because the commit names the checked-out revision; `dirty` is what stops the identity from
+/// claiming a clean build. `build_unix` is the wall-clock build time in seconds since the Unix
+/// epoch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildIdentity {
+    /// The manual version.
+    pub version: BuildVersion,
+    /// The eight-character short commit, or `null` when unknown.
+    pub commit: Option<String>,
+    /// Whether the build had uncommitted changes in its path set.
+    pub dirty: bool,
+    /// The build time in seconds since the Unix epoch.
+    pub build_unix: u32,
+}
+
+/// The three build identities a snapshot carries (ADR-0063).
+///
+/// Each component is the identity of one deployed package, or `null` when it is unknown: the robot
+/// when it did not answer `GET_IDENTITY`, the Bridge when it reported no `BRIDGE_INFO`, and the
+/// Relay when the daemon has no compiled stamp. The app renders `—` for a `null`, never a guessed
+/// version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotIdentity {
+    /// The robot firmware's identity, or `null` when the robot did not answer.
+    pub robot: Option<BuildIdentity>,
+    /// The Bridge firmware's identity, or `null` when no Bridge reported one.
+    pub bridge: Option<BuildIdentity>,
+    /// The Relay (daemon and embedded app) identity.
+    pub relay: Option<BuildIdentity>,
+}
+
 /// A daemon-to-app message.
 ///
 /// The `type` field is the envelope tag; the variants are the named messages of ADR-0038's table.
@@ -30,7 +80,10 @@ pub enum ServerMessage {
     /// Reachability and failure state.
     Connection(Connection),
     /// Reload-safe state after connect, and whenever the robot Session is re-established.
-    Snapshot(Snapshot),
+    ///
+    /// Boxed because the snapshot carries the stream slots, the catalogue and the build identities,
+    /// making it much larger than every other message.
+    Snapshot(Box<Snapshot>),
     /// One latest-wins sample.
     Stream(StreamEntry),
     /// One reliable, replayable edge.
@@ -508,6 +561,8 @@ pub struct Snapshot {
     pub catalogue: Option<Catalogue>,
     /// The Bridge's latest status, `null` before the first one; it survives a robot Boot Id change.
     pub bridge: Option<BridgeStatus>,
+    /// The robot, Bridge and Relay build identities, each `null` when unknown.
+    pub identity: SnapshotIdentity,
 }
 
 /// The robot's startable Procedures (ADR-0031's `GET_CATALOGUE` response).
@@ -601,4 +656,39 @@ pub struct CommandFrame {
     pub command: String,
     /// The command's arguments.
     pub args: serde_json::Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{BuildIdentity, BuildVersion};
+
+    /// The unknown-commit form serialises `commit: null` and `dirty` as a JSON bool.
+    #[test]
+    fn the_unknown_form_serialises_commit_null_and_dirty_bool() {
+        let identity = BuildIdentity {
+            version: BuildVersion {
+                major: 0,
+                minor: 1,
+                patch: 0,
+            },
+            commit: None,
+            dirty: false,
+            build_unix: 1_700_000_000,
+        };
+
+        let value = serde_json::to_value(&identity).unwrap_or_default();
+
+        assert_eq!(
+            value,
+            json!({
+                "version": { "major": 0, "minor": 1, "patch": 0 },
+                "commit": null,
+                "dirty": false,
+                "build_unix": 1_700_000_000_u32,
+            })
+        );
+        assert!(value["dirty"].is_boolean(), "dirty is a bool, not a flag string");
+    }
 }

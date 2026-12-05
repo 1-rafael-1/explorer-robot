@@ -7,7 +7,7 @@
 //! so a reordering cannot rotate the radar unnoticed; other drawing is not
 //! asserted and is validated on glass.
 
-use dmp_cal::{CheckFailure, CheckOutcome, CompassStep};
+use dmp_cal::{CheckFailure, CheckOutcome, CompassStep, DMP_BIAS_FORMAT_VERSION, DmpBiasSnapshot};
 use embedded_graphics::{
     Pixel, draw_target::DrawTarget, geometry::OriginDimensions, pixelcolor::Rgb565, prelude::*, primitives::Rectangle,
 };
@@ -15,26 +15,32 @@ use link_state::{
     BridgeFlags, BridgeStatus, ControlOutcome, ControlReply, ControlStatus, LinkPhase, LinkState, PairingCode, Peer,
     Presence, STALE_AFTER_MS, SetupCredentials, Station, StationSsid,
 };
+use motor_cal::{
+    DistanceScale, MotorCalibrationRecord, POWER_STEPS, RECORD_FORMAT_VERSION, SPROCKET_CIRCUMFERENCE_CM,
+    StepMeasurement, TEST_LEGS,
+};
 use touch_ui::{
-    BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, CorrectedCheck, CorrectedMax, Correction,
-    Direction, DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint, FloorState, HeaderStatus, Hit, Item,
-    LinkAction, Procedure, PromptAction, PromptView, ProtectionState, RangeStatusName, RangefinderTestReadout,
-    ScreenEntry, SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS,
-    TestLeg, Track, Ui,
+    BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, BuildIdentity, CalibrationSummary, CorrectedCheck,
+    CorrectedMax, Correction, Direction, DistanceCalibrationSummary, DmpBiasSummary, DmpCalibrationSnapshot,
+    DmpCheckFail, DmpCheckState, DmpHint, FloorState, HeaderStatus, Hit, InfoPage, InfoSection, Item, LinkAction,
+    MotorCalibrationSummary, Procedure, PromptAction, PromptView, ProtectionState, RangeStatusName,
+    RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, ResetCause, ResetFlags, ScreenEntry,
+    SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS, TestLeg, Track,
+    UNKNOWN, Ui,
     basic_motor::{SUMMARY_POWERS, SUMMARY_TABLE_ROWS, SummaryRow},
     buffer::{TEXT_BUF_LEN, TextBuf},
     geometry::{
         BACK_MARGIN, BACK_W, BASIC_MOTOR_SUMMARY_LABEL_W, BASIC_MOTOR_SUMMARY_ROWS, FB_H, FB_W, HEADER_ACTION_GAP,
-        HEADER_H, HEADER_STATUS_W, LINK_INFO_ROW_H, LINK_INFO_ROWS, LINK_SECTION_GAP, SCROLL_MARGIN, SIDE_MARGIN,
-        back_button_rect, basic_motor_label_rect, basic_motor_readout_area, basic_motor_row_rect,
+        HEADER_H, HEADER_STATUS_W, INFO_PAGE_ROWS, LINK_INFO_ROW_H, LINK_INFO_ROWS, LINK_SECTION_GAP, SCROLL_MARGIN,
+        SIDE_MARGIN, back_button_rect, basic_motor_label_rect, basic_motor_readout_area, basic_motor_row_rect,
         basic_motor_summary_area, basic_motor_summary_cell_rect, basic_motor_summary_label_rect,
         basic_motor_summary_row_rect, basic_motor_value_rect, cancel_button_rect, header_status_rect,
-        header_title_rect, info_row_rect, link_action_rect, link_info_row_rect, link_info_top, link_result_rect,
-        max_scroll_for, menu_item_rect, nudge_minus_rect, nudge_plus_rect, panel_rect, progress_bar_rect,
-        prompt_action_rect, prompt_done_rect, prompt_instruction_rect, prompt_progress_rect, prompt_redo_rect,
-        prompt_status_rect, rangefinder_column_rect, rangefinder_footer_rect, readout_area, readout_rect,
-        readout_row_pitch, readout_row_rect, room_scan_caption_rect, save_button_rect, scroll_track_rect,
-        slider_touch_rect,
+        header_title_rect, info_page_area, info_page_label_rect, info_page_row_rect, info_page_value_rect,
+        link_action_rect, link_info_row_rect, link_info_top, link_result_rect, max_scroll_for, menu_item_rect,
+        nudge_minus_rect, nudge_plus_rect, panel_rect, progress_bar_rect, prompt_action_rect, prompt_done_rect,
+        prompt_instruction_rect, prompt_progress_rect, prompt_redo_rect, prompt_status_rect, rangefinder_column_rect,
+        rangefinder_footer_rect, readout_area, readout_rect, readout_row_pitch, readout_row_rect,
+        room_scan_caption_rect, save_button_rect, scroll_track_rect, slider_touch_rect,
     },
     imu::{Euler, ImuHealth, ImuReadout, ImuReadoutKind, MAX_IMU_ROWS, MagDiagnostics, Vector3},
     palette::{SMALL_FONT, TITLE_FONT},
@@ -213,6 +219,27 @@ fn the_menu_tree_matches_the_robot() {
         ]
         .as_slice()
     );
+    assert_eq!(
+        Screen::SystemInfo.items(),
+        [
+            Item::Info(InfoSection::Firmware),
+            Item::Info(InfoSection::Power),
+            Item::Info(InfoSection::Calibration),
+            Item::Info(InfoSection::Runtime),
+            Item::Info(InfoSection::Sensors),
+        ]
+        .as_slice()
+    );
+    assert_eq!(
+        Screen::SystemInfoCalibration.items(),
+        [
+            Item::InfoPage(InfoPage::MotorCal),
+            Item::InfoPage(InfoPage::MotorCurve),
+            Item::InfoPage(InfoPage::Distance),
+            Item::InfoPage(InfoPage::Dmp),
+        ]
+        .as_slice()
+    );
 
     // The labels are byte-identical to the strings the screens shipped.
     assert_eq!(
@@ -234,16 +261,31 @@ fn the_menu_tree_matches_the_robot() {
             "Room Scan",
         ]
     );
+    assert_eq!(
+        labels(Screen::SystemInfo),
+        ["Firmware", "Power", "Calibration", "Runtime", "Sensors"]
+    );
+    assert_eq!(
+        labels(Screen::SystemInfoCalibration),
+        ["Motor Cal", "Motor Curve", "Distance", "DMP"]
+    );
 
-    assert_eq!(Screen::SystemInfo.items(), []);
     assert_eq!(Screen::Link.items(), []);
+    assert_eq!(Screen::InfoPage(InfoPage::Firmware).items(), []);
     assert_eq!(Screen::ValueEntry(ValueFlow::DistanceCalibration).items(), []);
 }
 
 /// Test that every list screen's entries are distinct and each one is labelled.
 #[test]
 fn every_screens_items_are_distinct_and_labelled() {
-    for screen in [Screen::MainMenu, Screen::Calibrate, Screen::DriveMode, Screen::TestMode] {
+    for screen in [
+        Screen::MainMenu,
+        Screen::Calibrate,
+        Screen::DriveMode,
+        Screen::TestMode,
+        Screen::SystemInfo,
+        Screen::SystemInfoCalibration,
+    ] {
         let items = screen.items();
         assert!(!items.is_empty(), "{screen:?} has entries");
         for (index, item) in items.iter().enumerate() {
@@ -260,10 +302,17 @@ fn every_screens_items_are_distinct_and_labelled() {
 /// and every leaf is a real, labelled entry of a screen.
 #[test]
 fn every_menu_entry_is_a_listed_item() {
-    let listed: Vec<Item> = [Screen::MainMenu, Screen::Calibrate, Screen::DriveMode, Screen::TestMode]
-        .into_iter()
-        .flat_map(|screen| screen.items().iter().copied())
-        .collect();
+    let listed: Vec<Item> = [
+        Screen::MainMenu,
+        Screen::Calibrate,
+        Screen::DriveMode,
+        Screen::TestMode,
+        Screen::SystemInfo,
+        Screen::SystemInfoCalibration,
+    ]
+    .into_iter()
+    .flat_map(|screen| screen.items().iter().copied())
+    .collect();
     assert_eq!(
         listed,
         [
@@ -285,6 +334,15 @@ fn every_menu_entry_is_a_listed_item() {
             Item::Procedure(Procedure::Imu9Axis),
             Item::Procedure(Procedure::RangefinderTest),
             Item::ScreenEntry(ScreenEntry::RoomScan),
+            Item::Info(InfoSection::Firmware),
+            Item::Info(InfoSection::Power),
+            Item::Info(InfoSection::Calibration),
+            Item::Info(InfoSection::Runtime),
+            Item::Info(InfoSection::Sensors),
+            Item::InfoPage(InfoPage::MotorCal),
+            Item::InfoPage(InfoPage::MotorCurve),
+            Item::InfoPage(InfoPage::Distance),
+            Item::InfoPage(InfoPage::Dmp),
         ]
     );
 
@@ -359,7 +417,7 @@ fn back_returns_from_every_submenu() {
 #[test]
 fn every_entry_names_its_own_title_and_parent() {
     // Every entry the crate ships, with the parent it states for itself.
-    let expected: [(Item, Screen); 18] = [
+    let expected: [(Item, Screen); 27] = [
         (Item::ScreenEntry(ScreenEntry::SystemInfo), Screen::MainMenu),
         (Item::Submenu(Submenu::Calibrate), Screen::MainMenu),
         (Item::Submenu(Submenu::DriveMode), Screen::MainMenu),
@@ -378,13 +436,29 @@ fn every_entry_names_its_own_title_and_parent() {
         (Item::Procedure(Procedure::Imu9Axis), Screen::TestMode),
         (Item::Procedure(Procedure::RangefinderTest), Screen::TestMode),
         (Item::ScreenEntry(ScreenEntry::RoomScan), Screen::TestMode),
+        (Item::Info(InfoSection::Firmware), Screen::SystemInfo),
+        (Item::Info(InfoSection::Power), Screen::SystemInfo),
+        (Item::Info(InfoSection::Calibration), Screen::SystemInfo),
+        (Item::Info(InfoSection::Runtime), Screen::SystemInfo),
+        (Item::Info(InfoSection::Sensors), Screen::SystemInfo),
+        (Item::InfoPage(InfoPage::MotorCal), Screen::SystemInfoCalibration),
+        (Item::InfoPage(InfoPage::MotorCurve), Screen::SystemInfoCalibration),
+        (Item::InfoPage(InfoPage::Distance), Screen::SystemInfoCalibration),
+        (Item::InfoPage(InfoPage::Dmp), Screen::SystemInfoCalibration),
     ];
 
     // The known table covers exactly the entries the list screens show.
-    let listed: Vec<Item> = [Screen::MainMenu, Screen::Calibrate, Screen::DriveMode, Screen::TestMode]
-        .into_iter()
-        .flat_map(|screen| screen.items().iter().copied())
-        .collect();
+    let listed: Vec<Item> = [
+        Screen::MainMenu,
+        Screen::Calibrate,
+        Screen::DriveMode,
+        Screen::TestMode,
+        Screen::SystemInfo,
+        Screen::SystemInfoCalibration,
+    ]
+    .into_iter()
+    .flat_map(|screen| screen.items().iter().copied())
+    .collect();
     assert_eq!(
         listed.len(),
         expected.len(),
@@ -544,7 +618,7 @@ fn a_running_screen_reports_stop() {
     assert_eq!(ui.screen(), Screen::Status);
     assert_eq!(ui.title(), "Basic Motor Test");
     assert_eq!(ui.hit_test(back_button_rect().center()), Some(Hit::Stop));
-    assert_eq!(ui.hit_test(info_row_rect(0).center()), None);
+    assert_eq!(ui.hit_test(info_page_row_rect(0).center()), None);
 }
 
 /// Test that a running Procedure's view takes its title and parent from the
@@ -935,39 +1009,734 @@ fn the_scroll_track_sits_beside_the_list() {
     assert!(track.top_left.x > bottom_right(first).x);
 }
 
-/// Test the neutral System Info snapshot's row rendering.
-#[test]
-fn system_info_renders_the_neutral_snapshot() {
-    let info = SystemInfo {
-        battery_level: Some(87),
-        battery_voltage: Some(7.4),
-        motor_calibration: CalibrationStatus::Loaded,
-        distance_calibration: CalibrationStatus::Missing,
-        dmp_calibration: CalibrationStatus::Loaded,
-    };
-    let rows = info.rows();
-    assert_eq!(rows[0].as_str(), "Batt  87%");
-    assert_eq!(rows[1].as_str(), "Batt  7.4V");
-    assert_eq!(rows[2].as_str(), "Motor: Loaded");
-    assert_eq!(rows[3].as_str(), "Dist: Missing");
-    assert_eq!(rows[4].as_str(), "DMP Cal: Loaded");
-    assert_eq!(rows.len(), 5);
-
-    // The fifth row must still fit the existing System Info layout.
-    let last = info_row_rect(rows.len() - 1);
-    assert!(bottom_right(last).y < i32::try_from(FB_H).unwrap_or(i32::MAX));
+/// A full calibration summary for the calibration-page tests.
+fn sample_calibration() -> CalibrationSummary {
+    let corrections = [
+        Some(Correction::Factor(1000)),
+        Some(Correction::Factor(970)),
+        Some(Correction::Factor(960)),
+        Some(Correction::Factor(950)),
+    ];
+    CalibrationSummary {
+        motor: MotorCalibrationSummary {
+            record_version: Some(RECORD_FORMAT_VERSION),
+            run_id: Some(7),
+            floor_percent: Some(20),
+            breakaways: [Some(20), Some(30), Some(40), Some(50)],
+            counts: [
+                [Some(400), Some(600), Some(800), Some(1000)],
+                [Some(410), Some(610), Some(810), Some(1010)],
+                [Some(420), Some(620), Some(820), Some(1020)],
+                [Some(430), Some(630), Some(830), Some(1030)],
+            ],
+            corrections: [corrections; 4],
+            scale_counts_per_cm: Some(17.4),
+            scale_measured: true,
+        },
+        distance: DistanceCalibrationSummary {
+            counts_per_cm: Some(17.4),
+            counts_per_rev: Some(1740.0),
+            measured: true,
+            record_version: Some(RECORD_FORMAT_VERSION),
+        },
+        dmp: DmpBiasSummary {
+            snapshot_version: Some(DMP_BIAS_FORMAT_VERSION),
+            bias: Some([1, -2, 3, -4, 5, -6, 7, -8, 9]),
+        },
+    }
 }
 
-/// Test that an unread snapshot reads as explicitly unknown, not as dummy
-/// values.
+/// A full System Info snapshot for the detail-page tests.
+fn sample_system_info() -> SystemInfo {
+    SystemInfo {
+        battery_level: Some(87),
+        battery_voltage: Some(7.4),
+        rail_voltage: Some(8.1),
+        compensation: Some(0.83),
+        sample_age_ms: Some(1234),
+        robot_identity: BuildIdentity {
+            version_major: 1,
+            version_minor: 2,
+            version_patch: 3,
+            commit: Some(*b"a1b2c3d4"),
+            dirty: true,
+            build_unix: 1_731_234_567,
+        },
+        bridge_identity: Some(BuildIdentity {
+            version_major: 4,
+            version_minor: 5,
+            version_patch: 6,
+            commit: Some(*b"deadbeef"),
+            dirty: false,
+            build_unix: 1_731_239_999,
+        }),
+        protocol_major: 2,
+        protocol_minor: 2,
+        motor_calibration: CalibrationStatus::Loaded,
+        distance_calibration: CalibrationStatus::Loaded,
+        dmp_calibration: CalibrationStatus::Loaded,
+        calibration: sample_calibration(),
+        uptime_ms: 3_723_000,
+        reset_cause: ResetCause::Watchdog,
+        lidar: SensorState::Streaming,
+        rangefinder: Some(RangefinderPairSummary {
+            pair: ProtectionState::Armed,
+            front: RangefinderSensorSummary {
+                state: ProtectionState::Armed,
+                range_mm: Some(123),
+                status: Some(RangeStatusName::Valid),
+            },
+            rear: RangefinderSensorSummary {
+                state: ProtectionState::Degraded,
+                range_mm: Some(812),
+                status: Some(RangeStatusName::SignalFail),
+            },
+        }),
+        imu: None,
+    }
+}
+
+/// Every detail page the System Info tree ships.
+const fn all_info_pages() -> [InfoPage; 8] {
+    [
+        InfoPage::Firmware,
+        InfoPage::Power,
+        InfoPage::MotorCal,
+        InfoPage::MotorCurve,
+        InfoPage::Distance,
+        InfoPage::Dmp,
+        InfoPage::Runtime,
+        InfoPage::Sensors,
+    ]
+}
+
+/// The rows of `page` as owned `(label, value)` pairs.
+fn info_rows(page: InfoPage, info: &SystemInfo) -> Vec<(String, String)> {
+    page.rows(info)
+        .map(|row| (row.label().to_owned(), row.value().to_owned()))
+        .collect()
+}
+
+/// Test that Firmware names both builds for a full snapshot.
 #[test]
-fn system_info_defaults_are_explicitly_unknown() {
-    let rows = SystemInfo::new().rows();
-    assert_eq!(rows[0].as_str(), "Batt --%");
-    assert_eq!(rows[1].as_str(), "Batt --.-V");
-    assert_eq!(rows[2].as_str(), "Motor: Unknown");
-    assert_eq!(rows[3].as_str(), "Dist: Unknown");
-    assert_eq!(rows[4].as_str(), "DMP Cal: Unknown");
+fn firmware_page_names_both_builds() {
+    assert_eq!(
+        info_rows(InfoPage::Firmware, &sample_system_info()),
+        vec![
+            ("Robot ver".to_owned(), "1.2.3".to_owned()),
+            ("Robot commit".to_owned(), "a1b2c3d4".to_owned()),
+            ("Robot state".to_owned(), "dirty".to_owned()),
+            ("Robot built".to_owned(), "1731234567".to_owned()),
+            ("Link ver".to_owned(), "2.2".to_owned()),
+            ("Bridge ver".to_owned(), "4.5.6".to_owned()),
+            ("Bridge commit".to_owned(), "deadbeef".to_owned()),
+            ("Bridge state".to_owned(), "clean".to_owned()),
+            ("Bridge built".to_owned(), "1731239999".to_owned()),
+        ]
+    );
+}
+
+/// Test that a missing Bridge identity reads `—` on every Bridge row while the
+/// robot's compiled stamp stays visible.
+#[test]
+fn firmware_page_shows_unknown_bridge_values() {
+    let info = SystemInfo {
+        bridge_identity: None,
+        ..sample_system_info()
+    };
+    let rows = info_rows(InfoPage::Firmware, &info);
+    assert_eq!(rows.len(), 9);
+    for (label, value) in &rows[5..] {
+        assert_eq!(value, UNKNOWN, "{label} is unknown without a Bridge");
+    }
+    assert_eq!(rows[0].1, "1.2.3", "the robot identity is always present");
+    assert_eq!(rows[3].1, "1731234567");
+}
+
+/// Test the Power page's compact measurements for a full snapshot.
+#[test]
+fn power_page_formats_a_full_snapshot() {
+    assert_eq!(
+        info_rows(InfoPage::Power, &sample_system_info()),
+        vec![
+            ("Battery".to_owned(), "87%".to_owned()),
+            ("Pack".to_owned(), "7.4V".to_owned()),
+            ("Rail".to_owned(), "8.1V".to_owned()),
+            ("Comp factor".to_owned(), "0.83".to_owned()),
+            ("Sample age".to_owned(), "1234 ms".to_owned()),
+        ]
+    );
+}
+
+/// Test that an unread Power value reads `—` rather than a dummy measurement.
+#[test]
+fn power_page_shows_unknown_values() {
+    let info = SystemInfo::new();
+    let rows = info_rows(InfoPage::Power, &info);
+    assert_eq!(rows.len(), 5);
+    for (label, value) in &rows {
+        assert_eq!(value, UNKNOWN, "{label} is unknown");
+    }
+}
+
+/// Test the Motor Cal page's applied record values.
+#[test]
+fn motor_cal_page_names_the_applied_record() {
+    assert_eq!(
+        info_rows(InfoPage::MotorCal, &sample_system_info()),
+        vec![
+            ("Status".to_owned(), "Loaded".to_owned()),
+            ("Record ver".to_owned(), RECORD_FORMAT_VERSION.to_string()),
+            ("Run id".to_owned(), "7".to_owned()),
+            ("Floor".to_owned(), "20%".to_owned()),
+            ("Scale".to_owned(), "17.4/cm".to_owned()),
+            ("Measured".to_owned(), "measured".to_owned()),
+            ("Brk L fwd".to_owned(), "20%".to_owned()),
+            ("Brk L rev".to_owned(), "30%".to_owned()),
+            ("Brk R fwd".to_owned(), "40%".to_owned()),
+            ("Brk R rev".to_owned(), "50%".to_owned()),
+        ]
+    );
+}
+
+/// Test the Motor Curve page's two fixed-width tables and footer.
+#[test]
+fn motor_curve_page_tabulates_counts_and_corrections() {
+    assert_eq!(
+        info_rows(InfoPage::MotorCurve, &sample_system_info()),
+        vec![
+            ("Counts".to_owned(), "    40    60    80   100".to_owned()),
+            ("L fwd".to_owned(), "   400   600   800  1000".to_owned()),
+            ("L rev".to_owned(), "   410   610   810  1010".to_owned()),
+            ("R fwd".to_owned(), "   420   620   820  1020".to_owned()),
+            ("R rev".to_owned(), "   430   630   830  1030".to_owned()),
+            ("Corr".to_owned(), "    40    60    80   100".to_owned()),
+            ("L fwd".to_owned(), " 1.000 0.970 0.960 0.950".to_owned()),
+            ("L rev".to_owned(), " 1.000 0.970 0.960 0.950".to_owned()),
+            ("R fwd".to_owned(), " 1.000 0.970 0.960 0.950".to_owned()),
+            ("R rev".to_owned(), " 1.000 0.970 0.960 0.950".to_owned()),
+            ("Floor/scale".to_owned(), "Floor 20%  Scale 17.4/cm".to_owned()),
+        ]
+    );
+}
+
+/// Test the Distance page's applied scale values.
+#[test]
+fn distance_page_names_the_applied_scale() {
+    assert_eq!(
+        info_rows(InfoPage::Distance, &sample_system_info()),
+        vec![
+            ("Status".to_owned(), "Loaded".to_owned()),
+            ("Counts/cm".to_owned(), "17.4".to_owned()),
+            ("Counts/rev".to_owned(), "1740".to_owned()),
+            ("Measured".to_owned(), "measured".to_owned()),
+            ("Record ver".to_owned(), RECORD_FORMAT_VERSION.to_string()),
+        ]
+    );
+}
+
+/// Test the DMP page's snapshot version and nine words, one word per row.
+#[test]
+fn dmp_page_names_the_snapshot() {
+    assert_eq!(
+        info_rows(InfoPage::Dmp, &sample_system_info()),
+        vec![
+            ("Status".to_owned(), "Loaded".to_owned()),
+            ("Snapshot ver".to_owned(), DMP_BIAS_FORMAT_VERSION.to_string()),
+            ("Gyro X".to_owned(), "1".to_owned()),
+            ("Gyro Y".to_owned(), "-2".to_owned()),
+            ("Gyro Z".to_owned(), "3".to_owned()),
+            ("Accel X".to_owned(), "-4".to_owned()),
+            ("Accel Y".to_owned(), "5".to_owned()),
+            ("Accel Z".to_owned(), "-6".to_owned()),
+            ("Compass X".to_owned(), "7".to_owned()),
+            ("Compass Y".to_owned(), "-8".to_owned()),
+            ("Compass Z".to_owned(), "9".to_owned()),
+        ]
+    );
+}
+
+/// Test that the widest possible bias word fits the value column on one row.
+#[test]
+fn every_dmp_bias_word_fits_the_value_column() {
+    let mut info = sample_system_info();
+    info.calibration.dmp.bias = Some([i32::MIN; 9]);
+
+    for (index, row) in InfoPage::Dmp.rows(&info).enumerate() {
+        let column = info_page_value_rect(index).size.width;
+        let glyphs = u32::try_from(row.value().chars().count()).unwrap_or(u32::MAX);
+        // The six-pixel font's widest digit and sign are six pixels each.
+        assert!(
+            glyphs * 6 <= column,
+            "DMP row {index} ({}) needs {} px but the value column is {column} px",
+            row.label(),
+            glyphs * 6
+        );
+    }
+}
+
+/// Test the Runtime page's uptime, reset cause, version, commit and link
+/// version.
+#[test]
+fn runtime_page_names_the_running_build() {
+    assert_eq!(
+        info_rows(InfoPage::Runtime, &sample_system_info()),
+        vec![
+            ("Uptime".to_owned(), "1h 02m 03s".to_owned()),
+            ("Reset cause".to_owned(), "Watchdog".to_owned()),
+            ("Version".to_owned(), "1.2.3".to_owned()),
+            ("Commit".to_owned(), "a1b2c3d4".to_owned()),
+            ("Link ver".to_owned(), "2.2".to_owned()),
+        ]
+    );
+}
+
+/// Test that a neutral Runtime snapshot reads `—` for every value.
+#[test]
+fn runtime_page_shows_unknown_values() {
+    let rows = info_rows(InfoPage::Runtime, &SystemInfo::new());
+    assert_eq!(rows.len(), 5);
+    for (label, value) in &rows {
+        assert_eq!(value, UNKNOWN, "{label} is unknown");
+    }
+}
+
+/// Test the reset cause takes the most specific flag in precedence order.
+#[test]
+fn reset_cause_follows_the_precedence_order() {
+    let all = ResetFlags {
+        watchdog: true,
+        brownout: true,
+        power_on: true,
+        debug_run: true,
+        glitch: true,
+        rescue: true,
+    };
+    // Every flag set: watchdog wins, then each cause in precedence order.
+    assert_eq!(ResetCause::from_flags(all), ResetCause::Watchdog);
+    assert_eq!(
+        ResetCause::from_flags(ResetFlags { watchdog: false, ..all }),
+        ResetCause::Brownout
+    );
+    assert_eq!(
+        ResetCause::from_flags(ResetFlags {
+            watchdog: false,
+            brownout: false,
+            ..all
+        }),
+        ResetCause::PowerOn
+    );
+    assert_eq!(
+        ResetCause::from_flags(ResetFlags {
+            watchdog: false,
+            brownout: false,
+            power_on: false,
+            ..all
+        }),
+        ResetCause::DebugRun
+    );
+    assert_eq!(
+        ResetCause::from_flags(ResetFlags {
+            watchdog: false,
+            brownout: false,
+            power_on: false,
+            debug_run: false,
+            ..all
+        }),
+        ResetCause::Glitch
+    );
+    assert_eq!(
+        ResetCause::from_flags(ResetFlags {
+            watchdog: false,
+            brownout: false,
+            power_on: false,
+            debug_run: false,
+            glitch: false,
+            ..all
+        }),
+        ResetCause::Rescue
+    );
+    assert_eq!(ResetCause::from_flags(ResetFlags::none()), ResetCause::Unknown);
+    assert!(!ResetCause::Unknown.is_known());
+    assert!(ResetCause::Watchdog.is_known());
+    assert_eq!(ResetCause::Unknown.label(), "Unknown");
+}
+
+/// Test the Sensors page's `LiDAR`, rangefinder pair, both sensors and IMU rows
+/// for a full snapshot.
+#[test]
+fn sensors_page_names_the_sensor_states() {
+    assert_eq!(
+        info_rows(InfoPage::Sensors, &sample_system_info()),
+        vec![
+            ("LiDAR".to_owned(), "Streaming".to_owned()),
+            ("RF pair".to_owned(), "Armed".to_owned()),
+            ("RF front".to_owned(), "Armed 123mm Valid".to_owned()),
+            ("RF rear".to_owned(), "Degr 812mm Signal".to_owned()),
+            ("IMU".to_owned(), UNKNOWN.to_owned()),
+        ]
+    );
+}
+
+/// Test that a missing rangefinder snapshot reads `—` on every rangefinder row
+/// while the `LiDAR` state and IMU `—` stay visible.
+#[test]
+fn sensors_page_shows_unknown_rangefinder_values() {
+    let info = SystemInfo {
+        rangefinder: None,
+        ..sample_system_info()
+    };
+    let rows = info_rows(InfoPage::Sensors, &info);
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0], ("LiDAR".to_owned(), "Streaming".to_owned()));
+    for (label, value) in &rows[1..] {
+        assert_eq!(value, UNKNOWN, "{label} is unknown without a rangefinder");
+    }
+}
+
+/// Test that a sensor summary with no reading still names the state but invents
+/// no range or status.
+#[test]
+fn sensors_page_omits_a_missing_range_and_status() {
+    let info = SystemInfo {
+        rangefinder: Some(RangefinderPairSummary {
+            pair: ProtectionState::Arming,
+            front: RangefinderSensorSummary {
+                state: ProtectionState::Arming,
+                range_mm: None,
+                status: None,
+            },
+            rear: RangefinderSensorSummary {
+                state: ProtectionState::Arming,
+                range_mm: Some(400),
+                status: None,
+            },
+        }),
+        ..sample_system_info()
+    };
+    let rows = info_rows(InfoPage::Sensors, &info);
+    assert_eq!(rows[1], ("RF pair".to_owned(), "Arming".to_owned()));
+    assert_eq!(rows[2], ("RF front".to_owned(), "Arming".to_owned()));
+    assert_eq!(rows[3], ("RF rear".to_owned(), "Arming 400mm".to_owned()));
+}
+
+/// Test that the calibration pages read `—` for every value a partial snapshot
+/// does not carry.
+#[test]
+fn calibration_pages_show_unknown_values_without_a_summary() {
+    let info = SystemInfo {
+        calibration: CalibrationSummary::empty(),
+        ..sample_system_info()
+    };
+
+    let motor_cal = info_rows(InfoPage::MotorCal, &info);
+    assert_eq!(motor_cal[0].1, "Loaded");
+    for (label, value) in &motor_cal[1..] {
+        assert_eq!(value, UNKNOWN, "Motor Cal {label}");
+    }
+
+    let distance = info_rows(InfoPage::Distance, &info);
+    assert_eq!(distance[0].1, "Loaded");
+    for (label, value) in &distance[1..] {
+        assert_eq!(value, UNKNOWN, "Distance {label}");
+    }
+
+    let dmp = info_rows(InfoPage::Dmp, &info);
+    assert_eq!(dmp[0].1, "Loaded");
+    for (label, value) in &dmp[1..] {
+        assert_eq!(value, UNKNOWN, "DMP {label}");
+    }
+
+    let curve = info_rows(InfoPage::MotorCurve, &info);
+    assert_eq!(curve[10], ("Floor/scale".to_owned(), "Floor —  Scale —".to_owned()));
+    for row in &curve[1..=4] {
+        assert!(
+            !row.1.chars().any(|character| character.is_ascii_digit()),
+            "{} invents a count",
+            row.0
+        );
+    }
+}
+
+/// The ten Power Steps of the mapping test's sweep, in percent.
+const CAL_PERCENTS: [u8; POWER_STEPS] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+
+/// The counts every leg of the symmetric sweep measured.
+const CAL_COUNTS: [u16; POWER_STEPS] = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000];
+
+/// The scale every mapping test record was measured with.
+fn sample_scale() -> DistanceScale {
+    match DistanceScale::from_counts_per_cm(17.36) {
+        Ok(scale) => scale,
+        Err(error) => unreachable!("17.36 counts/cm is inside the band: {error:?}"),
+    }
+}
+
+/// One Test Leg of the symmetric sweep, which all four legs share.
+fn symmetric_leg() -> [StepMeasurement; POWER_STEPS] {
+    let mut steps = [StepMeasurement::new(0, 0, 2_000, 7.4, 0.81, false); POWER_STEPS];
+    for (index, percent) in CAL_PERCENTS.iter().enumerate() {
+        steps[index] = StepMeasurement::new(*percent, CAL_COUNTS[index], 2_000, 7.4, 0.81, true);
+    }
+    steps
+}
+
+/// A record of the symmetric sweep under run id 7.
+fn symmetric_record(measured: bool) -> MotorCalibrationRecord {
+    match MotorCalibrationRecord::new(7, sample_scale(), [symmetric_leg(); TEST_LEGS], measured) {
+        Ok(record) => record,
+        Err(error) => unreachable!("the symmetric sweep derives a curve: {error:?}"),
+    }
+}
+
+/// Test the record-to-summary mapping's counts, Breakaways, floor, scale and
+/// per-mille corrections.
+#[test]
+fn calibration_summary_maps_a_symmetric_record() {
+    let summary = CalibrationSummary::from_record(&symmetric_record(false));
+
+    assert_eq!(summary.motor.record_version, Some(RECORD_FORMAT_VERSION));
+    assert_eq!(summary.motor.run_id, Some(7));
+    assert_eq!(summary.motor.floor_percent, Some(10));
+    assert_eq!(summary.motor.breakaways, [Some(10); TEST_LEGS]);
+    for leg in 0..TEST_LEGS {
+        assert_eq!(
+            summary.motor.counts[leg],
+            [Some(400), Some(600), Some(800), Some(1000)],
+            "leg {leg} counts at 40/60/80/100"
+        );
+        assert_eq!(
+            summary.motor.corrections[leg],
+            [Some(Correction::Factor(1000)); 4],
+            "a symmetric sweep needs no correction"
+        );
+    }
+    assert_eq!(summary.motor.scale_counts_per_cm, Some(17.36));
+    assert!(!summary.motor.scale_measured, "the record carries a nominal scale");
+
+    assert_eq!(summary.distance.record_version, Some(RECORD_FORMAT_VERSION));
+    assert!(!summary.distance.measured);
+    assert_eq!(summary.distance.counts_per_cm, None);
+    assert_eq!(summary.distance.counts_per_rev, None);
+
+    assert_eq!(summary.dmp.snapshot_version, None);
+    assert_eq!(summary.dmp.bias, None);
+}
+
+/// Test that a measured scale fills the motor and distance parts, including the
+/// counts per sprocket revolution.
+#[test]
+fn calibration_summary_maps_a_measured_scale() {
+    let summary = CalibrationSummary::from_record(&symmetric_record(true));
+
+    assert!(summary.motor.scale_measured);
+    assert!(summary.distance.measured);
+    assert_eq!(summary.distance.counts_per_cm, Some(17.36));
+    assert_eq!(
+        summary.distance.counts_per_rev,
+        Some(17.36 * SPROCKET_CIRCUMFERENCE_CM),
+        "counts per sprocket revolution"
+    );
+}
+
+/// Test that a distance-only update changes the distance rows and leaves the
+/// applied motor curve untouched.
+///
+/// A Distance read or save applies the scale alone; replacing the motor part from
+/// the same flash record would show a curve the driver is not using when the motor
+/// part did not apply (for example after a timed-out Motor save).
+#[test]
+fn a_distance_only_update_preserves_the_applied_motor_part() {
+    let applied = CalibrationSummary::from_record(&symmetric_record(false));
+    assert!(!applied.distance.measured, "the nominal record has no measured scale");
+
+    let saved = applied.with_distance_record(Some(&symmetric_record(true)));
+    assert_eq!(saved.motor, applied.motor, "the applied curve is preserved");
+    assert!(saved.distance.measured, "the distance rows take the new scale");
+    assert_eq!(saved.distance.counts_per_cm, Some(17.36));
+
+    let cleared = saved.with_distance_record(None);
+    assert_eq!(cleared.motor, applied.motor, "a distance failure keeps the motor part");
+    assert_eq!(
+        cleared.distance,
+        CalibrationSummary::empty().distance,
+        "a distance failure clears only the distance rows"
+    );
+}
+
+/// Test that a scale-only record fills the scale but no curve, counts or
+/// Breakaways, and reads run id 0 as unknown.
+#[test]
+fn calibration_summary_maps_a_scale_only_record() {
+    let record = MotorCalibrationRecord::scale_only(0, sample_scale());
+    let summary = CalibrationSummary::from_record(&record);
+
+    assert_eq!(summary.motor.record_version, Some(RECORD_FORMAT_VERSION));
+    assert_eq!(summary.motor.run_id, None, "run id 0 names no sweep");
+    assert_eq!(summary.motor.floor_percent, None);
+    assert_eq!(summary.motor.breakaways, [None; TEST_LEGS]);
+    for leg in 0..TEST_LEGS {
+        assert_eq!(summary.motor.counts[leg], [None; 4]);
+        assert_eq!(summary.motor.corrections[leg], [None; 4]);
+    }
+    assert_eq!(summary.motor.scale_counts_per_cm, Some(17.36));
+    assert!(summary.motor.scale_measured);
+    assert!(summary.distance.measured);
+    assert_eq!(summary.distance.counts_per_cm, Some(17.36));
+}
+
+/// Test the DMP part's version and nine words, and that the motor and distance
+/// parts survive a DMP-only update.
+#[test]
+fn calibration_summary_maps_dmp_words_and_version() {
+    let snapshot = DmpBiasSnapshot::new([1, 2, 3], [4, 5, 6], [7, 8, 9]);
+    let summary = CalibrationSummary::empty().with_dmp_snapshot(Some(&snapshot));
+
+    assert_eq!(summary.dmp.snapshot_version, Some(DMP_BIAS_FORMAT_VERSION));
+    assert_eq!(summary.dmp.bias, Some([1, 2, 3, 4, 5, 6, 7, 8, 9]));
+    assert_eq!(summary.motor.record_version, None, "the motor part is untouched");
+    assert_eq!(summary.distance.record_version, None, "the distance part is untouched");
+
+    let cleared = summary.with_dmp_snapshot(None);
+    assert_eq!(cleared.dmp.snapshot_version, None);
+    assert_eq!(cleared.dmp.bias, None);
+}
+
+/// Test that a neutral snapshot invents no measurement: every row is the
+/// unknown marker or a status label, and only the fixed Motor Curve table
+/// headers carry the tabulated powers.
+#[test]
+fn a_neutral_snapshot_renders_unknown_values() {
+    let info = SystemInfo::new();
+    for page in all_info_pages() {
+        for row in page.rows(&info) {
+            if matches!(row.label(), "Counts" | "Corr") {
+                continue;
+            }
+            assert!(
+                !row.value().chars().any(|character| character.is_ascii_digit()),
+                "{page:?} row {} invents a value: {}",
+                row.label(),
+                row.value()
+            );
+        }
+    }
+}
+
+/// Test that System Info is a section menu: its entries are ordered, Firmware
+/// and Power open, and Back returns to the section menu.
+#[test]
+fn system_info_is_a_section_menu() {
+    let mut ui = Ui::new();
+    tap_item(&mut ui, 0);
+    assert_eq!(ui.screen(), Screen::SystemInfo);
+    assert_eq!(
+        labels(Screen::SystemInfo),
+        ["Firmware", "Power", "Calibration", "Runtime", "Sensors"]
+    );
+
+    tap_item(&mut ui, 0);
+    assert_eq!(ui.screen(), Screen::InfoPage(InfoPage::Firmware));
+    assert_eq!(ui.title(), "Firmware");
+    tap(&mut ui, back_button_rect().center());
+    assert_eq!(ui.screen(), Screen::SystemInfo);
+
+    tap_item(&mut ui, 1);
+    assert_eq!(ui.screen(), Screen::InfoPage(InfoPage::Power));
+    assert_eq!(ui.title(), "Power");
+    tap(&mut ui, back_button_rect().center());
+    assert_eq!(ui.screen(), Screen::SystemInfo);
+}
+
+/// Test that Calibration opens the nested submenu with its four pages and that
+/// Back walks out to the section menu and then the Main Menu.
+#[test]
+fn calibration_section_opens_a_nested_menu() {
+    let mut ui = Ui::new();
+    tap_item(&mut ui, 0);
+    tap_item(&mut ui, 2);
+    assert_eq!(ui.screen(), Screen::SystemInfoCalibration);
+    assert_eq!(ui.title(), "Calibration");
+    assert_eq!(
+        labels(Screen::SystemInfoCalibration),
+        ["Motor Cal", "Motor Curve", "Distance", "DMP"]
+    );
+
+    tap_item(&mut ui, 0);
+    assert_eq!(ui.screen(), Screen::InfoPage(InfoPage::MotorCal));
+    assert_eq!(ui.title(), "Motor Cal");
+    tap(&mut ui, back_button_rect().center());
+    assert_eq!(ui.screen(), Screen::SystemInfoCalibration);
+
+    tap(&mut ui, back_button_rect().center());
+    assert_eq!(ui.screen(), Screen::SystemInfo);
+    tap(&mut ui, back_button_rect().center());
+    assert_eq!(ui.screen(), Screen::MainMenu);
+}
+
+/// Test that every detail page stays within the 12-row budget and that every
+/// row rectangle is inside the 240-pixel framebuffer.
+#[test]
+fn every_info_page_fits_the_budget_and_the_framebuffer() {
+    let info = sample_system_info();
+    let fb_h = i32::try_from(FB_H).unwrap_or(i32::MAX);
+
+    for page in all_info_pages() {
+        let rows: Vec<_> = page.rows(&info).collect();
+        assert!(rows.len() <= INFO_PAGE_ROWS, "{page:?} exceeds the row budget");
+        assert!(!rows.is_empty(), "{page:?} has at least one row");
+        for (index, row) in rows.iter().enumerate() {
+            assert!(!row.label().is_empty(), "{page:?} row {index} has a label");
+            assert!(!row.value().is_empty(), "{page:?} row {index} has a value");
+            for rect in [
+                info_page_row_rect(index),
+                info_page_label_rect(index),
+                info_page_value_rect(index),
+            ] {
+                assert!(rect.top_left.y >= 0, "{page:?} row {index} starts on screen");
+                assert!(
+                    bottom_right(rect).y < fb_h,
+                    "{page:?} row {index} ends inside the framebuffer"
+                );
+            }
+        }
+    }
+
+    let last = info_page_row_rect(INFO_PAGE_ROWS - 1);
+    assert!(bottom_right(last).y < fb_h, "the twelfth row fits");
+    assert!(bottom_right(info_page_area()).y < fb_h, "the page area fits");
+}
+
+/// Test that a detail page is not a list and never scrolls.
+#[test]
+fn info_detail_pages_do_not_scroll() {
+    let mut ui = Ui::new();
+    for page in all_info_pages() {
+        assert!(ui.show_screen(Screen::InfoPage(page)));
+        assert!(ui.screen().items().is_empty(), "{page:?} is not a list");
+        assert_eq!(ui.max_scroll(), 0, "{page:?} does not scroll");
+        assert_eq!(ui.scroll(), 0);
+
+        let start = Point::new(160, 160);
+        let _ = ui.pointer_down(start, 0);
+        let _ = ui.pointer_move(Point::new(160, -10_000), 0);
+        let _ = ui.pointer_up(0);
+        assert_eq!(ui.scroll(), 0, "{page:?} stays unscrolled");
+    }
+}
+
+/// Test that every System Info screen draws without error.
+#[test]
+fn info_screens_render() {
+    let mut ui = Ui::new();
+    ui.set_system_info(sample_system_info());
+
+    let mut screens = vec![Screen::SystemInfo, Screen::SystemInfoCalibration];
+    screens.extend(all_info_pages().into_iter().map(Screen::InfoPage));
+    for screen in screens {
+        assert!(ui.show_screen(screen));
+        render_ok(&ui);
+    }
 }
 
 /// Test that the UI holds the System Info snapshot the firmware supplies.
@@ -981,6 +1750,35 @@ fn the_ui_reports_the_system_info_snapshot_it_was_given() {
     assert!(ui.set_system_info(info));
     assert!(!ui.set_system_info(info));
     assert_eq!(ui.system_info(), &info);
+}
+
+/// Test that a detail page reports a change only when a row it draws changes.
+///
+/// The snapshot's `uptime_ms` advances every tick, but the Runtime page draws
+/// whole seconds. Without the row comparison, every System Info page would flush
+/// a full frame at the tick rate even while nothing visible moved.
+#[test]
+fn an_info_page_redraws_only_when_a_rendered_row_changes() {
+    let mut ui = Ui::new();
+    assert!(ui.show_screen(Screen::InfoPage(InfoPage::Runtime)));
+
+    let info = sample_system_info();
+    assert!(ui.set_system_info(info), "the first snapshot changes every row");
+
+    let same_second = SystemInfo {
+        uptime_ms: info.uptime_ms + 500,
+        ..info
+    };
+    assert!(
+        !ui.set_system_info(same_second),
+        "a sub-second uptime change is not drawn"
+    );
+
+    let next_second = SystemInfo {
+        uptime_ms: info.uptime_ms + 1_500,
+        ..info
+    };
+    assert!(ui.set_system_info(next_second), "a new uptime second is drawn");
 }
 
 /// A representative Bridge Status for the Link tests.
@@ -1042,7 +1840,7 @@ fn link_opens_from_the_main_menu_and_back_returns() {
     assert_eq!(ui.title(), "Link");
     // The info rows are not tappable, and the header still offers Back.
     assert_eq!(ui.hit_test(back_button_rect().center()), Some(Hit::Back));
-    assert_eq!(ui.hit_test(info_row_rect(0).center()), None);
+    assert_eq!(ui.hit_test(info_page_row_rect(0).center()), None);
     tap(&mut ui, back_button_rect().center());
     assert_eq!(ui.screen(), Screen::MainMenu);
 }

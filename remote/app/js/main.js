@@ -3,7 +3,7 @@
 
 import { createPlanner } from './planner.js';
 import { createRadar } from './radar.js';
-import { createStore, relayNow } from './store.js';
+import { applyVersion, createStore, relayNow } from './store.js';
 import { createTransport } from './transport.js';
 import { byId } from './views/dom.js';
 import { announce, mountApp, startRenderLoop } from './views/index.js';
@@ -43,4 +43,23 @@ const planner = createPlanner({
 mountApp({ store, transport, planner, radar });
 startRenderLoop(store, radar);
 transport.start();
+loadVersion();
 document.documentElement.dataset.boot = 'ok';
+
+/**
+ * Fetches the Relay build for the connection screen and diagnostics.
+ *
+ * The payload is the same `BuildIdentity` the snapshots carry. An older Relay,
+ * an offline fetch or a malformed body leaves the row at `—`; the app boots
+ * regardless, so the version probe can never block a connection.
+ */
+async function loadVersion() {
+  try {
+    const response = await globalThis.fetch?.('version.json', { cache: 'no-store' });
+    if (!response?.ok) return;
+    const identity = await response.json();
+    store.patch((state) => applyVersion(state, identity));
+  } catch {
+    // No version.json (older Relay or file://): the Relay build stays unknown.
+  }
+}

@@ -20,7 +20,7 @@
 //! [`clear`].
 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
-use link_state::{BridgeStatus, ControlOutcome, LinkState, Peer, Presence, Snapshot};
+use link_state::{BridgeStatus, BuildIdentity, ControlOutcome, LinkState, Peer, Presence, Snapshot};
 
 /// Global operator-facing link state, private; use the accessor functions.
 static LINK_STATE: Mutex<CriticalSectionRawMutex, LinkState> = Mutex::new(LinkState::new());
@@ -41,6 +41,15 @@ pub async fn set_peer(peer: Peer) {
 /// status goes stale exactly [`link_state::STALE_AFTER_MS`] after it arrived.
 pub async fn set_bridge_status(status: BridgeStatus, now_ms: u64) {
     LINK_STATE.lock().await.set_bridge_status(status, now_ms);
+}
+
+/// Store the latest Bridge Build Identity and the time it was received.
+///
+/// `now_ms` is the same monotonic uptime the snapshot reader uses, so the
+/// identity goes stale exactly [`link_state::BRIDGE_IDENTITY_STALE_AFTER_MS`]
+/// after it arrived.
+pub async fn set_bridge_identity(identity: BuildIdentity, now_ms: u64) {
+    LINK_STATE.lock().await.set_bridge_identity(identity, now_ms);
 }
 
 /// Replace the latest Bridge Control outcome.

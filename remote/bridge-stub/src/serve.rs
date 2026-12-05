@@ -18,10 +18,10 @@ use std::{
 
 use bridge_net::{beacon::LINK_MAJOR, preamble as net_preamble};
 use link_protocol::{
-    AckOutcome, AckTracker, Caps, Class, Command, CommandMessage, Control, ControlMessage, Direction, Event,
-    Flags as LinkFlags, Frame, MAX_ROBOT_TO_PC_FRAME, PROTOCOL_MAJOR, PROTOCOL_MINOR, PayloadCodec, Ping, PingAck,
-    ProcedureId, RateEntry, RateFlags, Seq, Status, Stream, StreamSample, encode_command, encode_control,
-    encode_hello_ack, encode_stream,
+    AckOutcome, AckTracker, BridgeStream, BuildInfo, Caps, Class, Command, CommandMessage, Control, ControlMessage,
+    Direction, Event, Flags as LinkFlags, Frame, MAX_ROBOT_TO_PC_FRAME, PROTOCOL_MAJOR, PROTOCOL_MINOR, PayloadCodec,
+    Ping, PingAck, ProcedureId, RateEntry, RateFlags, Seq, Status, Stream, StreamSample, encode_command,
+    encode_control, encode_hello_ack, encode_stream,
     parser::PcToRobotParser,
     payload::{
         command::{AckPayload, CatalogueEntry, GetCatalogue, StatusSnapshot, encode_catalogue_page},
@@ -369,6 +369,10 @@ struct TrafficState {
     stream_seq: [u16; Stream::COUNT],
     /// The per-stream next-due timestamps in milliseconds.
     next_due: [u64; Stream::COUNT],
+    /// The `BRIDGE_INFO` sequence number.
+    info_seq: u16,
+    /// The next `BRIDGE_INFO` emission, in milliseconds since the traffic loop started.
+    next_info_due: u64,
     /// The event sequence, per Boot Id.
     event_seq: u16,
     /// The events still to send.
@@ -385,6 +389,8 @@ impl TrafficState {
         Self {
             stream_seq: [0; Stream::COUNT],
             next_due: [0; Stream::COUNT],
+            info_seq: 0,
+            next_info_due: 0,
             event_seq: 0,
             events: scenario.traffic.events.clone().into_iter(),
             pending: None,
@@ -426,6 +432,7 @@ fn serve_traffic(stream: &mut TcpStream, scenario: &Scenario, shutdown: &AtomicB
         }
         let now = elapsed_ms(start);
         send_due_streams(stream, scenario, &mut state, now);
+        send_due_info(stream, scenario, &mut state, now);
         advance_events(stream, scenario, &mut state, now);
         match stream.read(&mut chunk) {
             Ok(0) => return,
@@ -472,6 +479,32 @@ fn send_due_streams(stream: &mut TcpStream, scenario: &Scenario, state: &mut Tra
         );
         state.next_due[slot] = now + stream_period_ms(rate.rate_chz);
     }
+}
+
+/// Sends the Bridge's build identity at boot and every `info_interval_ms`.
+///
+/// The repeat recovers a lost frame, a Bridge reset and a daemon that connects late; it is a
+/// latest-wins stream, so the daemon keeps only the newest stamp.
+fn send_due_info(stream: &mut TcpStream, scenario: &Scenario, state: &mut TrafficState, now: u64) {
+    if now < state.next_info_due {
+        return;
+    }
+    let info = scenario.build_identity.build_info();
+    let mut payload = [0u8; BuildInfo::ENCODED_LEN];
+    let Ok(len) = info.encode_into(&mut payload) else {
+        return;
+    };
+    let seq = state.info_seq.wrapping_add(1);
+    state.info_seq = seq;
+    send_frame(
+        stream,
+        Class::Stream,
+        LinkFlags::default(),
+        BridgeStream::Info.wire_id(),
+        seq,
+        &payload[..len],
+    );
+    state.next_info_due = now + scenario.info_interval_ms.max(1);
 }
 
 /// The sample period of a rate, in milliseconds.
@@ -645,6 +678,29 @@ fn handle_command(stream: &mut TcpStream, scenario: &Scenario, frame: Frame<'_>)
         Command::GetCatalogue => {
             let page = GetCatalogue::decode(frame.payload).map_or(0, |request| request.page);
             encode_catalogue_page(0, page, catalog_entries(), &mut payload)
+        }
+        Command::GetIdentity => {
+            // An explicit `command_acks` entry keeps the old robot's generic status ACK (the
+            // `UNKNOWN_ID` path); otherwise the stub answers with the typed build stamp.
+            if scenario
+                .traffic
+                .command_acks
+                .iter()
+                .any(|(listed, _)| *listed == Command::GetIdentity)
+            {
+                encode_command(
+                    &CommandMessage::Ack(AckPayload {
+                        status: scenario.traffic.ack_status(command),
+                        result: &[],
+                    }),
+                    &mut payload,
+                )
+            } else {
+                encode_command(
+                    &CommandMessage::BuildInfo(scenario.build_identity.build_info()),
+                    &mut payload,
+                )
+            }
         }
         _ => encode_command(
             &CommandMessage::Ack(AckPayload {

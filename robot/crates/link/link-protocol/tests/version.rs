@@ -17,3 +17,11 @@ fn crate_minor_mirrors_the_wire_minor() {
         Ok(link_protocol::PROTOCOL_MINOR)
     );
 }
+
+/// The additive identity payloads move the crate to 2.2.0.
+#[test]
+fn crate_version_is_two_two_zero() {
+    assert_eq!(env!("CARGO_PKG_VERSION"), "2.2.0");
+    assert_eq!(link_protocol::PROTOCOL_MAJOR, 2);
+    assert_eq!(link_protocol::PROTOCOL_MINOR, 2);
+}

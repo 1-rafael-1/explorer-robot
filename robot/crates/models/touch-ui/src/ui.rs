@@ -194,7 +194,7 @@ impl Ui {
         max_scroll_for(self.screen.items().len())
     }
 
-    /// The System Info snapshot the status screen renders.
+    /// The snapshot the System Info section menu and detail pages render.
     #[must_use]
     pub const fn system_info(&self) -> &SystemInfo {
         &self.system_info
@@ -260,13 +260,20 @@ impl Ui {
         self.activated
     }
 
-    /// Replace the System Info snapshot, reporting whether it changed.
+    /// Replace the System Info snapshot, reporting whether the visible content changed.
+    ///
+    /// The snapshot carries continuously changing values (uptime, sample age) that most pages do
+    /// not draw. A detail page compares the rows it renders, so a value it does not show cannot
+    /// force a full frame flush at the tick rate; the section and calibration menus draw no values
+    /// at all. The latest snapshot is stored either way.
     pub fn set_system_info(&mut self, info: SystemInfo) -> bool {
-        if info == self.system_info {
-            return false;
-        }
+        let changed = match self.screen {
+            Screen::InfoPage(page) => !page.rows(&info).eq(page.rows(&self.system_info)),
+            Screen::SystemInfo | Screen::SystemInfoCalibration => false,
+            _ => info != self.system_info,
+        };
         self.system_info = info;
-        true
+        changed
     }
 
     /// Replace the link snapshot, reporting whether it changed.
@@ -592,13 +599,18 @@ impl Ui {
         // The body is drawn before the header so items scrolled above the list
         // top are painted over by the header background.
         match self.screen {
-            Screen::SystemInfo => widgets::draw_system_info(d, &self.system_info)?,
+            Screen::InfoPage(page) => widgets::draw_info_page(d, page, &self.system_info)?,
             Screen::ValueEntry(flow) => widgets::draw_value_entry(d, flow, self.value, pressed)?,
             Screen::Status => widgets::draw_status(d, &self.status)?,
             Screen::Prompt => widgets::draw_prompt(d, &self.prompt, pressed)?,
             Screen::RoomScan => widgets::draw_room_scan(d, self.radar.as_ref(), self.sensor_state)?,
             Screen::Link => widgets::draw_link(d, &self.link, pressed)?,
-            Screen::MainMenu | Screen::Calibrate | Screen::DriveMode | Screen::TestMode => {
+            Screen::MainMenu
+            | Screen::Calibrate
+            | Screen::DriveMode
+            | Screen::TestMode
+            | Screen::SystemInfo
+            | Screen::SystemInfoCalibration => {
                 self.render_list(d, pressed)?;
             }
         }

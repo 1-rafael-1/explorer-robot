@@ -134,6 +134,27 @@ pub enum Correction {
     Factor(u16),
 }
 
+impl Correction {
+    /// The panel's fixed-point text: `1.000` for the identity, `raw` below the
+    /// Calibration Floor, or the per-mille factor with three decimals.
+    #[must_use]
+    pub fn text(self) -> TextBuf {
+        let mut value = TextBuf::new();
+        match self {
+            Self::Identity => value.fill(format_args!("1.000")),
+            Self::Raw => value.fill(format_args!("raw")),
+            Self::Factor(per_mille) => {
+                // The model stores tenths of a percent, so the third decimal is
+                // real calibration data, not a rounded display artifact.
+                let whole = per_mille / 1000;
+                let thousandths = per_mille % 1000;
+                value.fill(format_args!("{whole}.{thousandths:03}"));
+            }
+        }
+        value
+    }
+}
+
 /// The Result Report's optional saved/not-saved footer.
 ///
 /// A Motor Calibration adds it to say whether the curve reached flash. The Basic
@@ -599,29 +620,10 @@ fn side_powers(left: Option<u8>, right: Option<u8>) -> TextBuf {
 
 /// Format both corrections, e.g. `L 0.970 R 1.000`.
 fn correction_pair_value(pair: CorrectionPair) -> TextBuf {
-    let left = correction_value(pair.left);
-    let right = correction_value(pair.right);
+    let left = pair.left.text();
+    let right = pair.right.text();
     let mut value = TextBuf::new();
     value.fill(format_args!("L {} R {}", left.as_str(), right.as_str()));
-    value
-}
-
-/// Format the correction in force with the stored per-mille resolution: the
-/// fixed-point factor with three decimals, `raw` below the Calibration Floor, or
-/// `1.000` when no curve is loaded.
-fn correction_value(correction: Correction) -> TextBuf {
-    let mut value = TextBuf::new();
-    match correction {
-        Correction::Identity => value.fill(format_args!("1.000")),
-        Correction::Raw => value.fill(format_args!("raw")),
-        Correction::Factor(per_mille) => {
-            // The model stores tenths of a percent, so the third decimal is real
-            // calibration data, not a rounded display artifact.
-            let whole = per_mille / 1000;
-            let thousandths = per_mille % 1000;
-            value.fill(format_args!("{whole}.{thousandths:03}"));
-        }
-    }
     value
 }
 
@@ -1112,7 +1114,7 @@ fn count_cell(count: Option<u16>) -> TextBuf {
 
 /// Format a correction cell, or `--` when the point was never recorded.
 fn correction_cell(correction: Option<Correction>) -> TextBuf {
-    correction.map_or_else(placeholder, correction_value)
+    correction.map_or_else(placeholder, Correction::text)
 }
 
 /// Format a whole percent, e.g. `12%`.

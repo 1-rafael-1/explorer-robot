@@ -188,6 +188,17 @@ impl Peer {
         );
     }
 
+    /// Sends one `GET_IDENTITY` command with `ACK_REQUESTED`; the request has no payload.
+    pub fn send_get_identity(&mut self, seq: u16) {
+        self.send(
+            Class::Command,
+            Flags::ACK_REQUESTED,
+            Command::GetIdentity.wire_id(),
+            seq,
+            &[],
+        );
+    }
+
     /// Acknowledges one event with `OK`, mirroring the daemon's reply.
     pub fn ack_event(&mut self, event: Event, seq: u16) {
         let message = EventMessage::Ack(EventAck { status: Status::Ok });

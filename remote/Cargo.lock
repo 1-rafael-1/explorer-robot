@@ -170,6 +170,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "build-support"
+version = "0.0.0"
+
+[[package]]
 name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -703,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "link-protocol"
-version = "2.1.0"
+version = "2.2.0"
 
 [[package]]
 name = "linux-raw-sys"
@@ -909,11 +913,12 @@ dependencies = [
 
 [[package]]
 name = "remote-daemon"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "bridge-net",
  "bridge-stub",
+ "build-support",
  "clap",
  "directories",
  "futures-util",

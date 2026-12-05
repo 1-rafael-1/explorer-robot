@@ -15,6 +15,7 @@ dmp-cal = { path = "../dmp-cal" }
 embedded-graphics = { version = "0.8.1", default-features = false }
 libm = "0.2"
 link-state = { path = "../link-state" }
+motor-cal = { path = "../motor-cal" }
 
 [features]
 std = []

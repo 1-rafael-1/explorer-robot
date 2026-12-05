@@ -198,6 +198,44 @@ async fn the_link_opens_a_session_and_relays_streams_events_and_commands() {
     handle.wait().await;
 }
 
+/// An old robot's `UNKNOWN_ID` answer means "identity unavailable" and never closes the Session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_robot_without_an_identity_is_not_fatal() {
+    let mut scenario = Scenario::new(TOKEN);
+    scenario.traffic.streams = Vec::new();
+    scenario.traffic.events = Vec::new();
+    // The stub answers `GET_IDENTITY` with the generic status-only ACK an old robot sends.
+    scenario.traffic.command_acks = vec![(Command::GetIdentity, WireStatus::UnknownId)];
+    let stub = start(scenario);
+    let relay = Arc::new(Mutex::new(Relay::new()));
+    let app = lock(&relay).connect_app(0);
+    let handle = Link::new(config(&stub), Arc::clone(&relay)).spawn();
+
+    assert!(
+        wait_connected(&handle).await,
+        "the Session did not come up: {:?}",
+        handle.state()
+    );
+    // Let bring-up ask `GET_IDENTITY` and receive the unknown-id answer.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    assert!(
+        matches!(handle.state(), LinkState::Connected { .. }),
+        "UNKNOWN_ID is the expected path, not a fatal one: {:?}",
+        handle.state()
+    );
+    assert!(!handle.is_finished(), "the link keeps the Session open");
+    let assembled = must(lock(&relay).snapshot(app, TEST_NOW), "snapshot");
+    assert_eq!(
+        assembled.identity.robot, None,
+        "an old robot has no identity, never an invented one"
+    );
+    assert!(assembled.identity.relay.is_some(), "the Relay identity is still served");
+
+    handle.stop();
+    handle.wait().await;
+}
+
 /// A stall with no robot frames is `reconnecting`, and the link retries (ADR-0039).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_silent_robot_becomes_reconnecting() {

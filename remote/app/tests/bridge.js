@@ -1,5 +1,11 @@
-import { apply, initialState } from '../js/store.js';
-import { networkLabel, renderBridge, rssiBucket, stationLabel } from '../js/views/bridge.js';
+import { apply, buildLabel, initialState } from '../js/store.js';
+import {
+  BRIDGE_IDENTITY_STALE_MS,
+  networkLabel,
+  renderBridge,
+  rssiBucket,
+  stationLabel,
+} from '../js/views/bridge.js';
 import { assert, assertEqual, autorun, test } from './harness.js';
 
 const NOW = 1_700_000_000_000;
@@ -216,6 +222,67 @@ test('the bridge view is status only and setup mode stays a connection state', (
   const panel = document.getElementById('bridge-panel');
   assertEqual(panel.querySelectorAll('button, input, select, textarea').length, 0,
     'the panel shows status only: no Link screen or token action');
+});
+
+test('the System section renders the robot, Bridge and Relay builds', () => {
+  const robot = { version: { major: 2, minor: 1, patch: 0 }, commit: 'abcdef12', dirty: false };
+  const bridge = { version: { major: 1, minor: 0, patch: 0 }, commit: '01234567', dirty: true };
+  const relay = { version: { major: 0, minor: 1, patch: 0 }, commit: '89abcdef', dirty: false };
+
+  renderBridge({ bridge: bridgeMessage(), identity: { robot, bridge, relay } }, NOW);
+
+  assertEqual(text('system-robot'), '2.1.0 abcdef12');
+  assertEqual(text('system-bridge'), '1.0.0 01234567 (dirty)', 'a dirty build is marked');
+  assertEqual(text('system-relay'), '0.1.0 89abcdef');
+});
+
+test('a snapshot identity reaches the System section and null reads "—"', () => {
+  const bridge = { version: { major: 1, minor: 2, patch: 3 }, commit: 'abcdef12', dirty: false };
+
+  let state = apply(initialState(), snapshot({ identity: { robot: null, bridge, relay: null } }));
+  renderBridge(state, NOW);
+  assertEqual(text('system-bridge'), '1.2.3 abcdef12', 'the snapshot bridge identity appears');
+
+  state = apply(state, snapshot({ identity: { robot: null, bridge: null, relay: null } }));
+  renderBridge(state, NOW);
+  assertEqual(text('system-bridge'), '—', 'a null Bridge identity reads as unknown');
+});
+
+test('the System section shows "—" for every unknown build', () => {
+  renderBridge({ bridge: null, identity: { robot: null, bridge: null, relay: null } }, NOW);
+  for (const id of ['system-robot', 'system-bridge', 'system-relay']) {
+    assertEqual(text(id), '—', `${id} keeps the unknown placeholder`);
+  }
+
+  renderBridge({ bridge: null }, NOW);
+  assertEqual(text('system-robot'), '—', 'a missing identity slot is unknown');
+  assertEqual(text('system-relay'), '—');
+
+  renderBridge(
+    { bridge: null, identity: { robot: { version: { major: 1, minor: 0, patch: 0 }, commit: null, dirty: true } } },
+    NOW,
+  );
+  assertEqual(text('system-robot'), '—', 'a null commit never invents a build');
+});
+
+test('a stale Bridge Status hides the retained Bridge build', () => {
+  const bridge = { version: { major: 1, minor: 0, patch: 0 }, commit: 'abcdef12', dirty: false };
+  const identity = { robot: null, bridge, relay: null };
+
+  renderBridge({ bridge: bridgeMessage({ ts: NOW - BRIDGE_IDENTITY_STALE_MS - 1 }), identity }, NOW);
+  assertEqual(text('system-bridge'), '—', 'an absent Bridge does not show its last build');
+
+  renderBridge({ bridge: bridgeMessage({ ts: NOW - BRIDGE_IDENTITY_STALE_MS + 1 }), identity }, NOW);
+  assertEqual(text('system-bridge'), '1.0.0 abcdef12', 'a fresh Bridge Status shows the build');
+});
+
+test('buildLabel names a build only when the version and commit are both known', () => {
+  assertEqual(buildLabel({ version: { major: 1, minor: 2, patch: 3 }, commit: 'abc12345', dirty: false }), '1.2.3 abc12345');
+  assertEqual(buildLabel({ version: { major: 1, minor: 2, patch: 3 }, commit: 'abc12345', dirty: true }), '1.2.3 abc12345 (dirty)');
+  assertEqual(buildLabel({ version: { major: 1, minor: 2, patch: 3 }, commit: null }), '—');
+  assertEqual(buildLabel({ version: { major: 1, minor: 2, patch: 3 }, commit: '' }), '—');
+  assertEqual(buildLabel(null), '—');
+  assertEqual(buildLabel(undefined), '—');
 });
 
 autorun();

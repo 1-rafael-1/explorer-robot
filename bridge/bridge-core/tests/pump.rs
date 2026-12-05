@@ -9,8 +9,9 @@ use bridge_core::{
     Seq,
 };
 use link_protocol::{
-    BridgeControl, BridgeControlAction, BridgeStream, Control, Direction, MAX_PC_TO_ROBOT_FRAME, MAX_ROBOT_TO_PC_FRAME,
-    PROTOCOL_MAJOR, PayloadCodec, PcToRobotParser, RobotToPcParser, ThrottleAction,
+    BridgeControl, BridgeControlAction, BridgeStation, BridgeStatus, BridgeStatusFlags, BridgeStream, Control,
+    Direction, MAX_PC_TO_ROBOT_FRAME, MAX_ROBOT_TO_PC_FRAME, PROTOCOL_MAJOR, PayloadCodec, PcToRobotParser,
+    RobotToPcParser, ThrottleAction,
 };
 
 /// Builds one frame with the real envelope.
@@ -327,6 +328,141 @@ fn a_bridge_status_is_ignored_without_a_client() {
         "the counter counts robot frames, not Bridge snapshots"
     );
     assert_eq!(pump.pop(), None);
+}
+
+/// A `BRIDGE_INFO` stamp is queued as the Bridge Info stream, with its wire sequence intact.
+#[test]
+fn a_bridge_info_is_queued_as_the_bridge_info_stream() {
+    let mut pump = BridgePump::new();
+    let Some(_connection) = connect_and_authenticate(&mut pump, 0) else {
+        return;
+    };
+
+    let payload = [0xABu8; 16];
+    assert_eq!(pump.offer_bridge_info(Seq::new(9), &payload), Decision::Queued);
+
+    let Some(entry) = pump.pop() else {
+        return;
+    };
+    assert_eq!(
+        entry.kind,
+        EntryKind::Stream {
+            id: BridgeStream::Info.wire_id(),
+            seq: Seq::new(9),
+            flags: Flags::default(),
+        },
+        "the stamp is a stream under id 0x0008"
+    );
+    assert_eq!(entry.payload, &payload);
+    assert_eq!(pump.pop(), None);
+}
+
+/// A newer stamp replaces the pending one: the ring keeps one entry, the newest payload.
+#[test]
+fn a_newer_bridge_info_replaces_the_pending_one() {
+    let mut pump = BridgePump::new();
+    let Some(_connection) = connect_and_authenticate(&mut pump, 0) else {
+        return;
+    };
+
+    assert_eq!(pump.offer_bridge_info(Seq::new(1), &[0xAA; 16]), Decision::Queued);
+    assert_eq!(pump.offer_bridge_info(Seq::new(2), &[0xBB; 16]), Decision::Queued);
+
+    let Some(entry) = pump.pop() else {
+        return;
+    };
+    assert_eq!(
+        entry.kind,
+        EntryKind::Stream {
+            id: BridgeStream::Info.wire_id(),
+            seq: Seq::new(2),
+            flags: Flags::default(),
+        }
+    );
+    assert_eq!(entry.payload, &[0xBB; 16]);
+    assert_eq!(
+        pump.pop(),
+        None,
+        "the older stamp was replaced, not queued behind the newer one"
+    );
+}
+
+/// Without an authenticated client the stamp is skipped and the robot-frame counter stays put.
+#[test]
+fn a_bridge_info_is_ignored_without_a_client() {
+    let mut pump = BridgePump::new();
+
+    assert_eq!(pump.offer_bridge_info(Seq::new(1), &[1u8; 16]), Decision::Ignored);
+    assert_eq!(pump.used_bytes(), 0, "the ring stays empty without a client");
+    assert_eq!(
+        pump.dropped_without_client(),
+        0,
+        "the counter counts robot frames, not Bridge stamps"
+    );
+    assert_eq!(pump.pop(), None);
+}
+
+/// A full ring drops the stamp instead of evicting another entry.
+#[test]
+fn a_bridge_info_is_dropped_when_the_ring_is_full() {
+    let mut pump = BridgePump::new();
+    let Some(_connection) = connect_and_authenticate(&mut pump, 0) else {
+        return;
+    };
+
+    // Fill every descriptor slot so the ring cannot accept another entry.
+    for id in 0x0010..0x0020 {
+        let Some(stream) = frame(Class::Stream, Flags::default(), id, 0, &[0u8]) else {
+            return;
+        };
+        assert_eq!(pump.on_robot_frame(&stream), Decision::Queued);
+    }
+
+    assert_eq!(pump.offer_bridge_info(Seq::new(1), &[0xAB; 16]), Decision::DroppedFull);
+    assert_eq!(pump.used_entries(), 16, "the existing entries are untouched");
+}
+
+/// The status path is unchanged: the payload is still `BRIDGE_STATUS` at 61 bytes.
+#[test]
+fn the_bridge_status_payload_stays_61_bytes() {
+    assert_eq!(BridgeStatus::ENCODED_LEN, 61, "BRIDGE_STATUS keeps its wire size");
+
+    let mut payload = [0u8; BridgeStatus::ENCODED_LEN];
+    let status = BridgeStatus {
+        rssi_dbm: Some(-60),
+        channel: Some(6),
+        station: BridgeStation::Associated,
+        flags: BridgeStatusFlags::PROVISIONED | BridgeStatusFlags::LINK_READY,
+        uart_dropped_bytes: 1,
+        dma_stalls: 2,
+        crc_failures: 3,
+        resyncs: 4,
+        wdt_feeds: 5,
+        wdt_withheld: 6,
+        ssid: None,
+    };
+    let Ok(len) = status.encode_into(&mut payload) else {
+        return;
+    };
+    assert_eq!(len, 61);
+
+    let mut pump = BridgePump::new();
+    let Some(_connection) = connect_and_authenticate(&mut pump, 0) else {
+        return;
+    };
+    assert_eq!(pump.offer_bridge_status(Seq::new(1), &payload[..len]), Decision::Queued);
+    let Some(entry) = pump.pop() else {
+        return;
+    };
+    assert_eq!(
+        entry.kind,
+        EntryKind::Stream {
+            id: BridgeStream::Status.wire_id(),
+            seq: Seq::new(1),
+            flags: Flags::default(),
+        }
+    );
+    assert_eq!(entry.payload.len(), 61, "the status keeps its 61-byte shape");
 }
 
 /// The pump surfaces a full ring as a drop and the throttle policy follows the occupancy.

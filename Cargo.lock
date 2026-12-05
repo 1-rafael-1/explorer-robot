@@ -160,6 +160,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "build-support"
+version = "0.0.0"
+
+[[package]]
 name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -731,9 +735,10 @@ checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 
 [[package]]
 name = "explorer-robot"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "assign-resources",
+ "build-support",
  "claim-slot",
  "coin-d6",
  "cortex-m-rt",
@@ -1186,7 +1191,7 @@ dependencies = [
 
 [[package]]
 name = "link-protocol"
-version = "2.1.0"
+version = "2.2.0"
 
 [[package]]
 name = "link-state"
@@ -1957,6 +1962,7 @@ dependencies = [
  "embedded-graphics",
  "libm",
  "link-state",
+ "motor-cal",
 ]
 
 [[package]]

@@ -14,6 +14,7 @@
           <p id="connection-robot" class="connection-robot">Robot</p>
           <h1 id="connection-state">Looking for robots</h1>
           <p id="connection-detail" class="connection-detail"></p>
+          <p id="connection-build" class="connection-build">Relay —</p>
 
           <form id="pairing-form" class="pairing" hidden novalidate>
             <label for="pairing-code">Pairing Token</label>
@@ -172,6 +173,14 @@
                 <div><dt>Watchdog withheld</dt><dd id="bridge-wdt-withheld">—</dd></div>
                 <div><dt>Bridge age</dt><dd id="bridge-age">not reported</dd></div>
               </dl>
+              <section id="system-panel" class="subpanel" aria-labelledby="system-heading">
+                <header class="panel-head"><h2 id="system-heading">System</h2></header>
+                <dl class="fields">
+                  <div><dt>Robot</dt><dd id="system-robot">—</dd></div>
+                  <div><dt>Bridge</dt><dd id="system-bridge">—</dd></div>
+                  <div><dt>Relay</dt><dd id="system-relay">—</dd></div>
+                </dl>
+              </section>
               <button id="calibration-toggle" type="button" class="secondary small"
                       aria-expanded="false" aria-controls="calibration-panel">Calibration</button>
               <section id="calibration-panel" class="subpanel" aria-label="Calibration" tabindex="-1" hidden>

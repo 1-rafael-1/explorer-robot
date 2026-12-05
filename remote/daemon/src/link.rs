@@ -28,12 +28,12 @@ use std::{
 
 use bridge_net::preamble::DenyReason;
 use link_protocol::{
-    BridgeStatus, BridgeStream, Caps, Class, Command, CommandMessage, Control, ControlMessage, Direction, Event,
-    EventMessage, Flags as LinkFlags, Frame, MAX_PC_TO_ROBOT_FRAME, PROTOCOL_MAJOR, PROTOCOL_MINOR, PayloadCodec,
-    RateEntry, RobotToPcParser, Seq, Status, Stream, StreamSample, decode_command, decode_control, decode_event,
-    decode_stream, encode_command, encode_event, encode_hello,
+    BridgeStatus, BridgeStream, BuildInfo, BuildInfoFlags, Caps, Class, Command, CommandMessage, Control,
+    ControlMessage, Direction, Event, EventMessage, Flags as LinkFlags, Frame, MAX_PC_TO_ROBOT_FRAME, PROTOCOL_MAJOR,
+    PROTOCOL_MINOR, PayloadCodec, RateEntry, RobotToPcParser, Seq, Status, Stream, StreamSample, decode_command,
+    decode_control, decode_event, decode_stream, encode_command, encode_event, encode_hello,
     payload::{
-        command::{CatalogueFlags, CataloguePage, GetCatalogue, GetStatus},
+        command::{CatalogueFlags, CataloguePage, GetCatalogue, GetIdentity, GetStatus},
         event::EventAck,
     },
 };
@@ -47,7 +47,7 @@ use tokio::{
 use crate::{
     handshake::{self, AUTH_DEADLINE, HandshakeError},
     relay::{OutboundCommand, Relay},
-    schema::{Catalogue, CatalogueProcedure},
+    schema::{BuildIdentity, BuildVersion, Catalogue, CatalogueProcedure},
 };
 
 /// The baseline Requested Rate, in centi-Hz, for an idle robot's motion and activity streams.
@@ -671,6 +671,22 @@ fn is_bridge_telemetry(frame: &RawFrame) -> bool {
     frame.class == Class::Stream && BridgeStream::from_wire(frame.id).is_some()
 }
 
+/// Converts the wire build stamp to the App Boundary's build identity.
+fn identity_from_wire(info: &BuildInfo) -> BuildIdentity {
+    BuildIdentity {
+        version: BuildVersion {
+            major: info.version_major(),
+            minor: info.version_minor(),
+            patch: info.version_patch(),
+        },
+        commit: info
+            .commit()
+            .map(|commit| String::from_utf8_lossy(commit.as_bytes()).into_owned()),
+        dirty: info.flags().contains(BuildInfoFlags::DIRTY),
+        build_unix: info.build_unix(),
+    }
+}
+
 /// Decodes every complete frame in `bytes`, returning them in wire order.
 fn decode_frames(parser: &mut RobotToPcParser, bytes: &[u8], stamp: u32) -> Vec<RawFrame> {
     let mut frames = Vec::new();
@@ -746,7 +762,7 @@ struct PendingQuery {
 }
 
 /// An open Session: the timers, bring-up state and frame handling.
-// The five flags form one small bring-up state machine; two-variant enums would obscure it.
+// The flags form one small bring-up state machine; two-variant enums would obscure it.
 #[allow(clippy::struct_excessive_bools)]
 struct Session {
     /// The transport.
@@ -773,6 +789,8 @@ struct Session {
     status_seed: bool,
     /// Whether `GET_CATALOGUE` completed.
     catalogue_seed: bool,
+    /// Whether `GET_IDENTITY` was sent; it is one-shot per Session.
+    identity_seed: bool,
     /// The total catalogue entries from the first page.
     catalogue_total: Option<u8>,
     /// The entries gathered across pages.
@@ -798,6 +816,7 @@ impl Session {
             pending_query: None,
             status_seed: false,
             catalogue_seed: false,
+            identity_seed: false,
             catalogue_total: None,
             catalogue_entries: Vec::new(),
             catalogue_next_page: 0,
@@ -875,7 +894,8 @@ impl Session {
         }
     }
 
-    /// Schedules `GET_STATUS` and the paged `GET_CATALOGUE` within the bring-up budget.
+    /// Schedules `GET_STATUS` and the paged `GET_CATALOGUE` within the bring-up budget, and the
+    /// one-shot `GET_IDENTITY` on any idle lane once both of those have seeded.
     fn schedule_bring_up(&mut self, relay: &Mutex<Relay>, config: &LinkConfig, now: Instant) {
         if self.bring_up_active && now >= self.bring_up_deadline {
             self.bring_up_active = false;
@@ -893,7 +913,25 @@ impl Session {
             self.reset_missing_bring_up();
         }
 
-        if !self.bring_up_active || self.pending_query.is_some() {
+        if self.pending_query.is_some() {
+            return;
+        }
+
+        // The one-shot identity query never blocks bring-up. Once the mandatory Status and
+        // Catalogue seeds are done it may use any idle lane, even after the bring-up budget has
+        // expired: scheduling it only inside the budget would lose it for the whole Session when
+        // the two earlier queries finish near the deadline or an app command held the lane.
+        if self.status_seed && self.catalogue_seed {
+            if !self.identity_seed && self.send_query(relay, Command::GetIdentity, 0).is_some() {
+                // One-shot per Session: a timeout clears `pending_query` but leaves this set, so
+                // the query is not resent until a new Session asks again.
+                self.identity_seed = true;
+                self.pending_query = Some(PendingQuery { sent_at: now });
+            }
+            return;
+        }
+
+        if !self.bring_up_active {
             return;
         }
         if !self.status_seed {
@@ -930,6 +968,7 @@ impl Session {
         let message = match command {
             Command::GetStatus => CommandMessage::GetStatus(GetStatus),
             Command::GetCatalogue => CommandMessage::GetCatalogue(GetCatalogue { page }),
+            Command::GetIdentity => CommandMessage::GetIdentity(GetIdentity),
             _ => return None,
         };
         let mut payload = [0u8; MAX_PC_TO_ROBOT_FRAME];
@@ -1010,6 +1049,14 @@ impl Session {
         if BridgeStream::from_wire(frame.id) == Some(BridgeStream::Status) {
             if let Ok(status) = BridgeStatus::decode(&frame.payload) {
                 lock(relay).on_bridge_status(&status, now_ms);
+            }
+            return;
+        }
+        if BridgeStream::from_wire(frame.id) == Some(BridgeStream::Info) {
+            // A malformed stamp is ignored and the last good identity is kept. There is no reply
+            // and the Bridge repeats the stamp every 10 s, so a lost frame repairs itself.
+            if let Ok(info) = BuildInfo::decode(&frame.payload) {
+                lock(relay).on_bridge_identity(Some(identity_from_wire(&info)), now_ms);
             }
             return;
         }
@@ -1103,6 +1150,18 @@ impl Session {
                     self.accept_catalogue_page(&page, relay, now_ms);
                 }
             }
+            Command::GetIdentity => {
+                // A valid ACK is the robot's stamp. A decode failure is the expected path for an
+                // old robot's generic `UNKNOWN_ID` ACK (or a malformed reply), so it means "no
+                // identity" rather than a fatal error; the query is not retried this Session.
+                let identity = match decode_command(command, true, &frame.payload) {
+                    Ok(CommandMessage::BuildInfo(info)) => Some(identity_from_wire(&info)),
+                    _ => None,
+                };
+                lock(relay).on_robot_identity(identity);
+                self.pending_query = None;
+                self.identity_seed = true;
+            }
             _ => {
                 if let Ok(CommandMessage::Ack(ack)) = decode_command(command, true, &frame.payload) {
                     lock(relay).on_command_ack(frame.seq, ack.status, now_ms);
@@ -1188,7 +1247,7 @@ mod tests {
         BridgeStream, Caps, Class, Flags as LinkFlags, Hello, MAX_PC_TO_ROBOT_FRAME, PayloadCodec, RateEntry, Stream,
     };
 
-    use super::{BASELINE_RATE_CHZ, LinkConfig, RawFrame, hello_payload, is_bridge_telemetry};
+    use super::{BASELINE_RATE_CHZ, LinkConfig, RawFrame, Session, hello_payload, is_bridge_telemetry, lock};
 
     /// Extracts a value, failing the test rather than unwrapping (the workspace denies `unwrap`).
     fn must<T>(value: Option<T>, what: &str) -> T {
@@ -1239,6 +1298,10 @@ mod tests {
             "BRIDGE_STATUS is Bridge telemetry"
         );
         assert!(
+            is_bridge_telemetry(&frame(Class::Stream, BridgeStream::Info.wire_id())),
+            "BRIDGE_INFO is Bridge telemetry"
+        );
+        assert!(
             !is_bridge_telemetry(&frame(Class::Stream, Stream::Power.wire_id())),
             "a robot stream is a robot frame"
         );
@@ -1250,5 +1313,48 @@ mod tests {
             !is_bridge_telemetry(&frame(Class::Stream, 0x00FF)),
             "an unassigned stream id is not Bridge telemetry"
         );
+    }
+
+    /// A `BRIDGE_INFO` stream frame reaches the Relay and the App Snapshot without a robot frame.
+    #[test]
+    fn a_bridge_info_stream_populates_the_snapshot_identity() {
+        use std::sync::Mutex;
+
+        use link_protocol::BuildInfo;
+
+        use crate::relay::Relay;
+
+        let Some(info) = BuildInfo::new(1, 2, 3, 1_700_000_000, false, "abcdef12") else {
+            return;
+        };
+        let mut payload = [0u8; BuildInfo::ENCODED_LEN];
+        let Ok(len) = info.encode_into(&mut payload) else {
+            return;
+        };
+        let frame = RawFrame {
+            class: Class::Stream,
+            flags: LinkFlags::default(),
+            id: BridgeStream::Info.wire_id(),
+            seq: 1,
+            payload: payload[..len].to_vec(),
+        };
+
+        let mut relay = Relay::new();
+        relay.session_up(7, 0);
+        let app = relay.connect_app(0);
+        let _ = relay.poll(app, 0);
+        let relay = Mutex::new(relay);
+
+        Session::handle_stream(&frame, &relay, 10);
+
+        let snapshot = lock(&relay).snapshot(app, 20);
+        let Some(snapshot) = snapshot else {
+            return;
+        };
+        let Some(bridge) = snapshot.identity.bridge else {
+            return;
+        };
+        assert_eq!(bridge.commit.as_deref(), Some("abcdef12"));
+        assert_eq!(bridge.build_unix, 1_700_000_000);
     }
 }

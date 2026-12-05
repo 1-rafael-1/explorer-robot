@@ -20,9 +20,9 @@ use bridge_stub::{
     preamble::{DenyReason, Message, NONCE_LEN, bridge_proof, client_proof, proofs_match, read_message, write_message},
 };
 use link_protocol::{
-    Caps, Class, Command, CommandMessage, Control, ControlMessage, Direction, Event, EventMessage, Flags as LinkFlags,
-    Frame, MAX_PC_TO_ROBOT_FRAME, PROTOCOL_MAJOR, PROTOCOL_MINOR, Seq, Status, Stream, decode_command, decode_control,
-    decode_stream, encode_command, encode_event, encode_hello,
+    BuildInfo, Caps, Class, Command, CommandMessage, Control, ControlMessage, Direction, Event, EventMessage,
+    Flags as LinkFlags, Frame, MAX_PC_TO_ROBOT_FRAME, PROTOCOL_MAJOR, PROTOCOL_MINOR, PayloadCodec, Seq, Status,
+    Stream, decode_command, decode_control, decode_stream, encode_command, encode_event, encode_hello,
     parser::RobotToPcParser,
     payload::{
         command::{AckPayload, CataloguePage, DriveDistance, StatusSnapshot},
@@ -230,6 +230,11 @@ impl Client {
         self.send_command_message(Command::GetStatus, seq, &message)
     }
 
+    /// Sends one `GET_IDENTITY` command with `ACK_REQUESTED`; the request has no payload.
+    pub fn send_get_identity(&mut self, seq: u16) -> Result<(), BenchError> {
+        self.send_command(Command::GetIdentity, seq, &[])
+    }
+
     /// Encodes and sends one typed command message with `ACK_REQUESTED`.
     fn send_command_message(
         &mut self,
@@ -423,6 +428,23 @@ pub fn catalogue_page(payload: &[u8]) -> Result<CataloguePage<'_>, BenchError> {
             "the catalogue page did not decode: {error:?}"
         ))),
     }
+}
+
+/// Decodes a `GET_IDENTITY` response.
+pub fn command_build_info(payload: &[u8]) -> Result<BuildInfo, BenchError> {
+    match decode_command(Command::GetIdentity, true, payload) {
+        Ok(CommandMessage::BuildInfo(info)) => Ok(info),
+        Ok(_) => Err(BenchError::Unexpected(String::from("the reply is not a BuildInfo"))),
+        Err(error) => Err(BenchError::Unexpected(format!(
+            "the BuildInfo did not decode: {error:?}"
+        ))),
+    }
+}
+
+/// Decodes a `BRIDGE_INFO` stream payload.
+pub fn stream_build_info(payload: &[u8]) -> Result<BuildInfo, BenchError> {
+    BuildInfo::decode(payload)
+        .map_err(|error| BenchError::Unexpected(format!("the BuildInfo did not decode: {error:?}")))
 }
 
 /// Decodes a `MOTION` sample.

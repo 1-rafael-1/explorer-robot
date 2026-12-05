@@ -5,7 +5,7 @@
 
 use link_core::{Config, LinkCore, PeerState};
 use link_protocol::{
-    BridgeStation, BridgeStatus, BridgeStatusFlags, Caps, Class, Control, Direction, Flags, Frame,
+    BridgeStation, BridgeStatus, BridgeStatusFlags, BuildInfo, Caps, Class, Control, Direction, Flags, Frame,
     MAX_PC_TO_ROBOT_FRAME, MAX_ROBOT_TO_PC_FRAME, PROTOCOL_MAJOR, Seq, ThrottleAction, ThrottleHint,
     codec::PayloadCodec,
     sim::{FakeRemote, Faults, Wire},
@@ -244,4 +244,113 @@ fn a_status_under_a_version_mismatch_is_ignored() {
 
     send_status(&mut core, &status(1), 1, 1);
     assert_eq!(core.bridge_status(), None, "a mismatched peer's status is not stored");
+}
+
+/// A build stamp built from a known commit, distinguishable by its build time.
+fn stamp(build_unix: u32) -> BuildInfo {
+    BuildInfo::new(1, 2, 3, build_unix, false, "abcdef12").unwrap_or_else(|| BuildInfo::unknown(1, 2, 3, build_unix))
+}
+
+/// Encodes and feeds one `BRIDGE_INFO` at `now_ms`.
+fn send_identity(core: &mut LinkCore, info: &BuildInfo, seq: u16, now_ms: u64) {
+    let mut payload = [0u8; BuildInfo::ENCODED_LEN];
+    let Ok(len) = info.encode_into(&mut payload) else {
+        return;
+    };
+    let Some(bytes) = control_frame(Control::BridgeInfo.wire_id(), seq, Flags::default(), &payload[..len]) else {
+        return;
+    };
+    core.on_rx(&bytes, now_ms);
+}
+
+/// The first Build Stamp is stored and a newer one replaces it.
+#[test]
+fn a_bridge_identity_is_stored_and_the_newest_replaces_it() {
+    let (mut core, _wire, _remote) = harness();
+    assert_eq!(core.bridge_identity(), None, "nothing has arrived yet");
+
+    let first = stamp(1_700_000_000);
+    send_identity(&mut core, &first, 1, 0);
+    assert_eq!(core.bridge_identity(), Some(first));
+
+    let second = stamp(1_700_000_123);
+    send_identity(&mut core, &second, 2, 10_000);
+    assert_eq!(core.bridge_identity(), Some(second), "the newest stamp wins");
+}
+
+/// A byte-identical repeat still counts as a received stamp, so the Link Task can refresh its
+/// received-at time at the Bridge's 10 s cadence without the value changing.
+#[test]
+fn an_identical_bridge_identity_repeat_advances_the_counter() {
+    let (mut core, _wire, _remote) = harness();
+    assert_eq!(core.bridge_identity_updates(), 0, "nothing has arrived yet");
+
+    let repeat = stamp(1_700_000_000);
+    send_identity(&mut core, &repeat, 1, 0);
+    assert_eq!(core.bridge_identity_updates(), 1);
+
+    send_identity(&mut core, &repeat, 2, 10_000);
+    assert_eq!(core.bridge_identity(), Some(repeat));
+    assert_eq!(
+        core.bridge_identity_updates(),
+        2,
+        "an identical repeat is still a fresh receipt"
+    );
+}
+
+/// A malformed stamp never panics and leaves the previous value untouched.
+#[test]
+fn a_malformed_bridge_identity_is_ignored_and_keeps_the_last_good_one() {
+    let (mut core, _wire, _remote) = harness();
+
+    // A short payload is rejected by the decoder.
+    let Some(short) = control_frame(Control::BridgeInfo.wire_id(), 1, Flags::default(), &[0u8; 4]) else {
+        return;
+    };
+    core.on_rx(&short, 0);
+    assert_eq!(core.bridge_identity(), None, "a malformed first stamp stores nothing");
+    assert_eq!(core.bridge_identity_updates(), 0, "a malformed stamp does not count");
+
+    let good = stamp(1_700_000_000);
+    send_identity(&mut core, &good, 2, 1);
+    assert_eq!(core.bridge_identity(), Some(good));
+
+    // A full-length payload with an all-zero commit and no COMMIT_UNKNOWN flag is rejected.
+    let Some(bytes) = control_frame(
+        Control::BridgeInfo.wire_id(),
+        3,
+        Flags::default(),
+        &[0u8; BuildInfo::ENCODED_LEN],
+    ) else {
+        return;
+    };
+    core.on_rx(&bytes, 2);
+    assert_eq!(core.bridge_identity(), Some(good), "the last good value is kept");
+    assert_eq!(
+        core.bridge_identity_updates(),
+        1,
+        "a malformed stamp leaves the counter untouched"
+    );
+}
+
+/// A Bridge stamp does not renew the lease, so the Deadman still fires 2 s after the last Remote
+/// frame, and a mismatched peer's stamp is ignored.
+#[test]
+fn a_bridge_identity_does_not_renew_the_lease_and_is_dropped_on_mismatch() {
+    let (mut core, mut wire, mut remote) = harness();
+    attach(&mut core, &mut wire, &mut remote);
+
+    send_identity(&mut core, &stamp(1_700_000_000), 1, 1_000);
+    assert_eq!(core.peer(), PeerState::PeerLive);
+    core.tick(2_000);
+    assert!(core.take_peer_lost(), "a Bridge stamp is not a Remote claim");
+
+    let (mut core, mut wire, mut remote) = harness();
+    let Some(_) = remote.send_hello(&mut wire, PROTOCOL_MAJOR.wrapping_add(1), 0, Caps::from_bits(0), 1, &[]) else {
+        return;
+    };
+    feed(&mut core, &mut wire, 0);
+    assert!(core.version_mismatch());
+    send_identity(&mut core, &stamp(1_700_000_000), 1, 1);
+    assert_eq!(core.bridge_identity(), None, "a mismatched peer's stamp is not stored");
 }

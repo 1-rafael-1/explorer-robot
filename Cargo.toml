@@ -7,9 +7,10 @@ members = [
     "robot/crates/hardware-tests",
 ]
 # Separate workspaces with their own targets and runners: `bridge` is RISC-V and
-# `remote` is a host workspace. Keeping both out of `members` is what stops the robot's
+# `remote` is a host workspace. `build-support` is a host-only build helper with its own
+# `[workspace]` table. Keeping all three out of `members` is what stops the robot's
 # `cargo check`/`clippy` from building them on `thumbv8m.main-none-eabihf` (ADR-0040).
-exclude = ["bridge", "remote"]
+exclude = ["bridge", "remote", "build-support"]
 resolver = "3"
 
 [profile.dev]

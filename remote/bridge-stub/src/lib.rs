@@ -32,5 +32,5 @@ pub use discovery::Beacon;
 pub use error::DecodeError;
 pub use identity::{DeviceId, Flags, Identity, Name};
 pub use preamble::{DenyReason, Kind, Message, Received};
-pub use script::{BeaconScript, Deny, Scenario, ScriptEvent, StreamRate, Traffic};
+pub use script::{BeaconScript, Deny, IdentityMode, Scenario, ScriptEvent, StreamRate, Traffic};
 pub use serve::Stub;
