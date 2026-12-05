@@ -167,9 +167,9 @@ impl Router {
                 (Side::Client, Destination::Robot),
                 (Side::Robot, Destination::Client),
             ),
-            // `BRIDGE_STATUS` is Bridge-originated, so the router never accepts it from a peer;
-            // unknown control ids are ignored as well.
-            Some(Control::BridgeStatus) | None => Route::Ignore,
+            // `BRIDGE_STATUS` and `BRIDGE_INFO` are Bridge-originated, so the router never accepts
+            // them from a peer; unknown control ids are ignored as well.
+            Some(Control::BridgeStatus | Control::BridgeInfo) | None => Route::Ignore,
         }
     }
 

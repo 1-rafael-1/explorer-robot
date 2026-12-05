@@ -87,7 +87,10 @@ use bridge_core::{
     record::{self, CredentialRecord},
     setup::{CloseReason, RaiseReason, SetupEvent},
 };
-use bridge_firmware::wifi::{connect_station, scan_station_target};
+use bridge_firmware::{
+    build_identity,
+    wifi::{connect_station, scan_station_target},
+};
 use bridge_net::{
     beacon::{self, Beacon},
     identity::{DeviceId, DeviceName, Flags as IdentityFlags, Identity, Name},
@@ -722,6 +725,13 @@ async fn main(spawner: Spawner) -> ! {
         device_id[5],
         beacon_name().as_str(),
         token_text
+    );
+    info!(
+        "bridge build: version={} commit={} dirty={} built_unix={}",
+        build_identity::VERSION,
+        build_identity::COMMIT_FULL,
+        build_identity::dirty(),
+        build_identity::BUILD_UNIX_SECONDS
     );
 
     // -- Radio -------------------------------------------------------------------------------

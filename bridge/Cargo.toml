@@ -89,6 +89,9 @@ heapless         = { version = "0.9", features = ["defmt", "portable-atomic"] }
 portable-atomic  = "1"
 static_cell      = "2.1.1"
 
+[build-dependencies]
+build-support = { path = "../build-support" }
+
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html
 [profile.dev]
 # The default debug profile is too slow and too big for resource-constrained devices.

@@ -1,8 +1,23 @@
+use std::path::Path;
+
 fn main() {
     linker_be_nice();
     println!("cargo:rustc-link-arg=-Tdefmt.x");
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
     println!("cargo:rustc-link-arg=-Tlinkall.x");
+
+    // Compile the build identity into the binary and keep it fresh. The dirty
+    // path set is the Bridge workspace (sources, manifests and `Cargo.lock`)
+    // plus the shared path dependencies it compiles in: `link-protocol` and
+    // `bridge-net`. A change anywhere in this set flips the dirty flag and
+    // reruns the stamp; a dirty robot-only path outside `link-protocol` does
+    // not, while a dirty `bridge-net` or `link-protocol` marks the Bridge dirty.
+    // The helper also watches its own source, `.git/HEAD` and the ref HEAD
+    // points to, so a branch switch with identical sources reruns the stamp.
+    build_support::emit(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        &["bridge", "robot/crates/link/link-protocol", "remote/bridge-net"],
+    );
 }
 
 fn linker_be_nice() {

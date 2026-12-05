@@ -8,4 +8,5 @@
 //! are deliberately small: [`wifi`] is the join and diagnostic-scan helper both binaries execute
 //! when the Radio Session returns a join action (ADR-0058).
 
+pub mod build_identity;
 pub mod wifi;
