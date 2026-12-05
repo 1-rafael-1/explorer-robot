@@ -1,0 +1,10 @@
+[package]
+name = "build-support"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone workspace: this host-only helper is a path `[build-dependencies]`
+# of the robot, Bridge and daemon workspaces. An empty `[workspace]` table makes
+# it its own workspace root so it is not claimed by any of them (ADR-0040).
+[workspace]

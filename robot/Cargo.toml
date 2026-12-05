@@ -91,3 +91,6 @@ embedded-io-async = "0.7.0"
 sequential-storage = "7.1.0"
 embedded-storage-async = "0.4.1"
 assign-resources = "0.5.0"
+
+[build-dependencies]
+build-support = { path = "../build-support" }

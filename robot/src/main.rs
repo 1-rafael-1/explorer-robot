@@ -52,6 +52,7 @@ use crate::resources::{
 mod bench_drive_sim;
 #[cfg(any(feature = "bench_motor_calibrate", feature = "bench_motor_measure"))]
 mod bench_precision;
+pub mod build_identity;
 mod resources;
 mod system;
 mod task;
@@ -440,7 +441,13 @@ fn main() -> ! {
         .unwrap_or_else(|e| defmt::panic!("Failed to configure system clocks {}", e));
     let p = embassy_rp::init(config);
 
-    info!("explorer-robot v3 booting...");
+    info!(
+        "explorer-robot v{} booting... commit={} dirty={} build_unix_seconds={}",
+        build_identity::VERSION,
+        build_identity::COMMIT_FULL,
+        build_identity::dirty(),
+        build_identity::BUILD_UNIX_SECONDS,
+    );
 
     // Why did the previous run end? The POWMAN flags are sticky across resets, so
     // this distinguishes a brownout/glitch from a debugger or RUN-pin reset.

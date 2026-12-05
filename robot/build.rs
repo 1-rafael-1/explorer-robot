@@ -8,7 +8,12 @@
 //! updating `memory.x` ensures a rebuild of the application with the
 //! new memory settings.
 
-use std::{env, fs::File, io::Write, path::PathBuf};
+use std::{
+    env,
+    fs::File,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 #[allow(clippy::unwrap_used)]
 fn main() {
@@ -30,4 +35,16 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=--nmagic");
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
     println!("cargo:rustc-link-arg-bins=-Tdefmt.x");
+
+    // Compile the build identity into the binary and keep it fresh. The dirty
+    // path set is the robot tree (sources and manifests, including the path
+    // crates under `robot/crates`) plus the root workspace manifest and
+    // lockfile. A change anywhere in this set flips the dirty flag and reruns
+    // the stamp; a dirty docs, app or other workspace file does not. The helper
+    // also watches its own source, `.git/HEAD` and the ref HEAD points to, so a
+    // branch switch with identical sources reruns the stamp.
+    build_support::emit(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        &["robot", "Cargo.toml", "Cargo.lock"],
+    );
 }
