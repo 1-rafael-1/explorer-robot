@@ -5,7 +5,10 @@ mod app_support;
 use std::sync::Arc;
 
 use app_support::{FakeGate, TempDir, TestServer, assert_static_headers, http_get, must, relay_with_session};
-use remote_daemon::app::{Assets, CSP, LoopbackFree};
+use remote_daemon::{
+    app::{Assets, CSP, LoopbackFree},
+    schema::BuildIdentity,
+};
 
 /// A disk-backed server with an index and one script.
 async fn server_with_assets() -> (TempDir, TestServer) {
@@ -174,4 +177,55 @@ async fn the_bench_suite_is_served_only_when_asked() {
     assert_eq!(page.status, 200);
     assert_eq!(page.header("content-type"), Some("text/html; charset=utf-8"));
     assert_static_headers(&page);
+}
+
+/// `/version.json` serves the compiled identity as JSON with no-store caching.
+#[tokio::test]
+async fn version_json_serves_the_compiled_identity() {
+    let server = must(
+        TestServer::start(relay_with_session(1), FakeGate::empty()).await,
+        "server",
+    );
+    let response = must(http_get(server.addr(), "/version.json").await, "GET /version.json");
+
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    assert_static_headers(&response);
+
+    let identity: BuildIdentity = must(serde_json::from_str(&response.body), "parse identity");
+    assert_eq!(identity.version.major, 0);
+    assert_eq!(identity.version.minor, 1);
+    assert_eq!(identity.version.patch, 0);
+    assert!(identity.build_unix > 0, "the build time is real");
+    if let Some(commit) = &identity.commit {
+        assert_eq!(commit.len(), 8, "the short commit is eight characters");
+    }
+}
+
+/// The route is built from the compiled stamp, never from a file in the assets folder.
+#[tokio::test]
+async fn version_json_is_not_read_from_the_assets_folder() {
+    let dir = must(TempDir::new("version"), "temp dir");
+    must(dir.write("index.html", "<title>index</title>"), "write index");
+    must(dir.write("version.json", r#"{"bogus":true}"#), "write fake version");
+    let server = must(
+        TestServer::start_with(
+            relay_with_session(1),
+            FakeGate::empty(),
+            Arc::new(LoopbackFree),
+            Assets::disk(dir.path()),
+        )
+        .await,
+        "server",
+    );
+
+    let response = must(http_get(server.addr(), "/version.json").await, "GET /version.json");
+    assert_eq!(response.status, 200);
+    assert!(
+        !response.body.contains("bogus"),
+        "the identity is compiled in, not read from the disk override"
+    );
+    let identity: BuildIdentity = must(serde_json::from_str(&response.body), "parse identity");
+    assert_eq!(identity.version.major, 0);
 }

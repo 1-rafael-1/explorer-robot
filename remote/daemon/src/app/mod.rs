@@ -276,6 +276,7 @@ impl App {
     pub fn router(&self) -> Router {
         Router::new()
             .route("/ws", get(ws::ws_handler))
+            .route("/version.json", get(static_files::version_handler))
             .fallback(static_files::static_handler)
             .with_state(self.state.clone())
     }

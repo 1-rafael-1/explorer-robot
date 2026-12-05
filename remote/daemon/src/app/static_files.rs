@@ -153,6 +153,17 @@ fn respond(status: StatusCode, content_type: &'static str, body: Vec<u8>) -> Res
     response
 }
 
+/// Serves the daemon's compiled build identity at `/version.json`.
+///
+/// The body is the `schema::BuildIdentity` built from the compile-time stamp
+/// ([`crate::build_identity`]); it never consults the filesystem, so it works with the embedded
+/// app and with `--assets`, and the daemon and the app it embeds cannot diverge. Reusing [`respond`]
+/// keeps ADR-0039's headers, which include `Cache-Control: no-store`.
+pub async fn version_handler() -> Response {
+    let body = serde_json::to_vec(&crate::build_identity::identity()).unwrap_or_default();
+    respond(StatusCode::OK, "application/json", body)
+}
+
 /// The 404 every missing static asset returns.
 fn not_found() -> Response {
     respond(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", Vec::new())

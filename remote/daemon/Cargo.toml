@@ -40,6 +40,10 @@ clap = { version = "4", features = ["derive"] }
 # Opening the default browser unless `--no-open` (ADR-0039).
 open = "5"
 
+[build-dependencies]
+# The shared compile-time build-identity probe (ADR-0062); a standalone path crate.
+build-support = { path = "../../build-support" }
+
 [dev-dependencies]
 # The TCP/preamble seam's other end: the Bridge Stub's in-process listener (ticket 09).
 bridge-stub = { path = "../bridge-stub" }

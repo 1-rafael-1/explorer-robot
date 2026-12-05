@@ -170,6 +170,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "build-support"
+version = "0.0.0"
+
+[[package]]
 name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -914,6 +918,7 @@ dependencies = [
  "axum",
  "bridge-net",
  "bridge-stub",
+ "build-support",
  "clap",
  "directories",
  "futures-util",
