@@ -19,7 +19,7 @@ use link_protocol::{
 use crate::{
     identity::{Flags, Name},
     preamble::DenyReason,
-    script::{BeaconScript, Deny, Scenario, ScriptEvent, StreamRate},
+    script::{BeaconScript, Deny, IdentityMode, Scenario, ScriptEvent, StreamRate},
     serve::Stub,
 };
 
@@ -41,6 +41,8 @@ options:
   --retry-ms <ms>          the deny's retry hint
   --stream <name>:<chz>    script a stream at a rate; repeatable
   --event <name>           script an event; repeatable
+  --identity <mode>        the build identity: clean, dirty or unknown; default clean
+  --info-interval <ms>     the BRIDGE_INFO repeat interval; default 10000
 
 streams: power motion activity perception lidar_cloud calibration
 events:  obstacle floor_drop procedure_completed drive_distance_completed
@@ -83,6 +85,10 @@ pub struct Options {
     pub streams: Vec<StreamRate>,
     /// The scripted events, by name.
     pub events: Vec<ScriptEvent>,
+    /// The fixed build identity the Bridge and the simulated robot present.
+    pub identity: IdentityMode,
+    /// The `BRIDGE_INFO` repeat interval in milliseconds.
+    pub info_interval_ms: u64,
 }
 
 /// The documented default options.
@@ -101,6 +107,8 @@ pub fn bench_defaults() -> Options {
         deny_retry_ms: None,
         streams: Vec::new(),
         events: Vec::new(),
+        identity: IdentityMode::Clean,
+        info_interval_ms: 10_000,
     }
 }
 
@@ -144,6 +152,12 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             }
             "--event" => {
                 options.events.push(parse_event(value(args, &mut index, flag)?)?);
+            }
+            "--identity" => {
+                options.identity = parse_identity(value(args, &mut index, flag)?)?;
+            }
+            "--info-interval" => {
+                options.info_interval_ms = parse_number(value(args, &mut index, flag)?, flag)?;
             }
             other => return Err(format!("unknown argument {other}")),
         }
@@ -198,6 +212,8 @@ pub fn scenario(options: &Options) -> Result<Scenario, String> {
         scenario.traffic.streams.clone_from(&options.streams);
     }
     scenario.traffic.events.clone_from(&options.events);
+    scenario.build_identity = options.identity;
+    scenario.info_interval_ms = options.info_interval_ms;
     Ok(scenario)
 }
 
@@ -274,6 +290,16 @@ fn parse_deny(text: &str) -> Result<DenyReason, String> {
         "setup_mode" => Ok(DenyReason::SetupMode),
         "version" => Ok(DenyReason::Version),
         other => Err(format!("unknown deny reason {other}")),
+    }
+}
+
+/// Parses a build identity mode name.
+fn parse_identity(text: &str) -> Result<IdentityMode, String> {
+    match text {
+        "clean" => Ok(IdentityMode::Clean),
+        "dirty" => Ok(IdentityMode::Dirty),
+        "unknown" => Ok(IdentityMode::Unknown),
+        other => Err(format!("unknown identity {other}")),
     }
 }
 
@@ -366,6 +392,8 @@ mod tests {
         assert_eq!(options.beacon_interval_ms, beacon::INTERVAL_MS);
         assert!(!options.setup_mode && !options.portal_only);
         assert_eq!(options.deny, None);
+        assert_eq!(options.identity, IdentityMode::Clean);
+        assert_eq!(options.info_interval_ms, 10_000);
         Ok(())
     }
 
@@ -414,6 +442,17 @@ mod tests {
         Ok(())
     }
 
+    /// The identity and info-cadence knobs parse their values.
+    #[test]
+    fn the_identity_knobs_parse() -> Result<(), String> {
+        let options = run(&["--identity", "dirty", "--info-interval", "250"])?;
+        assert_eq!(options.identity, IdentityMode::Dirty);
+        assert_eq!(options.info_interval_ms, 250);
+        assert_eq!(run(&["--identity", "unknown"])?.identity, IdentityMode::Unknown);
+        assert!(parse(&[String::from("--identity"), String::from("nope")]).is_err());
+        Ok(())
+    }
+
     /// An unknown argument or a bad value is rejected with a message.
     #[test]
     fn bad_arguments_are_rejected() {
@@ -447,6 +486,11 @@ mod tests {
                 retry_ms: Some(250)
             })
         );
+
+        let options = run(&["--identity", "unknown", "--info-interval", "100"])?;
+        let built = scenario(&options)?;
+        assert_eq!(built.build_identity, IdentityMode::Unknown);
+        assert_eq!(built.info_interval_ms, 100);
         Ok(())
     }
 }

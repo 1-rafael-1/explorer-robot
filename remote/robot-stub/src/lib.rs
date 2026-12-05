@@ -23,8 +23,8 @@ use std::{collections::VecDeque, string::String, vec::Vec};
 pub use link_core::timing::Config;
 use link_core::{Inbound, LinkCore, PeerState};
 use link_protocol::{
-    Command, CommandMessage, CompletionStatus, EventMessage, MAX_ROBOT_TO_PC_FRAME, Status, StreamSample,
-    ThrottleState,
+    BuildInfo, Command, CommandMessage, CompletionStatus, EventMessage, MAX_ROBOT_TO_PC_FRAME, Status, StreamSample,
+    ThrottleState, encode_command,
     ids::{ProcedureId, Stream},
     payload::{
         control::BridgeControlReply,
@@ -55,6 +55,46 @@ const EXECUTION_LOG: usize = 32;
 /// The 32-byte detail the worst-case persona pads its `ACTIVITY` and completion payloads with,
 /// matching ADR-0033's assumed maximum frame sizes.
 const WORST_DETAIL: &str = "0123456789abcdef0123456789abcdef";
+
+/// The fixed build stamp's version, a human label shared by every mode.
+const STAMP_VERSION: (u8, u8, u8) = (0, 1, 0);
+
+/// The fixed build stamp's wall-clock build time (2023-11-14T22:13:20Z).
+const STAMP_BUILD_UNIX: u32 = 1_700_000_000;
+
+/// The fixed build stamp's short commit.
+const STAMP_COMMIT: &str = "abcdef12";
+
+/// The identity the stub answers `GET_IDENTITY` with.
+///
+/// The three modes make each `—` path testable without hardware: a clean build names its commit,
+/// a dirty build names the same commit plus the dirty bit, and an unknown build carries
+/// `COMMIT_UNKNOWN` with a `null` commit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IdentityMode {
+    /// A clean build: a known commit and no dirty bit.
+    #[default]
+    Clean,
+    /// A dirty build: the known commit with the dirty bit set.
+    Dirty,
+    /// A build with no git metadata: `COMMIT_UNKNOWN` and no commit.
+    Unknown,
+}
+
+impl IdentityMode {
+    /// Returns the fixed [`BuildInfo`] this mode presents.
+    #[must_use]
+    pub fn build_info(self) -> BuildInfo {
+        let (major, minor, patch) = STAMP_VERSION;
+        match self {
+            Self::Clean => BuildInfo::new(major, minor, patch, STAMP_BUILD_UNIX, false, STAMP_COMMIT)
+                .unwrap_or_else(|| BuildInfo::unknown(major, minor, patch, STAMP_BUILD_UNIX)),
+            Self::Dirty => BuildInfo::new(major, minor, patch, STAMP_BUILD_UNIX, true, STAMP_COMMIT)
+                .unwrap_or_else(|| BuildInfo::unknown(major, minor, patch, STAMP_BUILD_UNIX)),
+            Self::Unknown => BuildInfo::unknown(major, minor, patch, STAMP_BUILD_UNIX),
+        }
+    }
+}
 
 /// The stub's load profile, selected by the binary's `--persona`.
 ///
@@ -224,6 +264,8 @@ pub struct Stub<T> {
     transport: T,
     /// The load profile.
     persona: Persona,
+    /// The identity answered by `GET_IDENTITY`.
+    identity: IdentityMode,
     /// The active fault knobs.
     faults: FaultKnobs,
     /// The outbound byte counter the drop and corrupt knobs pace against.
@@ -257,6 +299,7 @@ where
             core: LinkCore::new(config, boot_id, 0),
             transport,
             persona,
+            identity: IdentityMode::Clean,
             faults: FaultKnobs::default(),
             outbound_bytes: 0,
             delayed: Vec::new(),
@@ -300,6 +343,17 @@ where
     /// Replaces the fault knobs; they take effect on the next [`Stub::step`].
     pub const fn set_faults(&mut self, faults: FaultKnobs) {
         self.faults = faults;
+    }
+
+    /// Returns the identity the stub presents for `GET_IDENTITY`.
+    #[must_use]
+    pub const fn identity(&self) -> IdentityMode {
+        self.identity
+    }
+
+    /// Replaces the identity; it takes effect on the next `GET_IDENTITY`.
+    pub const fn set_identity(&mut self, identity: IdentityMode) {
+        self.identity = identity;
     }
 
     /// Returns the robot's current peer state.
@@ -425,7 +479,16 @@ where
                 completion,
             } => {
                 let status = Status::Ok;
-                if !self.core.ack_command(seq, status, &[]) {
+                let acked = if command == Command::GetIdentity {
+                    let mut payload = [0u8; BuildInfo::ENCODED_LEN];
+                    match encode_command(&CommandMessage::BuildInfo(self.identity.build_info()), &mut payload) {
+                        Ok(len) => self.core.ack_command(seq, status, &payload[..len]),
+                        Err(_) => return,
+                    }
+                } else {
+                    self.core.ack_command(seq, status, &[])
+                };
+                if !acked {
                     return;
                 }
                 self.record_execution(seq, command, status);

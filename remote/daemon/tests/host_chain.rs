@@ -211,7 +211,46 @@ async fn the_daemon_discovers_the_stub_and_serves_the_session() {
     must(host.stop().await, "stop host");
 }
 
-/// A portal-only Beacon is `setup_mode`, and the daemon does not connect.
+/// The snapshot names both builds: the stub's simulated robot answers `GET_IDENTITY` and its
+/// `BRIDGE_INFO` stream carries the Bridge stamp.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_snapshot_names_the_robot_and_bridge_builds() {
+    let (discovery, beacon_target) = discovery();
+    let _stub = stub(beacon_target, TOKEN);
+    let (_dir, store) = store_with(Some(DeviceId::new(DEVICE)), TOKEN);
+    let host = start_host(discovery, store).await;
+
+    let mut client = open_app(&host).await;
+
+    let mut identities = None;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let Some(Frame::Json(value)) = next_frame(&mut client, remaining.min(Duration::from_millis(500))).await else {
+            continue;
+        };
+        if value["type"] == "snapshot" {
+            let robot = &value["identity"]["robot"];
+            let bridge = &value["identity"]["bridge"];
+            if !robot.is_null() && !bridge.is_null() {
+                identities = Some((robot.clone(), bridge.clone()));
+                break;
+            }
+        }
+    }
+
+    let (robot, bridge) = must_some(identities, "both build identities");
+    for (name, build) in [("robot", robot), ("bridge", bridge)] {
+        assert_eq!(build["version"]["major"], 0, "{name} version major");
+        assert_eq!(build["version"]["minor"], 1, "{name} version minor");
+        assert_eq!(build["version"]["patch"], 0, "{name} version patch");
+        assert_eq!(build["commit"], "abcdef12", "{name} short commit");
+        assert_eq!(build["dirty"], false, "{name} is clean");
+        assert_eq!(build["build_unix"], 1_700_000_000u64, "{name} build time");
+    }
+
+    must(host.stop().await, "stop host");
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_portal_only_beacon_is_setup_mode_and_does_not_connect() {
     let (discovery, beacon_target) = discovery();
