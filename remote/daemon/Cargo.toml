@@ -35,9 +35,9 @@ include_dir = "0.7"
 # The per-user token store (ADR-0039): a versioned `config.toml` under the platform's config dir.
 directories = "6"
 toml = "0.8"
-# The CLI surface (ADR-0039): `--host/--port`, `--no-open`, `--assets`, `--config`, `--verbose`.
+# The CLI surface (ADR-0039): `--host/--port`, `--open`, `--assets`, `--config`, `--verbose`.
 clap = { version = "4", features = ["derive"] }
-# Opening the default browser unless `--no-open` (ADR-0039).
+# Opening the default browser only when `--open` is given (ADR-0039).
 open = "5"
 
 [build-dependencies]

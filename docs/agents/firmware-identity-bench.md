@@ -70,6 +70,8 @@ on (`git rev-parse --short=8 HEAD`) on the results sheet.
 ## Case 1 — Build A names itself
 
 1. On `bench-a`, build and flash the robot, the Bridge and start the daemon.
+   The daemon is headless by default: open the printed URL, or start it with
+   `--open` to launch the browser.
 2. Read the robot boot log: it must print
    `explorer-robot v<version> booting... commit=<full commit> dirty=<bool> build_unix_seconds=<n>`.
    Copy the full commit.

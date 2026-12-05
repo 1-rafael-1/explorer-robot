@@ -32,7 +32,7 @@ Frame, drives by point-and-go, and shows Bridge and link status. Serve an edit
 without rebuilding the daemon with the `--assets` override:
 
 ```sh
-cargo run -p remote-daemon -- --no-open --assets app
+cargo run -p remote-daemon -- --assets app
 ```
 
 The headless browser suite lives under `app/tests/` and runs from the repository

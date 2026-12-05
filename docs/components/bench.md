@@ -247,8 +247,8 @@ cd remote
 # The full flag list.
 cargo run -p remote-daemon -- --help
 
-# Serve the app on loopback without opening a browser.
-cargo run -p remote-daemon -- --no-open
+# Serve the app on loopback (headless by default).
+cargo run -p remote-daemon --
 ```
 
 To drive it against the Bridge Stub headlessly, give it a config whose device id
@@ -262,7 +262,7 @@ cat > bench.toml <<'EOF'
 token = "bench-token"
 EOF
 
-cargo run -p remote-daemon -- --config bench.toml --no-open
+cargo run -p remote-daemon -- --config bench.toml
 ```
 
 The stub advertises its Link port in the Beacon, so the daemon discovers it on

@@ -1,5 +1,9 @@
-//! The daemon's command line (ADR-0039's `--host`, `--port`, `--no-open`, `--assets`,
+//! The daemon's command line (ADR-0039's `--host`, `--port`, `--open`, `--assets`,
 //! `--config` and `--verbose`).
+//!
+//! The daemon is a server first: it binds, prints the URL and serves without
+//! side effects. Opening a browser is the explicit `--open` opt-in, so a headless
+//! run (CI, a systemd unit, an SSH session) needs no negative flag.
 //!
 //! There is deliberately no token flag: a pairing secret is never accepted on the command line,
 //! so it cannot land in shell history, process listings or screenshots. The store is the only
@@ -26,9 +30,9 @@ pub struct Cli {
     #[arg(long, value_name = "PORT")]
     pub port: Option<u16>,
 
-    /// Do not open the default browser.
+    /// Open the default browser at the served URL after startup.
     #[arg(long)]
-    pub no_open: bool,
+    pub open: bool,
 
     /// Serve the SPA from this folder instead of the embedded copy.
     #[arg(long, value_name = "PATH")]

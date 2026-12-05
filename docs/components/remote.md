@@ -169,11 +169,11 @@ That puts `remote-daemon` in `~/.cargo/bin`, on `PATH`, so it starts from any
 directory. Stop it with `Ctrl-C`:
 
 ```sh
-remote-daemon --no-open
+remote-daemon
 ```
 
-Without `--no-open` it opens the default browser at the printed URL; `--port`
-chooses the app port.
+It serves without opening a browser; `--open` opens the default browser at the
+printed URL, and `--port` chooses the app port.
 
 Or run it as a systemd **user** service instead of leaving a terminal open. The
 unit is checked in at
@@ -214,7 +214,7 @@ Usage: remote-daemon [OPTIONS]
 Options:
       --host <HOST>    Serve the app on this address instead of loopback [default: 127.0.0.1]
       --port <PORT>    Serve the app on this port; the default 8765 falls back to an ephemeral port when taken
-      --no-open        Do not open the default browser
+      --open           Open the default browser at the served URL after startup
       --assets <PATH>  Serve the SPA from this folder instead of the embedded copy
       --serve-tests    Serve the browser test suite under tests/ (bench only)
       --config <PATH>  Use this config file instead of the per-user default
@@ -226,14 +226,14 @@ Options:
 To serve from the checkout, start the daemon and stop it with `Ctrl-C`:
 
 ```sh
-cd remote && cargo run -p remote-daemon -- --no-open
+cd remote && cargo run -p remote-daemon --
 ```
 
 It prints the app URL and serves at `http://127.0.0.1:8765/` (or an ephemeral
-port if 8765 is taken). `--no-open` suppresses the browser launch. The installed
-binary was verified from a directory outside the clone: `GET /` returned the
-embedded app and `GET /ws` completed a WebSocket upgrade; a real browser launch
-was not exercised headlessly.
+port if 8765 is taken). It does not open a browser unless `--open` is given. The
+installed binary was verified from a directory outside the clone: `GET /`
+returned the embedded app and `GET /ws` completed a WebSocket upgrade; a real
+browser launch was not exercised headlessly.
 
 ## Daemon flags
 
@@ -241,7 +241,7 @@ was not exercised headlessly.
 |---|---|
 | `--host <HOST>` | app bind address; default `127.0.0.1` (loopback only) |
 | `--port <PORT>` | app port; default 8765, with an ephemeral fallback when taken |
-| `--no-open` | do not open the default browser |
+| `--open` | open the default browser at the served URL after startup |
 | `--assets <PATH>` | serve the SPA from disk instead of the embedded copy |
 | `--serve-tests` | serve the browser bench suite under `tests/`; never a production surface |
 | `--config <PATH>` | use this `config.toml` instead of the per-user default |
@@ -345,7 +345,7 @@ compile time. During development, `--assets <path>` serves a folder from disk
 instead, so an edit does not need a rebuild:
 
 ```sh
-cd remote && cargo run -p remote-daemon -- --no-open --assets app
+cd remote && cargo run -p remote-daemon -- --assets app
 ```
 
 The browser suite under `tests/` contains a real-chain page that drives on load,

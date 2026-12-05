@@ -7,8 +7,8 @@
 # user manager does not inherit the shell's PATH, so a bare `remote-daemon`
 # would not resolve. %h keeps the path right for any home directory.
 #
-# --no-open: a unit has no browser session; the operator bookmarks
-# http://127.0.0.1:8765/ instead.
+# No browser is opened: a unit has no browser session and the daemon's default
+# is headless; the operator bookmarks http://127.0.0.1:8765/ instead.
 # --port 8765: fixed so the bookmark never moves. The CLI's ephemeral fallback
 # applies only when --port is omitted, so an occupied port fails this unit
 # visibly instead of moving the app.
@@ -24,7 +24,7 @@ Documentation=https://github.com/1-rafael-1/explorer-robot/blob/main/remote/daem
 
 [Service]
 Type=simple
-ExecStart=%h/.cargo/bin/remote-daemon --no-open --host 127.0.0.1 --port 8765
+ExecStart=%h/.cargo/bin/remote-daemon --host 127.0.0.1 --port 8765
 Restart=on-failure
 RestartSec=5
 

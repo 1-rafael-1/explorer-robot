@@ -40,14 +40,14 @@ Once installed, start it from any directory:
 remote-daemon
 ```
 
-It binds the app on loopback, prints the URL, opens the default browser at it,
-and serves until `Ctrl-C`, which shuts it down cleanly and closes the app's
-WebSockets with code **1001**. Trace and error output goes to stderr. To suppress
-the browser launch, or to pick a port:
+It binds the app on loopback, prints the URL and serves until `Ctrl-C`, which
+shuts it down cleanly and closes the app's WebSockets with code **1001**. Trace
+and error output goes to stderr. The daemon is a server first: it does not touch
+the browser unless asked. To open it, or to pick a port:
 
 ```sh
-remote-daemon --no-open
-remote-daemon --no-open --port 9000
+remote-daemon --open
+remote-daemon --open --port 9000
 ```
 
 The printed URL is the address actually bound: `--port` is honoured as given and
@@ -87,15 +87,15 @@ systemctl --user stop remote-daemon
 While it runs, the app is at **http://127.0.0.1:8765/**, which is stable across
 restarts and worth bookmarking. The choices that matter:
 
-- `ExecStart=%h/.cargo/bin/remote-daemon --no-open --host 127.0.0.1 --port 8765`
+- `ExecStart=%h/.cargo/bin/remote-daemon --host 127.0.0.1 --port 8765`
   names the installed binary by an absolute, home-relative path, because the user
   manager does not inherit the shell's `PATH`.
 - `--host 127.0.0.1` keeps the loopback-only default of a terminal run.
 - `--port 8765` is fixed so the bookmark never moves. The CLI's ephemeral
   fallback applies only when the port is omitted, so a port already in use fails
   the unit visibly instead of moving the app.
-- `--no-open` suppresses the browser, because a unit has no browser session; the
-  bookmark replaces it.
+- No browser is opened: a unit has no browser session, and the daemon's default
+  is headless; the bookmark replaces the terminal's `--open`.
 - `Type=simple` because the daemon stays in the foreground and holds the
   process.
 - `Restart=on-failure` with `RestartSec=5` retries a crash after five seconds;
@@ -125,14 +125,14 @@ ADR-0040):
 
 ```sh
 cargo run -p remote-daemon -- --help
-cargo run -p remote-daemon -- --no-open
+cargo run -p remote-daemon --
 ```
 
 | flag | meaning |
 |---|---|
 | `--host <HOST>` | app bind address; default `127.0.0.1` |
 | `--port <PORT>` | app port; the default 8765 falls back to an ephemeral port when taken |
-| `--no-open` | do not open the default browser |
+| `--open` | open the default browser at the served URL after startup |
 | `--assets <PATH>` | serve the SPA from disk instead of the embedded copy |
 | `--serve-tests` | serve the browser bench suite under `tests/` (never a production surface) |
 | `--config <PATH>` | use this `config.toml` instead of the per-user default |
@@ -226,7 +226,7 @@ commands; the Bridge status survives it.
 
 `GET /` serves the SPA (embedded at compile time, or `--assets`). `GET /ws` is one text-frame
 JSON WebSocket; its path never carries a version — `hello.protocol` does. During app
-development, `cargo run -p remote-daemon -- --no-open --assets app` serves the folder from
+development, `cargo run -p remote-daemon -- --assets app` serves the folder from
 disk so a module or stylesheet edit needs no rebuild. The browser suite under `tests/`
 contains a page that drives on load, so it is served only with `--serve-tests`. Server messages are
 `hello`, `connection`, `snapshot`, `stream`, `event`, `bridge` and `command_result`; client
@@ -256,7 +256,7 @@ token = "bench-token"
 
 ```sh
 # terminal 2 — from remote/
-cargo run -p remote-daemon -- --config bench.toml --no-open
+cargo run -p remote-daemon -- --config bench.toml
 ```
 
 The stub advertises its Link port in the Beacon, so the daemon discovers it on UDP 9001. The
