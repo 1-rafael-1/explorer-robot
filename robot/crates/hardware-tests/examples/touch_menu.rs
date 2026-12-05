@@ -8,24 +8,26 @@
 //! slider positions are hit-tested against the on-screen regions and logged.
 //!
 //! The whole flow is navigable by touch alone: the Main Menu opens the Calibrate,
-//! Drive Mode, and Test Mode submenus and the mocked System Info screen; leaf
+//! Drive Mode, and Test Mode submenus and the System Info section menu; leaf
 //! entries open non-navigable placeholders naming the action they would run; the
-//! two distance flows open a value-entry screen with a live readout, a draggable
-//! slider, fine-adjust `-`/`+`, a header Cancel, and a footer Save. Long lists
-//! (Test Mode) drag-scroll with a right-edge indicator. Headers carry Back, or
-//! Cancel on the value screens.
+//! System Info menu opens full detail pages, with Calibration a nested submenu;
+//! the two distance flows open a value-entry screen with a live readout, a
+//! draggable slider, fine-adjust `-`/`+`, a header Cancel, and a footer Save.
+//! Long lists (Test Mode) drag-scroll with a right-edge indicator. Headers carry
+//! Back, or Cancel on the value screens.
 //!
-//! No hardware action is performed: placeholders and System Info are mocks, and
-//! Cancel/Save only return to the parent. This example is bench-only and does not
-//! touch the robot firmware or its dedicated display bus.
+//! No hardware action is performed: placeholders and the System Info pages are
+//! mocks, and Cancel/Save only return to the parent. This example is bench-only
+//! and does not touch the robot firmware or its dedicated display bus.
 //!
 //! Rendering is full-frame (clear → redraw → flush), immediate on pen-down, on
 //! release, and for slider/`-`/`+` changes, and throttled during movement so a
 //! drag stays responsive.
 //!
-//! The menu labels and System Info rows are a **transcribed snapshot** of the
-//! `touch-ui` crate's `screens` module — the source of truth for the labels the
-//! UI ships — and may drift from it.
+//! The menu labels and the System Info menu and detail-page rows are a
+//! **transcribed snapshot** of the `touch-ui` crate's `screens` and `info_page`
+//! modules — the source of truth for the labels the UI ships — and may drift from
+//! it.
 //!
 //! Run from the repository root with:
 //!
@@ -255,8 +257,16 @@ const PANEL_MARGIN: u32 = 24;
 /// Stroke width of the placeholder panel's border, in pixels.
 const PANEL_BORDER: u32 = 2;
 
-/// Height of one System Info row, in pixels.
-const INFO_ROW_H: u32 = 26;
+/// Height of one System Info detail-page row, in pixels.
+///
+/// The firmware's `INFO_PAGE_ROW_H`: twelve rows at an eleven-pixel pitch fit the
+/// space below the header without scrolling, the Basic Motor Test Result Report's
+/// density.
+const INFO_PAGE_ROW_H: u32 = 11;
+
+/// Width of a detail-page row's label column, in pixels (the firmware's
+/// `INFO_PAGE_LABEL_W`).
+const INFO_PAGE_LABEL_W: u32 = 96;
 
 /// Width of the scroll-indicator track, in pixels.
 const SCROLL_W: u32 = 25;
@@ -369,47 +379,161 @@ const TEST_MENU: [&str; 6] = [
 
 // ── System Info data ──────────────────────────────────────────────────────────
 
-/// Dummy System Info values, mirroring the firmware's `SystemInfoData` shape.
-///
-/// No sensors are read: the rows are pre-formatted exactly as the firmware's
-/// `format_battery_level_line`, `format_battery_voltage_line`, and
-/// `format_cal_line` would render these values. The three calibration rows show
-/// every status wording — `Loaded`, `Unknown`, and `Missing`. Like the menu
-/// labels, this is a transcribed snapshot that may drift from the firmware.
-struct SystemInfoData {
-    /// Battery level row.
-    battery_level: &'static str,
-    /// Battery voltage row.
-    battery_voltage: &'static str,
-    /// Motor calibration status row.
-    motor_calibration: &'static str,
-    /// DMP calibration status row.
-    dmp_calibration: &'static str,
-    /// Distance calibration status row.
-    distance_calibration: &'static str,
+/// The System Info section menu's labels, transcribed from `touch-ui`'s
+/// `InfoSection` list.
+const INFO_SECTIONS: [&str; 5] = ["Firmware", "Power", "Calibration", "Runtime", "Sensors"];
+
+/// The nested calibration submenu's labels, transcribed from `touch-ui`'s
+/// `INFO_CALIBRATION_ITEMS`.
+const INFO_CALIBRATION: [&str; 4] = ["Motor Cal", "Motor Curve", "Distance", "DMP"];
+
+/// One full System Info detail page, mirroring the firmware's `InfoPage`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InfoPage {
+    /// The robot's and the Bridge's build identities.
+    Firmware,
+    /// The battery, pack and rail measurements.
+    Power,
+    /// Motor Calibration status and curve.
+    MotorCal,
+    /// The measured motor curve.
+    MotorCurve,
+    /// Distance calibration.
+    Distance,
+    /// The DMP bias snapshot.
+    Dmp,
+    /// Uptime and reset cause.
+    Runtime,
+    /// The sensor states.
+    Sensors,
 }
 
-impl SystemInfoData {
-    /// This instance's rows, in display order.
-    const fn rows(&self) -> [&'static str; 5] {
-        [
-            self.battery_level,
-            self.battery_voltage,
-            self.motor_calibration,
-            self.dmp_calibration,
-            self.distance_calibration,
-        ]
+impl InfoPage {
+    /// The header title and the label the entry that opens this page draws.
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Firmware => "Firmware",
+            Self::Power => "Power",
+            Self::MotorCal => "Motor Cal",
+            Self::MotorCurve => "Motor Curve",
+            Self::Distance => "Distance",
+            Self::Dmp => "DMP",
+            Self::Runtime => "Runtime",
+            Self::Sensors => "Sensors",
+        }
+    }
+
+    /// The screen Back returns to: the calibration submenu or the section menu.
+    const fn parent(self) -> Screen {
+        match self {
+            Self::MotorCal | Self::MotorCurve | Self::Distance | Self::Dmp => Screen::SystemInfoCalibration,
+            Self::Firmware | Self::Power | Self::Runtime | Self::Sensors => Screen::SystemInfo,
+        }
+    }
+
+    /// The page's pre-formatted label/value rows.
+    const fn rows(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Firmware => &FIRMWARE_ROWS,
+            Self::Power => &POWER_ROWS,
+            Self::MotorCal => &MOTOR_CAL_ROWS,
+            Self::MotorCurve => &MOTOR_CURVE_ROWS,
+            Self::Distance => &DISTANCE_ROWS,
+            Self::Dmp => &DMP_ROWS,
+            Self::Runtime => &RUNTIME_ROWS,
+            Self::Sensors => &SENSORS_ROWS,
+        }
     }
 }
 
-/// The dummy System Info values shown on the System Info screen.
-const SYSTEM_INFO: SystemInfoData = SystemInfoData {
-    battery_level: "Batt  87%",
-    battery_voltage: "Batt  7.4V",
-    motor_calibration: "Motor: Loaded",
-    dmp_calibration: "DMP Cal: Unknown",
-    distance_calibration: "Dist: Missing",
-};
+/// Dummy Firmware rows (9): robot and Bridge builds plus the link version.
+const FIRMWARE_ROWS: [(&str, &str); 9] = [
+    ("Robot ver", "0.1.0"),
+    ("Robot commit", "5b9555ae"),
+    ("Robot state", "clean"),
+    ("Robot built", "1764936000"),
+    ("Link ver", "2.2"),
+    ("Bridge ver", "0.1.0"),
+    ("Bridge commit", "3f2a1c9d"),
+    ("Bridge state", "clean"),
+    ("Bridge built", "1764937000"),
+];
+
+/// Dummy Power rows (5): battery, pack, rail, compensation and sample age.
+const POWER_ROWS: [(&str, &str); 5] = [
+    ("Battery", "87%"),
+    ("Pack", "7.4V"),
+    ("Rail", "6.0V"),
+    ("Comp factor", "0.81"),
+    ("Sample age", "120 ms"),
+];
+
+/// Dummy Motor Cal rows (10): status, record, floor, scale and breakaways.
+const MOTOR_CAL_ROWS: [(&str, &str); 10] = [
+    ("Status", "Loaded"),
+    ("Record ver", "4"),
+    ("Run id", "7"),
+    ("Floor", "20%"),
+    ("Scale", "25.3/cm"),
+    ("Measured", "measured"),
+    ("Brk L fwd", "20%"),
+    ("Brk L rev", "20%"),
+    ("Brk R fwd", "30%"),
+    ("Brk R rev", "30%"),
+];
+
+/// Dummy Motor Curve rows (11): counts and corrections tables plus the footer.
+const MOTOR_CURVE_ROWS: [(&str, &str); 11] = [
+    ("Counts", "40 60 80 100"),
+    ("L fwd", "220 310 420 500"),
+    ("L rev", "210 300 400 490"),
+    ("R fwd", "225 315 425 510"),
+    ("R rev", "215 305 405 495"),
+    ("Corr", "40 60 80 100"),
+    ("L fwd", "0.812 0.870 0.921 0.970"),
+    ("L rev", "0.805 0.865 0.918 0.968"),
+    ("R fwd", "0.815 0.872 0.923 0.971"),
+    ("R rev", "0.808 0.868 0.920 0.969"),
+    ("Floor/scale", "Floor 20%  Scale 25.3/cm"),
+];
+
+/// Dummy Distance rows (5): status, scale, revolution and record version.
+const DISTANCE_ROWS: [(&str, &str); 5] = [
+    ("Status", "Loaded"),
+    ("Counts/cm", "25.3"),
+    ("Counts/rev", "481"),
+    ("Measured", "measured"),
+    ("Record ver", "4"),
+];
+
+/// Dummy DMP rows (5): status, snapshot version and the nine bias words.
+const DMP_ROWS: [(&str, &str); 5] = [
+    ("Status", "Unknown"),
+    ("Snapshot ver", "2"),
+    ("Gyro", "1 2 3"),
+    ("Accel", "4 5 6"),
+    ("Compass", "7 8 9"),
+];
+
+/// Dummy Runtime rows (5): uptime, reset cause, version, commit and link version.
+const RUNTIME_ROWS: [(&str, &str); 5] = [
+    ("Uptime", "0h 12m 34s"),
+    ("Reset cause", "Power-on"),
+    ("Version", "0.1.0"),
+    ("Commit", "5b9555ae"),
+    ("Link ver", "2.2"),
+];
+
+/// Dummy Sensors rows (5): `LiDAR`, the rangefinder pair and each sensor, and `IMU`.
+///
+/// The `IMU` draws the ASCII hyphen the glass uses for the model's unknown marker.
+const SENSORS_ROWS: [(&str, &str); 5] = [
+    ("LiDAR", "Streaming"),
+    ("RF pair", "Armed"),
+    ("RF front", "Armed 842mm Valid"),
+    ("RF rear", "Armed 905mm Valid"),
+    ("IMU", "-"),
+];
 
 // ── Screen and interaction model ──────────────────────────────────────────────
 
@@ -426,8 +550,12 @@ enum Screen {
     TestMode,
     /// A non-navigable placeholder for a leaf, naming the action it would run.
     Placeholder(PlaceholderKind),
-    /// The mocked System Info status screen.
+    /// The System Info section menu.
     SystemInfo,
+    /// The System Info calibration submenu.
+    SystemInfoCalibration,
+    /// A full, non-scrolling System Info detail page.
+    InfoPage(InfoPage),
     /// A draggable value-entry screen for a distance flow.
     ValueEntry(ValueFlow),
 }
@@ -442,13 +570,15 @@ impl Screen {
             Self::TestMode => "Test Mode",
             Self::Placeholder(kind) => kind.title(),
             Self::SystemInfo => "System Info",
+            Self::SystemInfoCalibration => "Calibration",
+            Self::InfoPage(page) => page.title(),
             Self::ValueEntry(flow) => flow.title(),
         }
     }
 
     /// The labels shown as list buttons on this screen, in order.
     ///
-    /// Placeholder, System Info, and value-entry screens are not lists, so they
+    /// Placeholder, detail-page, and value-entry screens are not lists, so they
     /// have none.
     const fn items(self) -> &'static [&'static str] {
         match self {
@@ -456,7 +586,9 @@ impl Screen {
             Self::Calibrate => &CALIBRATE_MENU,
             Self::DriveMode => &DRIVE_MODE_MENU,
             Self::TestMode => &TEST_MENU,
-            Self::Placeholder(_) | Self::SystemInfo | Self::ValueEntry(_) => &[],
+            Self::SystemInfo => &INFO_SECTIONS,
+            Self::SystemInfoCalibration => &INFO_CALIBRATION,
+            Self::Placeholder(_) | Self::InfoPage(_) | Self::ValueEntry(_) => &[],
         }
     }
 
@@ -465,7 +597,9 @@ impl Screen {
         match self {
             Self::MainMenu => None,
             Self::Calibrate | Self::DriveMode | Self::TestMode | Self::SystemInfo => Some(Self::MainMenu),
+            Self::SystemInfoCalibration => Some(Self::SystemInfo),
             Self::Placeholder(kind) => Some(kind.parent()),
+            Self::InfoPage(page) => Some(page.parent()),
             Self::ValueEntry(flow) => Some(flow.parent()),
         }
     }
@@ -836,14 +970,23 @@ impl Ui {
 
     /// Open the item at `index` on the current screen.
     ///
-    /// Most items open a submenu, a placeholder, System Info, or the value-entry
-    /// screen for a distance flow.
+    /// Most items open a submenu, a placeholder, a System Info detail page, or the
+    /// value-entry screen for a distance flow.
     fn open_item(&mut self, index: usize) -> bool {
         let target = match (self.screen, index) {
             (Screen::MainMenu, 0) => Screen::SystemInfo,
             (Screen::MainMenu, 1) => Screen::Calibrate,
             (Screen::MainMenu, 2) => Screen::DriveMode,
             (Screen::MainMenu, 3) => Screen::TestMode,
+            (Screen::SystemInfo, 0) => Screen::InfoPage(InfoPage::Firmware),
+            (Screen::SystemInfo, 1) => Screen::InfoPage(InfoPage::Power),
+            (Screen::SystemInfo, 2) => Screen::SystemInfoCalibration,
+            (Screen::SystemInfo, 3) => Screen::InfoPage(InfoPage::Runtime),
+            (Screen::SystemInfo, 4) => Screen::InfoPage(InfoPage::Sensors),
+            (Screen::SystemInfoCalibration, 0) => Screen::InfoPage(InfoPage::MotorCal),
+            (Screen::SystemInfoCalibration, 1) => Screen::InfoPage(InfoPage::MotorCurve),
+            (Screen::SystemInfoCalibration, 2) => Screen::InfoPage(InfoPage::Distance),
+            (Screen::SystemInfoCalibration, 3) => Screen::InfoPage(InfoPage::Dmp),
             (Screen::Calibrate, 0) => Screen::Placeholder(PlaceholderKind::Motor),
             (Screen::Calibrate, 1) => Screen::Placeholder(PlaceholderKind::DmpMag),
             (Screen::Calibrate, 2) => Screen::ValueEntry(ValueFlow::DistanceCalibration),
@@ -945,9 +1088,14 @@ impl Ui {
         // top are painted over by the header background.
         match self.screen {
             Screen::Placeholder(kind) => draw_placeholder(d, kind)?,
-            Screen::SystemInfo => draw_system_info(d)?,
+            Screen::InfoPage(page) => draw_info_page(d, page)?,
             Screen::ValueEntry(flow) => draw_value_entry(d, flow, self.value, pressed)?,
-            Screen::MainMenu | Screen::Calibrate | Screen::DriveMode | Screen::TestMode => {
+            Screen::MainMenu
+            | Screen::Calibrate
+            | Screen::DriveMode
+            | Screen::TestMode
+            | Screen::SystemInfo
+            | Screen::SystemInfoCalibration => {
                 self.render_list(d, pressed)?;
             }
         }
@@ -1325,21 +1473,25 @@ where
     Ok(())
 }
 
-/// Draw the mocked System Info rows, one per line in [`SMALL_FONT`].
-fn draw_system_info<D>(d: &mut D) -> Result<(), D::Error>
+/// Draw one System Info detail page: a label column and a value column at the
+/// firmware's eleven-pixel pitch. Detail pages never scroll.
+fn draw_info_page<D>(d: &mut D, page: InfoPage) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb565>,
 {
-    let style = MonoTextStyle::new(SMALL_FONT, TEXT);
-    for (index, row) in SYSTEM_INFO.rows().iter().enumerate() {
-        let area = Rectangle::new(
-            Point::new(
-                SIDE_MARGIN as i32,
-                HEADER_H as i32 + BUTTON_GAP as i32 + index as i32 * INFO_ROW_H as i32,
-            ),
-            Size::new(FB_W as u32 - 2 * SIDE_MARGIN, INFO_ROW_H),
+    let label_style = MonoTextStyle::new(SMALL_FONT, MUTED);
+    let value_style = MonoTextStyle::new(SMALL_FONT, TEXT);
+    let label_w = INFO_PAGE_LABEL_W;
+    let value_w = FB_W as u32 - 2 * SIDE_MARGIN - label_w;
+    for (index, (label, value)) in page.rows().iter().enumerate() {
+        let y = HEADER_H as i32 + BUTTON_GAP as i32 + index as i32 * INFO_PAGE_ROW_H as i32;
+        let label_area = Rectangle::new(Point::new(SIDE_MARGIN as i32, y), Size::new(label_w, INFO_PAGE_ROW_H));
+        let value_area = Rectangle::new(
+            Point::new(SIDE_MARGIN as i32 + label_w as i32, y),
+            Size::new(value_w, INFO_PAGE_ROW_H),
         );
-        draw_left_text(d, area, row, style)?;
+        draw_left_text(d, label_area, label, label_style)?;
+        draw_left_text(d, value_area, value, value_style)?;
     }
     Ok(())
 }

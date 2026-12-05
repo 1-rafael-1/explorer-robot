@@ -11,6 +11,49 @@ directory, in a terminal or as a manually started systemd user unit; see the
 [daemon README](../../remote/daemon/README.md#installing-for-the-current-user))
 or runs it through Cargo with the commands below.
 
+## Build identity
+
+Every deployed component compiles a **Build Stamp** (ADR-0062). The daemon prints
+its own once at startup:
+
+```text
+remote-daemon: version=<version> commit=<short commit> dirty=<bool> build_unix=<n>
+```
+
+The stamp is baked in by `build.rs` through the shared `build-support` helper; the
+daemon never reads git at runtime. Its dirty path set is `remote` (daemon,
+`bridge-net`, the stubs and the embedded app) plus `robot/crates/link/link-protocol`,
+so a dirty app or daemon marks the Relay but not the robot or the Bridge.
+
+**The App Snapshot.** `snapshot.identity` is `{ robot, bridge, relay }`, each a
+`BuildIdentity`-shaped object or `null` (ADR-0063). The daemon fills `robot` from
+the one-shot `GET_IDENTITY` (`0x0008`) it sends after status and catalogue during
+bring-up; an old robot's `UNKNOWN_ID` or a malformed reply yields `null`, not a
+fatal error, and the query is not retried until the Session is re-established.
+It fills `bridge` from the `BRIDGE_INFO` stream (`0x0008`), which is latest-wins
+and not counted as a robot frame for the stall timer. `relay` is always the
+daemon's own stamp, because the daemon embeds the app assets: the daemon and the
+app are one build and their identities cannot diverge. Identities describe the
+running binaries, so they survive a Boot Id change until a later value replaces
+them.
+
+**`/version.json`.** The daemon serves the same `schema::BuildIdentity` at
+`/version.json`, built from the compiled stamp with the app's strict headers,
+including `Cache-Control: no-store`. It never writes a generated file into the app
+tree, so it works with the embedded app and with `--assets` alike. The app fetches
+it with `no-store` for the connection screen and diagnostics; a failed or absent
+fetch leaves the Relay row at `—` and never blocks a connection.
+
+**The stubs.** `robot-stub` answers `GET_IDENTITY` with a fixed stamp and
+`--identity clean|dirty|unknown` selects the form (unknown carries
+`COMMIT_UNKNOWN` and no commit). `bridge-stub` emits `BRIDGE_INFO` with the same
+`--identity` knob and `--info-interval <ms>` (default 10 000) sets the cadence.
+The fixed stamps exercise the daemon and app identity paths on the host without a
+robot or a Bridge.
+
+See the [firmware identity bench and glass pass](../agents/firmware-identity-bench.md)
+for the manual phone/glass pass; it is **pending/manual**.
+
 ## Prerequisites
 
 - Rust stable **1.99.1** (the repository-root pin, which this workspace inherits) with `cargo`.
@@ -251,6 +294,12 @@ wire. The full module map and test commands are in the
   app's own unknown placeholder (`—`) when the Bridge reports none or only spaces; a
   non-text SSID arrives as the daemon's replacement characters. The app shows status
   only; it does not rotate the token or duplicate the panel's Link screen.
+- **System build identity.** A System section in the Robot/Link panel renders the
+  robot, Bridge and Relay builds from `snapshot.identity`, and the connection
+  screen fetches `/version.json` with `no-store` for the Relay. Each row renders
+  `—` when its identity is `null` and marks a dirty build; a Bridge Status that
+  has stopped advancing hides the retained Bridge build rather than showing it as
+  current. Reloading keeps the rows because the snapshot carries them.
 - **Accessibility and phone.** Native controls, a visible 3 px focus ring,
   logical focus order, Escape closes overlays and cancels a preview, 34 px
   targets, and states labelled as well as coloured. One responsive shell: wide
@@ -423,3 +472,7 @@ Owning decisions:
   daemon's `bridge` message.
 - [ADR-0050](../../docs/adr/0050-network-identity.md) — the Station Network in the
   Bridge panel.
+- [ADR-0062](../../docs/adr/0062-build-identity-at-compile-time.md) — the Build
+  Stamp compiled into the daemon.
+- [ADR-0063](../../docs/adr/0063-identity-on-the-wire.md) — `GET_IDENTITY`,
+  `BRIDGE_INFO`, the snapshot `identity` and `/version.json`.
