@@ -1,12 +1,13 @@
 //! Host-side integration tests for the post-processing stage.
 //!
 //! These exercise [`coin_d6::aggregate`]'s angle binning, validity gate and
-//! median/mean reducers, plus [`coin_d6::angle_correction_deg`]'s sign and
-//! magnitude.
+//! median/mean reducers, [`coin_d6::bucketise`]'s one-scan reduction and its
+//! equivalence to one-scan aggregation, plus [`coin_d6::angle_correction_deg`]'s
+//! sign and magnitude.
 
 use core::num::NonZeroU16;
 
-use coin_d6::{AggregationConfig, AggregationMethod, Point, Scan, aggregate, angle_correction_deg};
+use coin_d6::{AggregationConfig, AggregationMethod, Point, Scan, aggregate, angle_correction_deg, bucketise};
 
 /// Build a [`Scan`] from a compact list of `(angle_deg, distance_mm, intensity)`
 /// triples; the scan's `len` is set to the number of triples and the remaining
@@ -264,4 +265,289 @@ fn post_processing_tie_break_prefers_higher_intensity() {
 
     assert_eq!(out.points[10].distance_mm, NonZeroU16::new(100));
     assert_eq!(out.points[10].intensity, 90);
+}
+
+/// A tiny deterministic 32-bit LCG (Numerical Recipes constants) so the
+/// randomised equivalence tests need no crate dependency.
+struct Lcg(u32);
+
+impl Lcg {
+    /// Advance the generator and return the next 32-bit value.
+    fn next_u32(&mut self) -> u32 {
+        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        self.0
+    }
+
+    /// A bearing in `[0, 360)`.
+    #[allow(clippy::cast_precision_loss)]
+    fn next_angle_deg(&mut self) -> f32 {
+        // The top 24 bits are exact in an `f32`, so this fraction is in `[0, 1)`.
+        (self.next_u32() >> 8) as f32 / 16_777_216.0 * 360.0
+    }
+}
+
+/// Build a pseudo-random scan of up to `max_points` points mixing valid returns,
+/// no-returns and varied distances/intensities, to feed the equivalence oracle.
+#[allow(clippy::cast_possible_truncation)]
+fn random_scan(rng: &mut Lcg, max_points: usize) -> Scan<400> {
+    let len = (rng.next_u32() as usize) % (max_points + 1);
+    let mut scan = Scan::<400>::new();
+    scan.len = len;
+    for point in &mut scan.points[..len] {
+        let angle_deg = rng.next_angle_deg();
+        let raw = rng.next_u32();
+        // About one point in eight is a no-return.
+        let distance = if raw % 8 == 0 { 0 } else { (raw % 4000) as u16 + 1 };
+        let intensity = (rng.next_u32() % 256) as u8;
+        *point = Point {
+            angle_deg,
+            distance_mm: NonZeroU16::new(distance),
+            intensity,
+        };
+    }
+    scan
+}
+
+/// Assert that `bucketise` on one scan equals `aggregate` over a one-element
+/// slice on the same grid, comparing `len`, the recorded grid and every emitted
+/// point. A validity ratio of `1.0` makes the single-scan aggregation pure
+/// bucketisation (each bucket is either fully valid or fully a no-return).
+fn assert_matches_one_scan_aggregate(scan: &Scan<400>, resolution_deg: f32) {
+    let bucketised = bucketise::<400, BINS>(scan, resolution_deg);
+    let aggregated = aggregate::<400, BINS>(
+        core::slice::from_ref(scan),
+        &AggregationConfig {
+            validity_ratio: 1.0,
+            method: AggregationMethod::Median,
+            resolution_deg,
+        },
+    );
+
+    assert_eq!(bucketised.len, aggregated.len);
+    assert_eq!(bucketised.resolution_deg, aggregated.resolution_deg);
+    assert_eq!(bucketised.len, BINS);
+    for i in 0..bucketised.len {
+        assert_eq!(
+            bucketised.points[i].angle_deg, aggregated.points[i].angle_deg,
+            "angle at {i}"
+        );
+        assert_eq!(
+            bucketised.points[i].distance_mm, aggregated.points[i].distance_mm,
+            "distance at {i}"
+        );
+        assert_eq!(
+            bucketised.points[i].intensity, aggregated.points[i].intensity,
+            "intensity at {i}"
+        );
+    }
+}
+
+#[test]
+fn post_processing_bucketise_keeps_nearest_valid_return() {
+    // Two samples in the same 1° bucket (10.1° at 150mm, 10.9° at 90mm). The
+    // nearest return (90mm) is the representative, not the first sample.
+    let scan = build_scan(&[(10.1, 150, 50), (10.9, 90, 10)]);
+
+    let out = bucketise::<400, BINS>(&scan, 1.0);
+
+    assert_eq!(out.len, BINS);
+    assert_eq!(out.points[10].distance_mm, NonZeroU16::new(90));
+    assert_eq!(out.points[10].intensity, 10);
+}
+
+#[test]
+fn post_processing_bucketise_distance_tie_prefers_higher_intensity() {
+    // Equal distance (100mm) with intensities 5 and 90: the tie goes to the
+    // higher intensity.
+    let scan = build_scan(&[(10.1, 100, 5), (10.9, 100, 90)]);
+
+    let out = bucketise::<400, BINS>(&scan, 1.0);
+
+    assert_eq!(out.points[10].distance_mm, NonZeroU16::new(100));
+    assert_eq!(out.points[10].intensity, 90);
+}
+
+#[test]
+fn post_processing_bucketise_no_return_bucket_stays_no_return() {
+    // A bucket whose only sample is a no-return emits a no-return.
+    let scan = build_scan(&[(10.1, 0, 0)]);
+
+    let out = bucketise::<400, BINS>(&scan, 1.0);
+
+    assert_eq!(out.points[10].distance_mm, None);
+    assert_eq!(out.points[10].intensity, 0);
+}
+
+#[test]
+fn post_processing_bucketise_valid_return_not_shadowed_by_no_return() {
+    // A no-return (10.1°) precedes a valid 90mm return (10.9°) in the same 1°
+    // bucket. The valid return must surface, not the no-return.
+    let scan = build_scan(&[(10.1, 0, 0), (10.9, 90, 10)]);
+
+    let out = bucketise::<400, BINS>(&scan, 1.0);
+
+    assert_eq!(out.points[10].distance_mm, NonZeroU16::new(90));
+    assert_eq!(out.points[10].intensity, 10);
+}
+
+#[test]
+fn post_processing_bucketise_wraps_across_zero() {
+    // A point near 360° and one near 0° land in their own buckets, not a shared
+    // one.
+    let scan = build_scan(&[(359.9, 111, 11), (0.1, 222, 22)]);
+
+    let out = bucketise::<400, BINS>(&scan, 1.0);
+
+    assert_eq!(out.points[359].distance_mm, NonZeroU16::new(111));
+    assert_eq!(out.points[0].distance_mm, NonZeroU16::new(222));
+}
+
+#[test]
+fn post_processing_bucketise_normalises_out_of_range_bearings() {
+    // Out-of-range bearings normalise exactly as `aggregate` does: -0.1° is
+    // 359.9°, and 360.1° is 0.1°.
+    let scan = build_scan(&[(-0.1, 333, 33), (360.1, 444, 44)]);
+
+    let out = bucketise::<400, BINS>(&scan, 1.0);
+
+    assert_eq!(out.points[359].distance_mm, NonZeroU16::new(333));
+    assert_eq!(out.points[0].distance_mm, NonZeroU16::new(444));
+}
+
+#[test]
+fn post_processing_bucketise_sets_bucket_lower_edge_angle() {
+    // 10.2° falls in the [10°, 11°) bucket, labelled with its lower edge, 10.0°.
+    let scan = build_scan(&[(10.2, 100, 10)]);
+
+    let out = bucketise::<400, BINS>(&scan, 1.0);
+
+    assert_eq!(out.points[10].distance_mm, NonZeroU16::new(100));
+    assert_eq!(out.points[10].angle_deg, 10.0);
+    // Every emitted bucket carries its lower edge.
+    for (bin, point) in out.points[..out.len].iter().enumerate() {
+        assert_eq!(point.angle_deg, bin as f32);
+    }
+}
+
+#[test]
+fn post_processing_bucketise_coarsens_when_resolution_exceeds_capacity() {
+    // 0.5° needs 720 buckets; with a 400-slot output the grid coarsens to
+    // 400 × 0.9°, and 300° still lands in bucket floor(300 / 0.9) = 333.
+    let scan = build_scan(&[(300.0, 100, 10)]);
+
+    let out = bucketise::<400, 400>(&scan, 0.5);
+
+    assert_eq!(out.len, 400);
+    assert!((out.resolution_deg - 0.9).abs() < 1e-6);
+    assert_eq!(out.points[333].distance_mm, NonZeroU16::new(100));
+}
+
+#[test]
+fn post_processing_bucketise_bucket_count_ceils_to_cover_full_range() {
+    // 1.9° does not divide 360°, so `ceil` produces 190 buckets and a point near
+    // the end of the revolution still lands in the last one.
+    let scan = build_scan(&[(359.5, 100, 10)]);
+
+    let out = bucketise::<400, BINS>(&scan, 1.9);
+
+    assert_eq!(out.len, 190);
+    assert!((out.resolution_deg - 1.9).abs() < 1e-6);
+    assert_eq!(out.points[189].distance_mm, NonZeroU16::new(100));
+}
+
+#[test]
+fn post_processing_bucketise_invalid_resolution_falls_back() {
+    // A non-finite, zero or negative resolution falls back to 1.0°, giving the
+    // full 360-bucket grid.
+    for resolution_deg in [f32::NAN, 0.0, -1.0] {
+        let scan = build_scan(&[(10.2, 100, 10)]);
+
+        let out = bucketise::<400, BINS>(&scan, resolution_deg);
+
+        assert_eq!(out.len, BINS);
+        assert!((out.resolution_deg - 1.0).abs() < 1e-6);
+        assert_eq!(out.points[10].distance_mm, NonZeroU16::new(100));
+    }
+}
+
+#[test]
+fn post_processing_bucketise_records_effective_grid() {
+    let out = bucketise::<400, BINS>(&build_scan(&[(0.0, 100, 10)]), 1.0);
+    assert!((out.resolution_deg - 1.0).abs() < 1e-6);
+
+    // An empty scan still emits the full grid of no-returns, on the recorded
+    // grid — it is not an empty reduction.
+    let empty = Scan::<400>::new();
+    let out = bucketise::<400, BINS>(&empty, 1.0);
+    assert_eq!(out.len, BINS);
+    assert!((out.resolution_deg - 1.0).abs() < 1e-6);
+    assert!(
+        out.points[..out.len]
+            .iter()
+            .all(|point| point.distance_mm.is_none() && point.intensity == 0)
+    );
+}
+
+#[test]
+fn post_processing_aggregate_records_effective_grid() {
+    let out = aggregate::<400, BINS>(
+        &[build_scan(&[(0.0, 100, 10)])],
+        &config(0.5, AggregationMethod::Median),
+    );
+    assert!((out.resolution_deg - 1.0).abs() < 1e-6);
+
+    // Coarsening is reflected in the recorded grid.
+    let out = aggregate::<400, 400>(
+        &[build_scan(&[(300.0, 100, 10)])],
+        &AggregationConfig {
+            validity_ratio: 1.0,
+            method: AggregationMethod::Median,
+            resolution_deg: 0.5,
+        },
+    );
+    assert!((out.resolution_deg - 0.9).abs() < 1e-6);
+}
+
+#[test]
+fn post_processing_bucketise_matches_aggregate_for_one_scan() {
+    // On deterministic pseudo-random scans, `bucketise` on one scan must equal
+    // `aggregate` over a one-element slice on the same grid.
+    let mut rng = Lcg(0x1234_5678);
+    for _ in 0..64 {
+        let scan = random_scan(&mut rng, 400);
+        assert_matches_one_scan_aggregate(&scan, 1.0);
+    }
+}
+
+#[test]
+fn post_processing_bucketise_matches_aggregate_on_boundaries() {
+    // A boundary-heavy scan: exact and near bucket edges, a wrap across 0°, ties,
+    // no-returns mixed with valid returns.
+    let scan = build_scan(&[
+        (0.0, 100, 5),
+        (0.9, 0, 0),
+        (10.0, 150, 50),
+        (10.2, 150, 50),
+        (10.2, 0, 9),
+        (10.5, 90, 10),
+        (10.9, 90, 90),
+        (180.0, 400, 40),
+        (359.0, 0, 0),
+        (359.5, 130, 13),
+        (359.9, 120, 12),
+        (-0.1, 140, 14),
+        (360.1, 150, 15),
+    ]);
+    assert_matches_one_scan_aggregate(&scan, 1.0);
+
+    // An all-no-return scan still matches: every bucket is a no-return.
+    let all_none = build_scan(&[
+        (0.0, 0, 0),
+        (45.0, 0, 0),
+        (90.0, 0, 0),
+        (180.0, 0, 0),
+        (270.0, 0, 0),
+        (359.0, 0, 0),
+    ]);
+    assert_matches_one_scan_aggregate(&all_none, 1.0);
 }

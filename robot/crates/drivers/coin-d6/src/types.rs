@@ -63,15 +63,25 @@ pub struct Reduction<const BUCKETS: usize> {
     pub points: [Point; BUCKETS],
     /// The number of buckets in `points` that are valid (`<= BUCKETS`).
     pub len: usize,
+    /// The effective bin width, in degrees, of the angular grid this reduction
+    /// lies on.
+    ///
+    /// This is the resolution actually used after coarsening (and after a
+    /// non-finite or non-positive request fell back to the default), so a later
+    /// fusion can detect reductions that were placed on different grids instead
+    /// of silently mixing them. `0.0` is reserved for an empty reduction that is
+    /// not on a grid.
+    pub resolution_deg: f32,
 }
 
 impl<const BUCKETS: usize> Reduction<BUCKETS> {
-    /// Create a new, empty reduction with `len = 0`.
+    /// Create a new, empty reduction with `len = 0` and no grid.
     #[must_use]
     pub fn new() -> Self {
         Self {
             points: [Point::default(); BUCKETS],
             len: 0,
+            resolution_deg: 0.0,
         }
     }
 }

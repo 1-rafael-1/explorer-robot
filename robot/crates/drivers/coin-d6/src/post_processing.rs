@@ -78,6 +78,7 @@ pub fn aggregate<const N: usize, const BUCKETS: usize>(
 
     let mut out = Reduction::<BUCKETS>::new();
     out.len = bins;
+    out.resolution_deg = resolution;
 
     for bin in 0..bins {
         let angle = bucket_angle_deg(bin, resolution);
@@ -87,6 +88,71 @@ pub fn aggregate<const N: usize, const BUCKETS: usize>(
             distance_mm: NonZeroU16::new(distance),
             intensity,
         };
+    }
+
+    out
+}
+
+/// Reduce a single scan onto a caller-chosen angular grid in one pass.
+///
+/// [`bucketise`] is the pure one-scan half of [`aggregate`]: it assigns each
+/// point of `scan` to a bucket of `resolution_deg` and keeps the bucket's
+/// nearest valid return, without the cross-scan validity gate or reducer. On a
+/// single scan it produces exactly what [`aggregate`] would with the same grid
+/// and a `Median` method, which is the property the equivalence tests assert.
+///
+/// The grid is `ceil(360 / resolution_deg)` buckets of width `resolution_deg`,
+/// coarsened to `BUCKETS` buckets of width `360 / BUCKETS` when it does not fit;
+/// a non-finite or non-positive resolution falls back to `1.0°`. A point belongs
+/// to bucket `b` when its wrap-normalised bearing lies in
+/// `[b * resolution, (b + 1) * resolution)`. Each bucket keeps the nearest valid
+/// return (smallest `distance_mm`; ties broken by higher intensity, then by
+/// first-in-scan order), and an empty or all-no-return bucket is a no-return.
+/// Every emitted point's angle is its bucket's lower edge.
+///
+/// The output always has `len == bins` (the number of emitted buckets); points
+/// beyond `len` remain default. An empty scan therefore yields `bins` no-return
+/// buckets rather than an empty [`Reduction`]. [`Reduction::resolution_deg`]
+/// records the effective grid width.
+///
+/// This is allocation- and heap-free: it writes directly into the output grid,
+/// with no scratch buffer.
+#[must_use]
+pub fn bucketise<const N: usize, const BUCKETS: usize>(scan: &Scan<N>, resolution_deg: f32) -> Reduction<BUCKETS> {
+    let (bins, resolution) = effective_grid::<BUCKETS>(resolution_deg);
+
+    let mut out = Reduction::<BUCKETS>::new();
+    out.len = bins;
+    out.resolution_deg = resolution;
+
+    // The output points double as the per-bucket accumulator: a default point
+    // has `distance_mm == None`, so the first valid return always takes the
+    // slot and later ones only replace it when closer (or an equal distance
+    // with a higher intensity).
+    if bins != 0 {
+        for point in &scan.points[..scan.len] {
+            let bearing = normalise_angle(point.angle_deg);
+            let bin = bucket_index(bearing, resolution, bins);
+            // A no-return in a mixed bucket is simply ignored; the bucket is a
+            // no-return only when no valid sample is found.
+            let Some(distance) = point.distance_mm else {
+                continue;
+            };
+            let distance = distance.get();
+            let slot = &mut out.points[bin];
+            let replace = slot.distance_mm.is_none_or(|current| {
+                let current = current.get();
+                distance < current || (distance == current && point.intensity > slot.intensity)
+            });
+            if replace {
+                slot.distance_mm = NonZeroU16::new(distance);
+                slot.intensity = point.intensity;
+            }
+        }
+    }
+
+    for (bin, point) in out.points.iter_mut().take(bins).enumerate() {
+        point.angle_deg = bucket_angle_deg(bin, resolution);
     }
 
     out
@@ -132,6 +198,29 @@ fn bucket_angle_deg(bin: usize, resolution_deg: f32) -> f32 {
 pub(crate) fn normalise_angle(angle_deg: f32) -> f32 {
     let wrapped = angle_deg % 360.0;
     if wrapped < 0.0 { wrapped + 360.0 } else { wrapped }
+}
+
+/// The index of the bucket whose `[lower, upper)` interval contains `bearing`.
+///
+/// The division computes the bucket in one step; the interval check then repairs
+/// the rare case where float rounding put the result one bucket off, so a point
+/// exactly on a boundary lands in the higher bucket just as [`aggregate`]'s
+/// interval test would place it. The result is clamped into `0..bins` so it can
+/// always index the emitted grid.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn bucket_index(bearing: f32, resolution_deg: f32, bins: usize) -> usize {
+    let mut bin = libm::floorf(bearing / resolution_deg) as usize;
+    let lower = bin as f32 * resolution_deg;
+    if bearing < lower {
+        bin = bin.saturating_sub(1);
+    } else if bearing >= lower + resolution_deg {
+        bin += 1;
+    }
+    bin.min(bins.saturating_sub(1))
 }
 
 /// The representative valid return of `scan` in bucket `bin`, if any.
