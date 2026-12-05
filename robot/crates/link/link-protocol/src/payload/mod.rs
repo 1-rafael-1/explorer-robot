@@ -8,9 +8,11 @@
 //!
 //! Streams live in [`stream`]; commands and their query responses live in [`command`]; the
 //! reliable events live in [`event`]; the session and Bridge control payloads live in [`control`].
-//! The Bridge-originated status snapshot lives in [`bridge`].
+//! The Bridge-originated status snapshot lives in [`bridge`]; the shared build stamp lives in
+//! [`build_info`].
 
 pub mod bridge;
+pub mod build_info;
 pub mod command;
 pub mod control;
 pub mod event;
@@ -19,9 +21,10 @@ pub mod stream;
 pub use bridge::{
     BridgeStation, BridgeStatus, BridgeStatusFlags, CHANNEL_UNKNOWN, RSSI_UNKNOWN_DBM, SSID_MAX_LEN, StationSsid,
 };
+pub use build_info::{BuildInfo, BuildInfoFlags, Commit};
 pub use command::{
     AckPayload, CatalogueEntries, CatalogueEntry, CatalogueFlags, CataloguePage, DriveDistance, GetCatalogue,
-    GetStatus, RotateBy, StartProcedure, StatusSnapshot, StopMotion, StopProcedure,
+    GetIdentity, GetStatus, RotateBy, StartProcedure, StatusSnapshot, StopMotion, StopProcedure,
 };
 pub use control::{
     BridgeControl, BridgeControlAction, BridgeControlReply, Hello, HelloAck, PAIRING_CODE_LEN, PairingCode, Ping,

@@ -154,6 +154,7 @@ impl OwnedCommand {
             CommandMessage::StopMotion(request) => Self::StopMotion { brake: request.brake },
             CommandMessage::GetCatalogue(request) => Self::GetCatalogue { page: request.page },
             CommandMessage::GetStatus(_) => Self::GetStatus,
+            CommandMessage::GetIdentity(_) | CommandMessage::BuildInfo(_) => Self::Unsupported,
             CommandMessage::CataloguePage(_) | CommandMessage::StatusSnapshot(_) | CommandMessage::Ack(_) => {
                 Self::Unsupported
             }

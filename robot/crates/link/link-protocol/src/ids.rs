@@ -33,7 +33,9 @@
 //! | `0x0008–0x000F` | — | low battery, map and landmark updates |
 //!
 //! Ids are namespaced by class, so a stream, command, event and control may each use `0x0001`.
-//! `0x0007–0x000F` stay free for future core streams, and ids are never reassigned.
+//! The Bridge-originated stream band allocates `0x0007` to `BRIDGE_STATUS` and `0x0008` to
+//! `BRIDGE_INFO`; the rest of the band stays free, and ids are never reassigned. The robot's core
+//! [`Stream`] catalogue keeps the ids outside that band.
 
 /// A telemetry stream id (robot to PC, lossy and latest-wins).
 ///
@@ -131,11 +133,13 @@ pub enum Command {
     GetCatalogue = 0x0006,
     /// `GET_STATUS`: read one snapshot of the robot's status.
     GetStatus = 0x0007,
+    /// `GET_IDENTITY`: read the robot's build stamp.
+    GetIdentity = 0x0008,
 }
 
 impl Command {
     /// Every implemented command, in wire order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::StartProcedure,
         Self::StopProcedure,
         Self::DriveDistance,
@@ -143,6 +147,7 @@ impl Command {
         Self::StopMotion,
         Self::GetCatalogue,
         Self::GetStatus,
+        Self::GetIdentity,
     ];
 
     /// The number of implemented commands.
@@ -165,6 +170,7 @@ impl Command {
             Self::StopMotion => 4,
             Self::GetCatalogue => 5,
             Self::GetStatus => 6,
+            Self::GetIdentity => 7,
         }
     }
 
@@ -182,6 +188,7 @@ impl Command {
             0x0005 => Some(Self::StopMotion),
             0x0006 => Some(Self::GetCatalogue),
             0x0007 => Some(Self::GetStatus),
+            0x0008 => Some(Self::GetIdentity),
             _ => None,
         }
     }
@@ -207,16 +214,19 @@ pub enum Control {
     /// `BRIDGE_STATUS`: the Bridge's link and resilience snapshot, emitted to the robot (control)
     /// and to the daemon (stream). Unacknowledged.
     BridgeStatus = 0x0005,
+    /// `BRIDGE_INFO`: the Bridge's build stamp, emitted to the robot (control). Unacknowledged.
+    BridgeInfo = 0x0006,
 }
 
 impl Control {
     /// Every control id in this version, in wire order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Hello,
         Self::Ping,
         Self::Throttle,
         Self::BridgeControl,
         Self::BridgeStatus,
+        Self::BridgeInfo,
     ];
 
     /// The number of control ids in this version.
@@ -237,6 +247,7 @@ impl Control {
             Self::Throttle => 2,
             Self::BridgeControl => 3,
             Self::BridgeStatus => 4,
+            Self::BridgeInfo => 5,
         }
     }
 
@@ -252,6 +263,7 @@ impl Control {
             0x0003 => Some(Self::Throttle),
             0x0004 => Some(Self::BridgeControl),
             0x0005 => Some(Self::BridgeStatus),
+            0x0006 => Some(Self::BridgeInfo),
             _ => None,
         }
     }
@@ -259,21 +271,23 @@ impl Control {
 
 /// A Bridge-originated stream id (Bridge to PC, lossy and latest-wins).
 ///
-/// Stream ids are namespaced by class, so `0x0007` is allocated to the Bridge-originated
-/// `BRIDGE_STATUS` while the robot's [`Stream`] catalogue stays exactly six entries. This is a
-/// separate enum rather than a [`Stream`] variant because `link-core::StreamSlots` and
-/// [`Stream::COUNT`] are robot-shaped; [`Stream::from_wire`] deliberately returns [`None`] for
-/// `0x0007`.
+/// Stream ids are namespaced by class, so the band allocates `0x0007` to `BRIDGE_STATUS` and
+/// `0x0008` to `BRIDGE_INFO` while the robot's [`Stream`] catalogue stays exactly six entries and
+/// keeps the ids outside that band. This is a separate enum rather than a [`Stream`] variant
+/// because `link-core::StreamSlots` and [`Stream::COUNT`] are robot-shaped; [`Stream::from_wire`]
+/// deliberately returns [`None`] for `0x0007` and `0x0008`.
 #[repr(u16)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BridgeStream {
     /// `BRIDGE_STATUS`: the Bridge's link and resilience snapshot.
     Status = 0x0007,
+    /// `BRIDGE_INFO`: the Bridge's build stamp.
+    Info = 0x0008,
 }
 
 impl BridgeStream {
     /// Every Bridge-originated stream, in wire order.
-    pub const ALL: [Self; 1] = [Self::Status];
+    pub const ALL: [Self; 2] = [Self::Status, Self::Info];
 
     /// The number of Bridge-originated streams.
     pub const COUNT: usize = Self::ALL.len();
@@ -289,6 +303,7 @@ impl BridgeStream {
     pub const fn index(self) -> usize {
         match self {
             Self::Status => 0,
+            Self::Info => 1,
         }
     }
 
@@ -297,6 +312,7 @@ impl BridgeStream {
     pub const fn from_wire(id: u16) -> Option<Self> {
         match id {
             0x0007 => Some(Self::Status),
+            0x0008 => Some(Self::Info),
             _ => None,
         }
     }

@@ -320,18 +320,23 @@ fn station_ssid_rejects_zero_and_oversized_input() {
     assert_eq!(maximum.as_bytes().len(), SSID_MAX_LEN);
 }
 
-/// `BRIDGE_STATUS` is control `0x0005`; the Bridge stream is `0x0007` and stays out of `Stream`.
+/// `BRIDGE_STATUS` is control `0x0005`; the Bridge streams are `0x0007` and `0x0008` and stay out of
+/// `Stream`.
 #[test]
 fn ids_are_namespaced_by_class() {
     assert_eq!(Control::BridgeStatus.wire_id(), 0x0005);
     assert_eq!(Control::from_wire(0x0005), Some(Control::BridgeStatus));
 
-    assert_eq!(BridgeStream::ALL.len(), 1);
-    assert_eq!(BridgeStream::COUNT, 1);
+    assert_eq!(BridgeStream::ALL.len(), 2);
+    assert_eq!(BridgeStream::COUNT, 2);
     assert_eq!(BridgeStream::Status.wire_id(), 0x0007);
     assert_eq!(BridgeStream::Status.index(), 0);
     assert_eq!(BridgeStream::ALL[BridgeStream::Status.index()], BridgeStream::Status);
     assert_eq!(BridgeStream::from_wire(0x0007), Some(BridgeStream::Status));
+    assert_eq!(BridgeStream::Info.wire_id(), 0x0008);
+    assert_eq!(BridgeStream::Info.index(), 1);
+    assert_eq!(BridgeStream::ALL[BridgeStream::Info.index()], BridgeStream::Info);
+    assert_eq!(BridgeStream::from_wire(0x0008), Some(BridgeStream::Info));
     assert_eq!(BridgeStream::from_wire(0x0001), None);
 
     assert_eq!(
@@ -339,6 +344,7 @@ fn ids_are_namespaced_by_class() {
         None,
         "the robot's stream catalogue stays six"
     );
+    assert_eq!(Stream::from_wire(0x0008), None);
     assert_eq!(Stream::COUNT, 6);
 }
 

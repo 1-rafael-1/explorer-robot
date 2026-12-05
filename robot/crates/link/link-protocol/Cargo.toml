@@ -1,6 +1,6 @@
 [package]
 name = "link-protocol"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 license = "MIT"
 description = "Shared no_std Link Protocol contract for the robot, the Bridge and the remote daemon."
@@ -44,6 +44,10 @@ required-features = ["std"]
 
 [[test]]
 name = "bridge_status"
+required-features = ["std"]
+
+[[test]]
+name = "build_info"
 required-features = ["std"]
 
 [[test]]

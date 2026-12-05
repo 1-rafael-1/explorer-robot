@@ -591,8 +591,10 @@ impl FakeRemote {
             | CommandMessage::StopMotion(_)
             | CommandMessage::GetCatalogue(_)
             | CommandMessage::GetStatus(_)
+            | CommandMessage::GetIdentity(_)
             | CommandMessage::CataloguePage(_)
-            | CommandMessage::StatusSnapshot(_) => None,
+            | CommandMessage::StatusSnapshot(_)
+            | CommandMessage::BuildInfo(_) => None,
         }
     }
 

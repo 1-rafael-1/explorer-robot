@@ -43,6 +43,7 @@ pub use payload::{
     bridge::{
         BridgeStation, BridgeStatus, BridgeStatusFlags, CHANNEL_UNKNOWN, RSSI_UNKNOWN_DBM, SSID_MAX_LEN, StationSsid,
     },
+    build_info::{BuildInfo, BuildInfoFlags, Commit},
     control::{
         BridgeControl, BridgeControlAction, BridgeControlReply, Hello, HelloAck, PAIRING_CODE_LEN, PairingCode, Ping,
         PingAck, RateEntries, RateEntry, RateFlags, SetupCredentials, Throttle as ThrottleHint, ThrottleAction,
@@ -65,4 +66,4 @@ pub use sim::{FakeRemote, Faults, Wire};
 pub const PROTOCOL_MAJOR: u8 = 2;
 
 /// The wire minor version exchanged in the session handshake.
-pub const PROTOCOL_MINOR: u8 = 1;
+pub const PROTOCOL_MINOR: u8 = 2;

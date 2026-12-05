@@ -862,9 +862,9 @@ fn handle_control(
             };
             controls.push(Control::Ping.wire_id(), seq, &payload[..len]);
         }
-        // `BRIDGE_STATUS` is stored in `on_rx`; this arm keeps the match exhaustive without a
-        // second handler.
-        Control::Throttle | Control::BridgeControl | Control::BridgeStatus => {}
+        // Bridge-originated controls are stored in `on_rx`; this arm keeps the match exhaustive
+        // without a second handler.
+        Control::Throttle | Control::BridgeControl | Control::BridgeStatus | Control::BridgeInfo => {}
     }
 }
 
