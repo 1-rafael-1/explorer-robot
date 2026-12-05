@@ -7,11 +7,11 @@
 //! the [`INFO_PAGE_ROWS`](crate::geometry::INFO_PAGE_ROWS) budget and never
 //! scrolls.
 //!
-//! The Firmware, Power and four calibration pages carry real data; the `Runtime`
-//! and `Sensors` pages remain placeholders until their tickets fill them in. The
-//! calibration pages read the retained
+//! The Firmware, Power, calibration, Runtime and Sensors pages carry real data.
+//! The calibration pages read the retained
 //! [`CalibrationSummary`](crate::calibration::CalibrationSummary) carried by
-//! [`SystemInfo`], never flash.
+//! [`SystemInfo`], never flash; the Runtime and Sensors pages read the boot
+//! reset cause, the uptime and the sensor leaves the firmware mapped.
 
 use core::fmt::{self, Write as _};
 
@@ -22,7 +22,8 @@ use crate::{
     buffer::TextBuf,
     calibration::{CALIBRATION_LEGS, CALIBRATION_POINTS, MotorCalibrationSummary},
     screens::Screen,
-    system_info::{CalibrationStatus, SystemInfo},
+    sensor::SensorState,
+    system_info::{CalibrationStatus, RangefinderSensorSummary, ResetCause, SystemInfo},
 };
 
 /// The value every unknown field renders.
@@ -41,9 +42,9 @@ pub enum InfoSection {
     Power,
     /// The calibration submenu.
     Calibration,
-    /// Uptime and reset cause (filled in by a later ticket).
+    /// Uptime and reset cause.
     Runtime,
-    /// The sensor states (filled in by a later ticket).
+    /// The sensor states.
     Sensors,
 }
 
@@ -97,9 +98,9 @@ pub enum InfoPage {
     Distance,
     /// The DMP bias snapshot.
     Dmp,
-    /// Uptime and reset cause (placeholder).
+    /// Uptime and reset cause.
     Runtime,
-    /// The sensor states (placeholder).
+    /// The sensor states.
     Sensors,
 }
 
@@ -135,10 +136,9 @@ impl InfoPage {
     const fn row_count(self) -> usize {
         match self {
             Self::Firmware => 9,
-            Self::Power | Self::Distance | Self::Dmp => 5,
+            Self::Power | Self::Distance | Self::Dmp | Self::Runtime | Self::Sensors => 5,
             Self::MotorCal => 10,
             Self::MotorCurve => 11,
-            Self::Runtime | Self::Sensors => 1,
         }
     }
 
@@ -157,7 +157,8 @@ impl InfoPage {
             Self::MotorCurve => motor_curve_row(info, index),
             Self::Distance => distance_row(info, index),
             Self::Dmp => dmp_row(info, index),
-            Self::Runtime | Self::Sensors => placeholder_row(),
+            Self::Runtime => runtime_row(info, index),
+            Self::Sensors => sensors_row(info, index),
         }
     }
 }
@@ -331,6 +332,91 @@ fn dmp_row(info: &SystemInfo, index: usize) -> InfoRow {
         3 => info_row("Accel", words_text(dmp.bias, 3)),
         4 => info_row("Compass", words_text(dmp.bias, 6)),
         _ => placeholder_row(),
+    }
+}
+
+/// Build the Runtime page's row `index`.
+fn runtime_row(info: &SystemInfo, index: usize) -> InfoRow {
+    match index {
+        0 => info_row("Uptime", uptime_text(info.uptime_ms)),
+        1 => info_row("Reset cause", reset_cause_text(info.reset_cause)),
+        2 => info_row("Version", version_text(&info.robot_identity)),
+        3 => info_row("Commit", commit_text(info.robot_identity.commit)),
+        4 => info_row("Link ver", protocol_text(info.protocol_major, info.protocol_minor)),
+        _ => placeholder_row(),
+    }
+}
+
+/// Build the Sensors page's row `index`.
+fn sensors_row(info: &SystemInfo, index: usize) -> InfoRow {
+    match index {
+        0 => info_row("LiDAR", sensor_state_text(Some(info.lidar))),
+        1 => info_row("RF pair", rangefinder_pair_text(info)),
+        2 => info_row("RF front", rangefinder_sensor_text(info, true)),
+        3 => info_row("RF rear", rangefinder_sensor_text(info, false)),
+        4 => info_row("IMU", sensor_state_text(info.imu)),
+        _ => placeholder_row(),
+    }
+}
+
+/// The uptime in hours, minutes and seconds, or the unknown marker when it has
+/// not been read yet (`0`).
+fn uptime_text(uptime_ms: u32) -> TextBuf {
+    if uptime_ms == 0 {
+        return unknown();
+    }
+    let seconds = u64::from(uptime_ms) / 1000;
+    let hours = seconds / 3600;
+    let minutes = (seconds % 3600) / 60;
+    let seconds = seconds % 60;
+    if hours > 0 {
+        text(format_args!("{hours}h {minutes:02}m {seconds:02}s"))
+    } else if minutes > 0 {
+        text(format_args!("{minutes}m {seconds:02}s"))
+    } else {
+        text(format_args!("{seconds} s"))
+    }
+}
+
+/// The single reset-cause label, or the unknown marker when none is known.
+fn reset_cause_text(cause: ResetCause) -> TextBuf {
+    if cause.is_known() {
+        text(format_args!("{}", cause.label()))
+    } else {
+        unknown()
+    }
+}
+
+/// A sensor lifecycle name, or the unknown marker when it has not been read.
+fn sensor_state_text(state: Option<SensorState>) -> TextBuf {
+    state.map_or_else(unknown, |state| text(format_args!("{}", state.state_label())))
+}
+
+/// The rangefinder pair state, or the unknown marker without a snapshot.
+fn rangefinder_pair_text(info: &SystemInfo) -> TextBuf {
+    info.rangefinder
+        .map_or_else(unknown, |pair| text(format_args!("{}", pair.pair.label())))
+}
+
+/// One rangefinder sensor's state with its range and status when present, or
+/// the unknown marker without a snapshot.
+fn rangefinder_sensor_text(info: &SystemInfo, front: bool) -> TextBuf {
+    let Some(pair) = info.rangefinder else {
+        return unknown();
+    };
+    let sensor = if front { pair.front } else { pair.rear };
+    rangefinder_sensor_summary_text(sensor)
+}
+
+/// Format one sensor's summary as `state range status`, omitting any missing
+/// part.
+fn rangefinder_sensor_summary_text(sensor: RangefinderSensorSummary) -> TextBuf {
+    let state = sensor.state.label();
+    match (sensor.range_mm, sensor.status) {
+        (Some(range), Some(status)) => text(format_args!("{state} {range}mm {}", status.label())),
+        (Some(range), None) => text(format_args!("{state} {range}mm")),
+        (None, Some(status)) => text(format_args!("{state} {}", status.label())),
+        (None, None) => text(format_args!("{state}")),
     }
 }
 

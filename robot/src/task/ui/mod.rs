@@ -40,15 +40,16 @@ use embassy_time::{Duration, Instant, Ticker, Timer};
 use link_state::LinkPhase;
 use touch_ui::{
     BasicMotorReadout, BasicMotorSummary, DRAG_RENDER_MS, DmpCalibrationSnapshot, Hit, ImuReadout, ImuReadoutKind,
-    Item, Procedure, PromptAction, RangefinderTestReadout, Readout, Screen, ScreenEntry, SensorState, StatusView,
-    SystemInfo, TICK_MS, Ui, ValueFlow,
+    Item, Procedure, PromptAction, RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, Readout,
+    ResetCause, ResetFlags, Screen, ScreenEntry, SensorState, StatusView, SystemInfo, TICK_MS, Ui, ValueFlow,
 };
 
 use crate::{
     resources::PanelResources,
     system::state::{
         activity::{self, Activity, Snapshot, Stage},
-        calibration, dmp_cal, imu_test, link, motor_readout, perception, power, rangefinder_test,
+        boot, calibration, dmp_cal, imu_test, link, motor_readout, perception, power, rangefinder as rangefinder_state,
+        rangefinder_test,
     },
     task::{
         autonomous_mode::{attempt_straight_line, coast_obstacle_avoid},
@@ -1013,12 +1014,14 @@ const fn shows_system_info(screen: Screen) -> bool {
     )
 }
 
-/// Read the measurements, build identities, calibration statuses and the
-/// retained calibration summary into a neutral snapshot.
+/// Read the measurements, build identities, calibration statuses, the retained
+/// calibration summary, the boot reset cause and the sensor leaves into a neutral
+/// snapshot.
 ///
 /// The lock order documented by the state modules is respected: the power
-/// accessor is called first, then `CALIBRATION_STATE` is locked, and the
-/// independent link snapshot is read last. No lock is held across an await.
+/// accessor is called first, then `CALIBRATION_STATE` is locked, then the
+/// independent link snapshot, and finally the independent boot, `LiDAR` and
+/// rangefinder leaves. No lock is held across an await.
 ///
 /// The robot identity is its compiled stamp, so it is always present. The
 /// Bridge identity comes from the retained link snapshot and is dropped when it
@@ -1051,6 +1054,12 @@ async fn read_system_info() -> SystemInfo {
         _ => None,
     };
 
+    // Independent leaves: the boot flags and the LiDAR status are lock-free,
+    // and the rangefinder snapshot takes only its own mutex for the copy.
+    let boot = boot::get();
+    let rangefinder = rangefinder_state::snapshot().await.map(map_rangefinder);
+    let uptime_ms = u32::try_from(Instant::now().as_millis()).unwrap_or(u32::MAX);
+
     SystemInfo {
         battery_level: battery.level,
         battery_voltage: battery.voltage,
@@ -1065,6 +1074,76 @@ async fn read_system_info() -> SystemInfo {
         distance_calibration: calibration::ui_status(distance),
         dmp_calibration: calibration::ui_status(dmp),
         calibration: calibration_summary,
+        uptime_ms,
+        reset_cause: ResetCause::from_flags(ResetFlags {
+            watchdog: boot.watchdog,
+            brownout: boot.bor,
+            power_on: boot.por,
+            debug_run: boot.debugger || boot.run,
+            glitch: boot.glitch,
+            rescue: boot.rescue,
+        }),
+        lidar: map_sensor_state(lidar::status()),
+        rangefinder,
+        imu: None,
+    }
+}
+
+/// Map the pair telemetry onto the panel's neutral pair summary.
+fn map_rangefinder(snapshot: rangefinder_state::RangefinderTelemetry) -> RangefinderPairSummary {
+    RangefinderPairSummary {
+        pair: pair_protection(snapshot.pair),
+        front: sensor_summary(snapshot.front),
+        rear: sensor_summary(snapshot.rear),
+    }
+}
+
+/// Map one sensor's telemetry onto the panel's neutral summary.
+fn sensor_summary(sensor: rangefinder_state::SensorTelemetry) -> RangefinderSensorSummary {
+    RangefinderSensorSummary {
+        state: sensor_protection(sensor.state),
+        range_mm: sensor.range_mm,
+        status: sensor.status.map(range_status_name),
+    }
+}
+
+/// Map the driver's pair state onto the panel's Protection state.
+const fn pair_protection(state: rangefinder::PairState) -> touch_ui::ProtectionState {
+    match state {
+        rangefinder::PairState::Off => touch_ui::ProtectionState::Off,
+        rangefinder::PairState::Arming => touch_ui::ProtectionState::Arming,
+        rangefinder::PairState::Armed => touch_ui::ProtectionState::Armed,
+        rangefinder::PairState::Degraded => touch_ui::ProtectionState::Degraded,
+        rangefinder::PairState::Failed => touch_ui::ProtectionState::Failed,
+    }
+}
+
+/// Map one sensor's pair state onto the panel's Protection state.
+const fn sensor_protection(state: rangefinder::SensorState) -> touch_ui::ProtectionState {
+    match state {
+        rangefinder::SensorState::Waiting => touch_ui::ProtectionState::Arming,
+        rangefinder::SensorState::Armed => touch_ui::ProtectionState::Armed,
+        rangefinder::SensorState::Recovering => touch_ui::ProtectionState::Degraded,
+        rangefinder::SensorState::Failed => touch_ui::ProtectionState::Failed,
+    }
+}
+
+/// Map the driver's Range Status onto the panel's neutral status name.
+const fn range_status_name(status: rangefinder::RangeStatus) -> touch_ui::RangeStatusName {
+    match status {
+        rangefinder::RangeStatus::Valid => touch_ui::RangeStatusName::Valid,
+        rangefinder::RangeStatus::MinRangeClipped => touch_ui::RangeStatusName::MinRangeClipped,
+        rangefinder::RangeStatus::NoWrapCheck => touch_ui::RangeStatusName::NoWrapCheck,
+        rangefinder::RangeStatus::SignalFail => touch_ui::RangeStatusName::SignalFail,
+        rangefinder::RangeStatus::OutOfBounds => touch_ui::RangeStatusName::OutOfBounds,
+        rangefinder::RangeStatus::MinRangeFail => touch_ui::RangeStatusName::MinRangeFail,
+        rangefinder::RangeStatus::SigmaFail => touch_ui::RangeStatusName::SigmaFail,
+        rangefinder::RangeStatus::WrapFail => touch_ui::RangeStatusName::WrapFail,
+        rangefinder::RangeStatus::XtalkFail => touch_ui::RangeStatusName::XtalkFail,
+        rangefinder::RangeStatus::HardwareFail => touch_ui::RangeStatusName::HardwareFail,
+        rangefinder::RangeStatus::Synchronization => touch_ui::RangeStatusName::Synchronization,
+        rangefinder::RangeStatus::NoUpdate => touch_ui::RangeStatusName::NoUpdate,
+        rangefinder::RangeStatus::Unknown(_) => touch_ui::RangeStatusName::Unknown,
     }
 }
 

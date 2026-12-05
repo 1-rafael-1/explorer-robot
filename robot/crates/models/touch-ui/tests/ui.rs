@@ -24,8 +24,9 @@ use touch_ui::{
     CorrectedMax, Correction, Direction, DistanceCalibrationSummary, DmpBiasSummary, DmpCalibrationSnapshot,
     DmpCheckFail, DmpCheckState, DmpHint, FloorState, HeaderStatus, Hit, InfoPage, InfoSection, Item, LinkAction,
     MotorCalibrationSummary, Procedure, PromptAction, PromptView, ProtectionState, RangeStatusName,
-    RangefinderTestReadout, ScreenEntry, SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE,
-    TAP_MIN_DURATION_MS, TestLeg, Track, UNKNOWN, Ui,
+    RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, ResetCause, ResetFlags, ScreenEntry,
+    SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS, TestLeg, Track,
+    UNKNOWN, Ui,
     basic_motor::{SUMMARY_POWERS, SUMMARY_TABLE_ROWS, SummaryRow},
     buffer::{TEXT_BUF_LEN, TextBuf},
     geometry::{
@@ -1075,6 +1076,23 @@ fn sample_system_info() -> SystemInfo {
         distance_calibration: CalibrationStatus::Loaded,
         dmp_calibration: CalibrationStatus::Loaded,
         calibration: sample_calibration(),
+        uptime_ms: 3_723_000,
+        reset_cause: ResetCause::Watchdog,
+        lidar: SensorState::Streaming,
+        rangefinder: Some(RangefinderPairSummary {
+            pair: ProtectionState::Armed,
+            front: RangefinderSensorSummary {
+                state: ProtectionState::Armed,
+                range_mm: Some(123),
+                status: Some(RangeStatusName::Valid),
+            },
+            rear: RangefinderSensorSummary {
+                state: ProtectionState::Degraded,
+                range_mm: Some(812),
+                status: Some(RangeStatusName::SignalFail),
+            },
+        }),
+        imu: None,
     }
 }
 
@@ -1230,6 +1248,151 @@ fn dmp_page_names_the_snapshot() {
             ("Compass".to_owned(), "     7    -8     9".to_owned()),
         ]
     );
+}
+
+/// Test the Runtime page's uptime, reset cause, version, commit and link
+/// version.
+#[test]
+fn runtime_page_names_the_running_build() {
+    assert_eq!(
+        info_rows(InfoPage::Runtime, &sample_system_info()),
+        vec![
+            ("Uptime".to_owned(), "1h 02m 03s".to_owned()),
+            ("Reset cause".to_owned(), "Watchdog".to_owned()),
+            ("Version".to_owned(), "1.2.3".to_owned()),
+            ("Commit".to_owned(), "a1b2c3d4".to_owned()),
+            ("Link ver".to_owned(), "2.2".to_owned()),
+        ]
+    );
+}
+
+/// Test that a neutral Runtime snapshot reads `—` for every value.
+#[test]
+fn runtime_page_shows_unknown_values() {
+    let rows = info_rows(InfoPage::Runtime, &SystemInfo::new());
+    assert_eq!(rows.len(), 5);
+    for (label, value) in &rows {
+        assert_eq!(value, UNKNOWN, "{label} is unknown");
+    }
+}
+
+/// Test the reset cause takes the most specific flag in precedence order.
+#[test]
+fn reset_cause_follows_the_precedence_order() {
+    let all = ResetFlags {
+        watchdog: true,
+        brownout: true,
+        power_on: true,
+        debug_run: true,
+        glitch: true,
+        rescue: true,
+    };
+    // Every flag set: watchdog wins, then each cause in precedence order.
+    assert_eq!(ResetCause::from_flags(all), ResetCause::Watchdog);
+    assert_eq!(
+        ResetCause::from_flags(ResetFlags { watchdog: false, ..all }),
+        ResetCause::Brownout
+    );
+    assert_eq!(
+        ResetCause::from_flags(ResetFlags {
+            watchdog: false,
+            brownout: false,
+            ..all
+        }),
+        ResetCause::PowerOn
+    );
+    assert_eq!(
+        ResetCause::from_flags(ResetFlags {
+            watchdog: false,
+            brownout: false,
+            power_on: false,
+            ..all
+        }),
+        ResetCause::DebugRun
+    );
+    assert_eq!(
+        ResetCause::from_flags(ResetFlags {
+            watchdog: false,
+            brownout: false,
+            power_on: false,
+            debug_run: false,
+            ..all
+        }),
+        ResetCause::Glitch
+    );
+    assert_eq!(
+        ResetCause::from_flags(ResetFlags {
+            watchdog: false,
+            brownout: false,
+            power_on: false,
+            debug_run: false,
+            glitch: false,
+            ..all
+        }),
+        ResetCause::Rescue
+    );
+    assert_eq!(ResetCause::from_flags(ResetFlags::none()), ResetCause::Unknown);
+    assert!(!ResetCause::Unknown.is_known());
+    assert!(ResetCause::Watchdog.is_known());
+    assert_eq!(ResetCause::Unknown.label(), "Unknown");
+}
+
+/// Test the Sensors page's `LiDAR`, rangefinder pair, both sensors and IMU rows
+/// for a full snapshot.
+#[test]
+fn sensors_page_names_the_sensor_states() {
+    assert_eq!(
+        info_rows(InfoPage::Sensors, &sample_system_info()),
+        vec![
+            ("LiDAR".to_owned(), "Streaming".to_owned()),
+            ("RF pair".to_owned(), "Armed".to_owned()),
+            ("RF front".to_owned(), "Armed 123mm Valid".to_owned()),
+            ("RF rear".to_owned(), "Degr 812mm Signal".to_owned()),
+            ("IMU".to_owned(), UNKNOWN.to_owned()),
+        ]
+    );
+}
+
+/// Test that a missing rangefinder snapshot reads `—` on every rangefinder row
+/// while the `LiDAR` state and IMU `—` stay visible.
+#[test]
+fn sensors_page_shows_unknown_rangefinder_values() {
+    let info = SystemInfo {
+        rangefinder: None,
+        ..sample_system_info()
+    };
+    let rows = info_rows(InfoPage::Sensors, &info);
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0], ("LiDAR".to_owned(), "Streaming".to_owned()));
+    for (label, value) in &rows[1..] {
+        assert_eq!(value, UNKNOWN, "{label} is unknown without a rangefinder");
+    }
+}
+
+/// Test that a sensor summary with no reading still names the state but invents
+/// no range or status.
+#[test]
+fn sensors_page_omits_a_missing_range_and_status() {
+    let info = SystemInfo {
+        rangefinder: Some(RangefinderPairSummary {
+            pair: ProtectionState::Arming,
+            front: RangefinderSensorSummary {
+                state: ProtectionState::Arming,
+                range_mm: None,
+                status: None,
+            },
+            rear: RangefinderSensorSummary {
+                state: ProtectionState::Arming,
+                range_mm: Some(400),
+                status: None,
+            },
+        }),
+        ..sample_system_info()
+    };
+    let rows = info_rows(InfoPage::Sensors, &info);
+    assert_eq!(rows[1], ("RF pair".to_owned(), "Arming".to_owned()));
+    assert_eq!(rows[2], ("RF front".to_owned(), "Arming".to_owned()));
+    assert_eq!(rows[3], ("RF rear".to_owned(), "Arming 400mm".to_owned()));
 }
 
 /// Test that the calibration pages read `—` for every value a partial snapshot

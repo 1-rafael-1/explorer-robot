@@ -97,5 +97,8 @@ pub use info_page::{InfoPage, InfoRow, InfoRows, InfoSection, UNKNOWN};
 pub use rangefinder::{FloorState, ProtectionState, RangeStatusName, RangefinderTestReadout, SensorReadout};
 pub use screens::{Item, Procedure, PromptView, Readout, Screen, ScreenEntry, StatusView, Submenu, ValueFlow};
 pub use sensor::SensorState;
-pub use system_info::{BuildIdentity, CalibrationStatus, SystemInfo};
+pub use system_info::{
+    BuildIdentity, CalibrationStatus, RangefinderPairSummary, RangefinderSensorSummary, ResetCause, ResetFlags,
+    SystemInfo,
+};
 pub use ui::{DRAG_RENDER_MS, HeaderStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS, TICK_MS, Ui};
