@@ -1014,6 +1014,7 @@ name = "hardware-tests"
 version = "0.1.0"
 dependencies = [
  "coin-d6",
+ "cortex-m",
  "cortex-m-rt",
  "defmt 1.1.1",
  "defmt-rtt",
@@ -1026,6 +1027,7 @@ dependencies = [
  "embedded-hal-async",
  "embedded-hal-bus",
  "libm",
+ "lidar-cloud",
  "moving_median",
  "panic-probe",
  "st7789-async",

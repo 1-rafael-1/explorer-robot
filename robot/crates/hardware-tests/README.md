@@ -13,6 +13,7 @@ has the firmware view and [architecture.md](../../../docs/architecture.md) the r
 | Example              | What it shows                                                                                          |
 |----------------------|--------------------------------------------------------------------------------------------------------|
 | `lidar_tft_radar`    | Top-down radar: 1–5 m white range rings centred on the LiDAR, one red cross per valid return at its angle/range. |
+| `lidar_bucketise_bench` | Gate bench: reads cluttered-scene Spins, measures `aggregate` vs `bucketise` cycles per Spin with the M33 DWT counter on the same Spin, compares all 360 cloud slots and the Front Sector, and prints a Go/No-Go verdict. |
 | `touch_probe`        | Raw XPT2046/TSC2046-class samples alone on SPI0: logs every sample's `x`/`y`/`z1`/`z2` and the raw extents per corner, to confirm the protocol and seed calibration. |
 | `touch_coexistence`  | ST7789 TFT and touch controller sharing one full-duplex SPI0 bus: draws the moving-median-filtered, calibrated touch point, with four coloured corner targets for calibration. |
 | `touch_menu`         | Touch-driven mock of the robot's real menu tree on the 2.8″ panel: Main Menu → submenus → placeholder leaves, a System Info section menu with non-scrolling detail pages (Calibration nests a submenu), and draggable value entry. |
@@ -21,8 +22,12 @@ Run one with (from the repository root):
 
 ```sh
 cargo run -p hardware-tests --example lidar_tft_radar --release
+cargo run -p hardware-tests --example lidar_bucketise_bench --release
 cargo run -p hardware-tests --example touch_menu --release
 ```
+
+`lidar_bucketise_bench` loops for 200 Spins and then holds; `probe-rs run`
+under a bounded `timeout` is the normal way to capture its `lidar-bench:` lines.
 
 Use `--release`: at `opt-level = 0` the framebuffer clear/draw is unusably slow.
 
@@ -46,9 +51,10 @@ examples (which do not collide):
 | Touch CS | GPIO 21 |
 | Touch IRQ (PENIRQ, active-low) | GPIO 22 |
 
-> These are standalone breadboard pins. The production board uses GPIO 28 (MCU
-> TX), GPIO 29 (MCU RX) and GPIO 30 (TPS22917 enable) on `J7`; this example does
-> not drive the board's LiDAR branch. On the board, use the firmware's Room Scan.
+> These are the standalone breadboard pins for the display, touch and
+> `lidar_tft_radar` examples. The production board uses GPIO 28 (MCU TX), GPIO 29
+> (MCU RX) and GPIO 30 (TPS22917 enable) on `J7`; `lidar_bucketise_bench` drives
+> that branch directly (the crate enables the `rp235xb` feature for GPIO 30).
 > Set the bench supply to at least 500 mA: a 300 mA limit prevents the LiDAR
 > from starting.
 

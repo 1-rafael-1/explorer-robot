@@ -21,12 +21,14 @@ libm = "0.2"
 moving_median = "0.4.0"
 
 [dev-dependencies]
+cortex-m = "0.7"
+lidar-cloud = { path = "../models/lidar-cloud" }
 embassy-rp = { version = "0.10.0", features = [
     "defmt",
     "unstable-pac",
     "time-driver",
     "critical-section-impl",
-    "rp235xa",
+    "rp235xb",
 ] }
 embassy-executor = { version = "0.10.0", features = [
     "platform-cortex-m",
