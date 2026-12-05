@@ -311,12 +311,13 @@ fn random_scan(rng: &mut Lcg, max_points: usize) -> Scan<400> {
 }
 
 /// Assert that `bucketise` on one scan equals `aggregate` over a one-element
-/// slice on the same grid, comparing `len`, the recorded grid and every emitted
-/// point. A validity ratio of `1.0` makes the single-scan aggregation pure
-/// bucketisation (each bucket is either fully valid or fully a no-return).
-fn assert_matches_one_scan_aggregate(scan: &Scan<400>, resolution_deg: f32) {
-    let bucketised = bucketise::<400, BINS>(scan, resolution_deg);
-    let aggregated = aggregate::<400, BINS>(
+/// slice on the same `BUCKETS`-slot grid, comparing `len`, the recorded grid and
+/// every emitted point. A validity ratio of `1.0` makes the single-scan
+/// aggregation pure bucketisation (each bucket is either fully valid or fully a
+/// no-return).
+fn assert_matches_one_scan_aggregate_at<const BUCKETS: usize>(scan: &Scan<400>, resolution_deg: f32) {
+    let bucketised = bucketise::<400, BUCKETS>(scan, resolution_deg);
+    let aggregated = aggregate::<400, BUCKETS>(
         core::slice::from_ref(scan),
         &LegacyConfig {
             validity_ratio: 1.0,
@@ -327,7 +328,7 @@ fn assert_matches_one_scan_aggregate(scan: &Scan<400>, resolution_deg: f32) {
 
     assert_eq!(bucketised.len, aggregated.len);
     assert_eq!(bucketised.resolution_deg, aggregated.resolution_deg);
-    assert_eq!(bucketised.len, BINS);
+    assert!(bucketised.len <= BUCKETS);
     for i in 0..bucketised.len {
         assert_eq!(
             bucketised.points[i].angle_deg, aggregated.points[i].angle_deg,
@@ -342,6 +343,11 @@ fn assert_matches_one_scan_aggregate(scan: &Scan<400>, resolution_deg: f32) {
             "intensity at {i}"
         );
     }
+}
+
+/// The 1.0° / 360-bucket equivalence check.
+fn assert_matches_one_scan_aggregate(scan: &Scan<400>, resolution_deg: f32) {
+    assert_matches_one_scan_aggregate_at::<BINS>(scan, resolution_deg);
 }
 
 #[test]
@@ -367,6 +373,21 @@ fn post_processing_bucketise_distance_tie_prefers_higher_intensity() {
 
     assert_eq!(out.points[10].distance_mm, NonZeroU16::new(100));
     assert_eq!(out.points[10].intensity, 90);
+}
+
+#[test]
+fn post_processing_bucketise_equal_distance_and_intensity_keeps_first() {
+    // Two samples in the same bucket with equal distance (100mm) AND equal
+    // intensity (50) at different bearings. With both values equal the output is
+    // identical whichever sample is first, so the bucket's representative is
+    // that distance/intensity; the code keeps the first because it replaces only
+    // on a strict improvement.
+    let scan = build_scan(&[(10.1, 100, 50), (10.9, 100, 50)]);
+
+    let out = bucketise::<400, BINS>(&scan, 1.0);
+
+    assert_eq!(out.points[10].distance_mm, NonZeroU16::new(100));
+    assert_eq!(out.points[10].intensity, 50);
 }
 
 #[test]
@@ -521,11 +542,10 @@ fn post_processing_bucketise_matches_aggregate_for_one_scan() {
     }
 }
 
-#[test]
-fn post_processing_bucketise_matches_aggregate_on_boundaries() {
-    // A boundary-heavy scan: exact and near bucket edges, a wrap across 0°, ties,
-    // no-returns mixed with valid returns.
-    let scan = build_scan(&[
+/// A boundary-heavy scan: exact and near bucket edges, a wrap across 0°, ties,
+/// no-returns mixed with valid returns.
+fn boundary_scan() -> Scan<400> {
+    build_scan(&[
         (0.0, 100, 5),
         (0.9, 0, 0),
         (10.0, 150, 50),
@@ -539,19 +559,61 @@ fn post_processing_bucketise_matches_aggregate_on_boundaries() {
         (359.9, 120, 12),
         (-0.1, 140, 14),
         (360.1, 150, 15),
-    ]);
-    assert_matches_one_scan_aggregate(&scan, 1.0);
+    ])
+}
 
-    // An all-no-return scan still matches: every bucket is a no-return.
-    let all_none = build_scan(&[
+/// An all-no-return scan: every bucket is a no-return.
+fn all_none_scan() -> Scan<400> {
+    build_scan(&[
         (0.0, 0, 0),
         (45.0, 0, 0),
         (90.0, 0, 0),
         (180.0, 0, 0),
         (270.0, 0, 0),
         (359.0, 0, 0),
-    ]);
-    assert_matches_one_scan_aggregate(&all_none, 1.0);
+    ])
+}
+
+#[test]
+fn post_processing_bucketise_matches_aggregate_on_boundaries() {
+    assert_matches_one_scan_aggregate(&boundary_scan(), 1.0);
+    assert_matches_one_scan_aggregate(&all_none_scan(), 1.0);
+}
+
+#[test]
+fn post_processing_bucketise_matches_aggregate_on_native_grid() {
+    // 0.9° is the native grid: 400 buckets, no coarsening.
+    let mut rng = Lcg(0x0000_0d09);
+    for _ in 0..64 {
+        let scan = random_scan(&mut rng, 400);
+        assert_matches_one_scan_aggregate_at::<400>(&scan, 0.9);
+    }
+    assert_matches_one_scan_aggregate_at::<400>(&boundary_scan(), 0.9);
+    assert_matches_one_scan_aggregate_at::<400>(&all_none_scan(), 0.9);
+}
+
+#[test]
+fn post_processing_bucketise_matches_aggregate_on_nondividing_width() {
+    // 1.9° does not divide 360°, so `ceil` produces 190 buckets.
+    let mut rng = Lcg(0x0000_0199);
+    for _ in 0..64 {
+        let scan = random_scan(&mut rng, 400);
+        assert_matches_one_scan_aggregate_at::<400>(&scan, 1.9);
+    }
+    assert_matches_one_scan_aggregate_at::<400>(&boundary_scan(), 1.9);
+    assert_matches_one_scan_aggregate_at::<400>(&all_none_scan(), 1.9);
+}
+
+#[test]
+fn post_processing_bucketise_matches_aggregate_on_coarsening_width() {
+    // 0.5° would need 720 buckets, so a 400-slot output coarsens to 400 × 0.9°.
+    let mut rng = Lcg(0x0000_0050);
+    for _ in 0..64 {
+        let scan = random_scan(&mut rng, 400);
+        assert_matches_one_scan_aggregate_at::<400>(&scan, 0.5);
+    }
+    assert_matches_one_scan_aggregate_at::<400>(&boundary_scan(), 0.5);
+    assert_matches_one_scan_aggregate_at::<400>(&all_none_scan(), 0.5);
 }
 
 /// Assert that `fuse` over the bucketised `scans` equals `aggregate` over the

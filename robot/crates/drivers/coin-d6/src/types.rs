@@ -46,22 +46,23 @@ impl<const N: usize> Default for Scan<N> {
     }
 }
 
-/// The result of a by-angle reduction over several [`Scan`]s.
+/// The fixed-grid output of bucketisation (one Spin) or fusion (several
+/// [`Reduction`]s on the same grid).
 ///
 /// A reduction is a fixed grid of up to `BUCKETS` angular buckets, one [`Point`]
-/// per bucket, in increasing bearing order. Unlike [`Scan`], the bucket count is
-/// the reduction's own constant, independent of the capacity of the scans it
-/// consumes: a caller that needs `BUCKETS` output slots can name them directly
-/// instead of borrowing a native scan's capacity, so a bucket count smaller than
-/// the caller's slot count cannot be expressed.
+/// per emitted bucket, in increasing bearing order. Unlike [`Scan`], the bucket
+/// count is the reduction's own constant, independent of the capacity of the
+/// scans it consumes: a caller that needs `BUCKETS` output slots can name them
+/// directly instead of borrowing a native scan's capacity, so a bucket count
+/// smaller than the caller's slot count cannot be expressed.
 ///
 /// `len` records how many buckets were actually emitted (`<= BUCKETS`); the
 /// points beyond `len` are left at their default value.
 #[derive(Debug, Clone)]
 pub struct Reduction<const BUCKETS: usize> {
-    /// The fused points, one per emitted bucket, in increasing bearing order.
+    /// One point per emitted bucket, in increasing bearing order.
     pub points: [Point; BUCKETS],
-    /// The number of buckets in `points` that are valid (`<= BUCKETS`).
+    /// The number of emitted buckets in `points` (`<= BUCKETS`).
     pub len: usize,
     /// The effective bin width, in degrees, of the angular grid this reduction
     /// lies on.

@@ -255,13 +255,15 @@ fn reduce_fused_bin<const BUCKETS: usize>(
         return (0, 0);
     }
 
-    let distance = match method {
-        AggregationMethod::Median => fused_median_distance(parts, bin, valid),
-        AggregationMethod::Mean => fused_mean_distance(parts, bin, valid),
-    };
-    let intensity = match method {
-        AggregationMethod::Median => fused_median_intensity(parts, bin, valid),
-        AggregationMethod::Mean => fused_mean_intensity(parts, bin, valid),
+    let (distance, intensity) = match method {
+        AggregationMethod::Median => (
+            median_part_distance(parts, bin, valid),
+            median_part_intensity(parts, bin, valid),
+        ),
+        AggregationMethod::Mean => (
+            mean_part_distance(parts, bin, valid),
+            mean_part_intensity(parts, bin, valid),
+        ),
     };
 
     (distance, intensity)
@@ -272,7 +274,7 @@ fn reduce_fused_bin<const BUCKETS: usize>(
 ///
 /// `None` when the part has a no-return in the bucket, matching how a no-return
 /// bucket in a raw scan behaves.
-fn fused_distance_at_bin<const BUCKETS: usize>(part: &Reduction<BUCKETS>, bin: usize) -> Option<u16> {
+fn part_distance_at_bin<const BUCKETS: usize>(part: &Reduction<BUCKETS>, bin: usize) -> Option<u16> {
     part.points[bin].distance_mm.map(NonZeroU16::get)
 }
 
@@ -280,19 +282,19 @@ fn fused_distance_at_bin<const BUCKETS: usize>(part: &Reduction<BUCKETS>, bin: u
 ///
 /// Validity is keyed on `distance_mm.is_some()`, exactly as in [`bucketise`], so
 /// a no-return point's intensity is ignored even if it is non-zero.
-fn fused_intensity_at_bin<const BUCKETS: usize>(part: &Reduction<BUCKETS>, bin: usize) -> Option<u8> {
+fn part_intensity_at_bin<const BUCKETS: usize>(part: &Reduction<BUCKETS>, bin: usize) -> Option<u8> {
     part.points[bin].distance_mm.map(|_| part.points[bin].intensity)
 }
 
 /// The median of the valid distances in bucket `bin` (reduced over `valid`
 /// parts), computed with an `O(n²)` selection so the crate stays heap-free.
-fn fused_median_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, valid: usize) -> u16 {
+fn median_part_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, valid: usize) -> u16 {
     let upper = valid / 2;
     if valid % 2 == 1 {
-        fused_select_distance(parts, bin, upper)
+        select_part_distance(parts, bin, upper)
     } else {
-        let lower = fused_select_distance(parts, bin, upper - 1);
-        let upper = fused_select_distance(parts, bin, upper);
+        let lower = select_part_distance(parts, bin, upper - 1);
+        let upper = select_part_distance(parts, bin, upper);
         // Both are `u16` and `lower <= upper`, so this stays in range.
         lower + (upper - lower) / 2
     }
@@ -300,10 +302,10 @@ fn fused_median_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin
 
 /// The arithmetic mean of the valid distances in bucket `bin`, truncated to a
 /// whole millimetre.
-fn fused_mean_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, valid: usize) -> u16 {
+fn mean_part_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, valid: usize) -> u16 {
     let sum: usize = parts
         .iter()
-        .filter_map(|part| fused_distance_at_bin(part, bin))
+        .filter_map(|part| part_distance_at_bin(part, bin))
         .map(usize::from)
         .sum();
     // An average of `u16` values cannot exceed `u16::MAX`, so the division is
@@ -314,13 +316,13 @@ fn fused_mean_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: 
 
 /// The median of the valid intensities in bucket `bin` (validity is keyed on
 /// `distance_mm.is_some()`).
-fn fused_median_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, valid: usize) -> u8 {
+fn median_part_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, valid: usize) -> u8 {
     let upper = valid / 2;
     if valid % 2 == 1 {
-        fused_select_intensity(parts, bin, upper)
+        select_part_intensity(parts, bin, upper)
     } else {
-        let lower = fused_select_intensity(parts, bin, upper - 1);
-        let upper = fused_select_intensity(parts, bin, upper);
+        let lower = select_part_intensity(parts, bin, upper - 1);
+        let upper = select_part_intensity(parts, bin, upper);
         // Both are `u8` and `lower <= upper`, so this stays in range.
         lower + (upper - lower) / 2
     }
@@ -328,10 +330,10 @@ fn fused_median_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bi
 
 /// The arithmetic mean of the valid intensities in bucket `bin`, truncated to a
 /// whole intensity step.
-fn fused_mean_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, valid: usize) -> u8 {
+fn mean_part_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, valid: usize) -> u8 {
     let sum: usize = parts
         .iter()
-        .filter_map(|part| fused_intensity_at_bin(part, bin))
+        .filter_map(|part| part_intensity_at_bin(part, bin))
         .map(usize::from)
         .sum();
     // An average of `u8` values cannot exceed `u8::MAX`, so the division is
@@ -346,13 +348,13 @@ fn fused_mean_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin:
 /// distances are strictly smaller and how many are equal; the first candidate
 /// whose rank bracket contains `k` is the answer. This is `O(n²)` over the small
 /// set of valid parts, avoiding a heap allocation.
-fn fused_select_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, k: usize) -> u16 {
+fn select_part_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, k: usize) -> u16 {
     for part in parts {
-        let Some(value) = fused_distance_at_bin(part, bin) else {
+        let Some(value) = part_distance_at_bin(part, bin) else {
             continue;
         };
 
-        let (less, equal) = fused_rank_distance(parts, bin, value);
+        let (less, equal) = rank_part_distance(parts, bin, value);
         if less <= k && k < less + equal {
             return value;
         }
@@ -364,11 +366,11 @@ fn fused_select_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin
 
 /// Count the valid distances in bucket `bin` that are strictly smaller than
 /// (`less`) and equal to (`equal`) `value`.
-fn fused_rank_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, value: u16) -> (usize, usize) {
+fn rank_part_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, value: u16) -> (usize, usize) {
     let mut less = 0usize;
     let mut equal = 0usize;
     for part in parts {
-        let Some(distance) = fused_distance_at_bin(part, bin) else {
+        let Some(distance) = part_distance_at_bin(part, bin) else {
             continue;
         };
         if distance < value {
@@ -384,13 +386,13 @@ fn fused_rank_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: 
 ///
 /// Validity is keyed on `distance_mm.is_some()` (not intensity), so an
 /// intensity of zero on a valid sample is still a real value.
-fn fused_select_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, k: usize) -> u8 {
+fn select_part_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, k: usize) -> u8 {
     for part in parts {
-        let Some(value) = fused_intensity_at_bin(part, bin) else {
+        let Some(value) = part_intensity_at_bin(part, bin) else {
             continue;
         };
 
-        let (less, equal) = fused_rank_intensity(parts, bin, value);
+        let (less, equal) = rank_part_intensity(parts, bin, value);
         if less <= k && k < less + equal {
             return value;
         }
@@ -400,11 +402,11 @@ fn fused_select_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bi
 
 /// Count the valid intensities in bucket `bin` that are strictly smaller than
 /// (`less`) and equal to (`equal`) `value`.
-fn fused_rank_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, value: u8) -> (usize, usize) {
+fn rank_part_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, value: u8) -> (usize, usize) {
     let mut less = 0usize;
     let mut equal = 0usize;
     for part in parts {
-        let Some(v) = fused_intensity_at_bin(part, bin) else {
+        let Some(v) = part_intensity_at_bin(part, bin) else {
             continue;
         };
         if v < value {
