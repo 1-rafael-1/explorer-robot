@@ -448,12 +448,12 @@ impl InfoPage {
 
 /// Dummy Firmware rows (9): robot and Bridge builds plus the link version.
 const FIRMWARE_ROWS: [(&str, &str); 9] = [
-    ("Robot ver", "0.1.0"),
+    ("Robot ver", "0.2.0"),
     ("Robot commit", "5b9555ae"),
     ("Robot state", "clean"),
     ("Robot built", "1764936000"),
     ("Link ver", "2.2"),
-    ("Bridge ver", "0.1.0"),
+    ("Bridge ver", "0.2.0"),
     ("Bridge commit", "3f2a1c9d"),
     ("Bridge state", "clean"),
     ("Bridge built", "1764937000"),
@@ -519,7 +519,7 @@ const DMP_ROWS: [(&str, &str); 5] = [
 const RUNTIME_ROWS: [(&str, &str); 5] = [
     ("Uptime", "0h 12m 34s"),
     ("Reset cause", "Power-on"),
-    ("Version", "0.1.0"),
+    ("Version", "0.2.0"),
     ("Commit", "5b9555ae"),
     ("Link ver", "2.2"),
 ];

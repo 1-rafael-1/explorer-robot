@@ -148,7 +148,7 @@ cd remote && cargo build --workspace
 Expected output: the crates compile and the run ends with exit 0:
 
 ```text
-   Compiling remote-daemon v0.1.0 (remote/daemon)
+   Compiling remote-daemon v0.2.0 (remote/daemon)
     Finished `dev` profile [unoptimized + debuginfo] target(s) in ...
 ```
 

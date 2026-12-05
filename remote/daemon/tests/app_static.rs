@@ -195,7 +195,7 @@ async fn version_json_serves_the_compiled_identity() {
 
     let identity: BuildIdentity = must(serde_json::from_str(&response.body), "parse identity");
     assert_eq!(identity.version.major, 0);
-    assert_eq!(identity.version.minor, 1);
+    assert_eq!(identity.version.minor, 2);
     assert_eq!(identity.version.patch, 0);
     assert!(identity.build_unix > 0, "the build time is real");
     if let Some(commit) = &identity.commit {

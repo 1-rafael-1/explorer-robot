@@ -113,7 +113,7 @@ cargo build
 Expected output on a warm tree:
 
 ```text
-   Compiling bridge-firmware v0.1.0 (/path/to/bridge)
+   Compiling bridge-firmware v0.2.0 (/path/to/bridge)
     Finished `dev` profile [optimized + debuginfo] target(s) in 0.48s
 ```
 
