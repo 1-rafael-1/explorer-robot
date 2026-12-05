@@ -3,7 +3,8 @@
 An async driver for the COIN-D6 360° spinning dToF LiDAR. It's `#![no_std]` and
 HAL-agnostic: it owns an `embedded_io_async::Read + Write` UART and a
 synchronous power `OutputPin`, feeds bytes through a pure decoder, and exposes
-scans either one revolution at a time or aggregated over several revolutions.
+one revolution at a time, with pure `bucketise`/`fuse` operations for reducing
+or fusing those revolutions.
 It is one of the robot workspace's drivers, used by the firmware's core1 LiDAR
 task; see the [robot page](../../../../docs/components/robot.md) for that side and
 [architecture.md](../../../../docs/architecture.md) for the repo map.
@@ -19,15 +20,17 @@ task; see the [robot page](../../../../docs/components/robot.md) for that side a
   capacity, plus `len`.
 - **`Decoder`** — pure byte-stream decoder (checksum, `AA 55` header resync,
   ring-start delimiting, angle interpolation).
-- **`aggregate`** — fuse several scans by angle with a validity gate and a
-  median/mean reducer, returning a `Reduction<BUCKETS>`.
+- **`bucketise`** — reduce one scan by angle onto a fixed-width grid with a
+  nearest-valid-return rule, returning a `Reduction<BUCKETS>`.
+- **`fuse`** — combine several `Reduction<BUCKETS>`s from the same grid with a
+  validity gate and a median/mean reducer.
 - **`angle_correction_deg`** — the vendor's distance-dependent angle correction.
 - **`Warmup`** — pure warm-up settle state machine (settle/plateau/exhaust from
   per-revolution point counts), configured by **`WarmupConfig`** and reporting a
   **`WarmupOutcome`**.
 - **`NATIVE_POINTS`** — the steady-state point count per revolution (400).
 - **`CoinD6`** — owns the UART and power pin; lifecycle is `power_on` →
-  `start` → `warm_up` (optional) → `read_scan`/`read_aggregated` → `stop` →
+  `start` → `warm_up` (optional) → `read_scan` → `stop` →
   `power_off` (or `release` to hand the peripherals back).
 
 The firmware runs a bounded best-effort `probe()` before `start()`: the

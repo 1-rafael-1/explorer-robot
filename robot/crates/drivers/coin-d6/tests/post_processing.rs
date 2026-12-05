@@ -1,13 +1,15 @@
 //! Host-side integration tests for the post-processing stage.
 //!
-//! These exercise [`coin_d6::aggregate`]'s angle binning, validity gate and
+//! These exercise the retired-aggregate oracle's angle binning, validity gate and
 //! median/mean reducers, [`coin_d6::bucketise`]'s one-scan reduction and its
 //! equivalence to one-scan aggregation, plus [`coin_d6::angle_correction_deg`]'s
-//! sign and magnitude.
+//! sign and magnitude. The composite `aggregate` implementation lives only in the
+//! `lidar-legacy-oracle` crate; it is the frozen "before" reference here.
 
 use core::num::NonZeroU16;
 
-use coin_d6::{AggregationConfig, AggregationMethod, Point, Scan, aggregate, angle_correction_deg, bucketise, fuse};
+use coin_d6::{AggregationMethod, Point, Scan, angle_correction_deg, bucketise, fuse};
+use lidar_legacy_oracle::{LegacyConfig, aggregate};
 
 /// Build a [`Scan`] from a compact list of `(angle_deg, distance_mm, intensity)`
 /// triples; the scan's `len` is set to the number of triples and the remaining
@@ -25,11 +27,11 @@ fn build_scan(points: &[(f32, u16, u8)]) -> Scan<400> {
     scan
 }
 
-/// Build an [`AggregationConfig`] with the given parameters and a 1° bin width.
+/// Build a [`LegacyConfig`] with the given parameters and a 1° bin width.
 /// (The general tests use 1° for clean integer bucket indices; the crate's
 /// default is 0.9°, which is covered separately.)
-fn config(validity_ratio: f32, method: AggregationMethod) -> AggregationConfig {
-    AggregationConfig {
+fn config(validity_ratio: f32, method: AggregationMethod) -> LegacyConfig {
+    LegacyConfig {
         validity_ratio,
         method,
         resolution_deg: 1.0,
@@ -148,7 +150,7 @@ fn post_processing_default_resolution_is_native_0_9_degrees() {
 
     // BUCKETS is 400 so the 0.9° grid (400 buckets) fits without coarsening,
     // preserving the previous capacity-bound behaviour.
-    let out = aggregate::<400, 400>(&scans, &AggregationConfig::default());
+    let out = aggregate::<400, 400>(&scans, &LegacyConfig::default());
 
     // 0.9° is the native resolution → 360 / 0.9 = 400 buckets.
     assert_eq!(out.len, 400);
@@ -186,7 +188,7 @@ fn post_processing_bucket_count_ceils_to_cover_full_range() {
 
     let out = aggregate::<400, BINS>(
         &scans,
-        &AggregationConfig {
+        &LegacyConfig {
             validity_ratio: 1.0,
             method: AggregationMethod::Median,
             resolution_deg: 1.9,
@@ -207,7 +209,7 @@ fn post_processing_coarsens_when_resolution_exceeds_capacity() {
 
     let out = aggregate::<400, 400>(
         &scans,
-        &AggregationConfig {
+        &LegacyConfig {
             validity_ratio: 1.0,
             method: AggregationMethod::Median,
             resolution_deg: 0.5,
@@ -316,7 +318,7 @@ fn assert_matches_one_scan_aggregate(scan: &Scan<400>, resolution_deg: f32) {
     let bucketised = bucketise::<400, BINS>(scan, resolution_deg);
     let aggregated = aggregate::<400, BINS>(
         core::slice::from_ref(scan),
-        &AggregationConfig {
+        &LegacyConfig {
             validity_ratio: 1.0,
             method: AggregationMethod::Median,
             resolution_deg,
@@ -499,7 +501,7 @@ fn post_processing_aggregate_records_effective_grid() {
     // Coarsening is reflected in the recorded grid.
     let out = aggregate::<400, 400>(
         &[build_scan(&[(300.0, 100, 10)])],
-        &AggregationConfig {
+        &LegacyConfig {
             validity_ratio: 1.0,
             method: AggregationMethod::Median,
             resolution_deg: 0.5,
@@ -568,7 +570,7 @@ fn assert_fuse_matches_aggregate(
     let fused = fuse::<BINS>(&parts, method, validity_ratio);
     let aggregated = aggregate::<400, BINS>(
         scans,
-        &AggregationConfig {
+        &LegacyConfig {
             validity_ratio,
             method,
             resolution_deg,

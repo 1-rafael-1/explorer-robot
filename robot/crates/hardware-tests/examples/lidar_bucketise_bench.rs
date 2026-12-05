@@ -1,12 +1,12 @@
 //! `LiDAR` bucketise gate bench.
 //!
 //! Reads real `COIN-D6` Spins over UART0 in the bench's cluttered surroundings and
-//! measures, on the **same** Spin, the cost of the current one-Spin
-//! [`coin_d6::aggregate`] against the new [`coin_d6::bucketise`] using the
-//! `M33` `DWT` cycle counter. Both reductions target the `lidar-cloud` 360-slot,
-//! one-degree grid ([`lidar_cloud::SLOTS`] × [`lidar_cloud::SLOT_WIDTH_DEG`]), so
-//! their end-to-end Clouds can be compared slot by slot and on the Front Sector
-//! boolean.
+//! measures, on the **same** Spin, the cost of the retired one-Spin aggregation
+//! oracle ([`lidar_legacy_oracle::aggregate`]) against the new
+//! [`coin_d6::bucketise`] using the `M33` `DWT` cycle counter. Both reductions
+//! target the `lidar-cloud` 360-slot, one-degree grid ([`lidar_cloud::SLOTS`] ×
+//! [`lidar_cloud::SLOT_WIDTH_DEG`]), so their end-to-end Clouds can be compared
+//! slot by slot and on the Front Sector boolean.
 //!
 //! The bench prints min/mean/max cycles per Spin, the true spin rate measured in
 //! a dedicated read-only phase (so buffered revolutions cannot inflate it), the
@@ -49,10 +49,7 @@
     clippy::large_futures
 )]
 
-use coin_d6::{
-    AggregationConfig, CoinD6, Config as LidarConfig, Reduction, Scan, WarmupConfig, WarmupOutcome, aggregate,
-    bucketise,
-};
+use coin_d6::{CoinD6, Config as LidarConfig, Reduction, Scan, WarmupConfig, WarmupOutcome, bucketise};
 use defmt::info;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
@@ -64,6 +61,7 @@ use embassy_rp::{
 };
 use embassy_time::{Duration, Instant, Timer};
 use lidar_cloud::{Cloud, SLOT_WIDTH_DEG, SLOTS};
+use lidar_legacy_oracle::{LegacyConfig, aggregate};
 use panic_probe as _;
 use static_cell::StaticCell;
 
@@ -319,10 +317,10 @@ async fn main(_spawner: Spawner) {
         spin_rate_hz, mean_read_us, SPIN_RATE_SPINS
     );
 
-    // The "before" configuration: the current one-Spin aggregation onto the
-    // Cloud's one-degree grid. The method is irrelevant on a single Spin; the
+    // The "before" configuration: the retired one-Spin aggregation oracle onto
+    // the Cloud's one-degree grid. The method is irrelevant on a single Spin; the
     // nearest-valid-return rule is what both paths share.
-    let aggregate_config = AggregationConfig {
+    let aggregate_config = LegacyConfig {
         resolution_deg: SLOT_WIDTH_DEG,
         ..Default::default()
     };

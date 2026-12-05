@@ -223,6 +223,7 @@ dependencies = [
  "embedded-hal 1.0.0",
  "embedded-io-async 0.7.0",
  "libm",
+ "lidar-legacy-oracle",
  "panic-probe",
  "static_cell",
 ]
@@ -1028,6 +1029,7 @@ dependencies = [
  "embedded-hal-bus",
  "libm",
  "lidar-cloud",
+ "lidar-legacy-oracle",
  "moving_median",
  "panic-probe",
  "st7789-async",
@@ -1181,6 +1183,14 @@ name = "lidar-cloud"
 version = "0.1.0"
 dependencies = [
  "coin-d6",
+]
+
+[[package]]
+name = "lidar-legacy-oracle"
+version = "0.1.0"
+dependencies = [
+ "coin-d6",
+ "libm",
 ]
 
 [[package]]

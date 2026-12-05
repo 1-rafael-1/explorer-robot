@@ -23,6 +23,7 @@ moving_median = "0.4.0"
 [dev-dependencies]
 cortex-m = "0.7"
 lidar-cloud = { path = "../models/lidar-cloud" }
+lidar-legacy-oracle = { path = "../models/lidar-legacy-oracle" }
 embassy-rp = { version = "0.10.0", features = [
     "defmt",
     "unstable-pac",

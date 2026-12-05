@@ -1,17 +1,24 @@
-//! Post-processing: aggregates multiple revolutions into a single stable scan.
+//! Post-processing: reduce one Spin onto an angular grid and fuse several.
 //!
 //! The COIN-D6 spins continuously and reports the same nominal angle across
 //! successive revolutions, but every revolution starts at whatever angle its
 //! ring-start packet lands on and can contain a slightly different number of
 //! points (both effects are especially pronounced while the motor is spinning
-//! up). [`aggregate`] therefore reduces revolutions **by angle** — each point is
-//! binned into a fixed-width angular bucket — rather than by index, so that a
-//! revolution whose index-0 point sits at a different bearing cannot skew the
-//! fused scan.
+//! up). Two pure operations cover that shape:
+//!
+//! - [`bucketise`] reduces a **single** [`Scan`] onto a fixed-width angular grid
+//!   in one pass, keeping each bucket's nearest valid return. The live firmware
+//!   path calls this once per Spin.
+//! - [`fuse`] combines several already-bucketised [`Reduction`]s that share a
+//!   grid, applying a validity gate and a median/mean reducer across them. A
+//!   multi-Spin caller bucketises each Spin into an array it owns, then fuses.
+//!
+//! The retired one-call composite aggregation is preserved, frozen, as the
+//! `lidar-legacy-oracle` test/bench oracle; it is not part of this driver.
 
 use core::num::NonZeroU16;
 
-use crate::types::{AggregationConfig, AggregationMethod, Point, Reduction, Scan};
+use crate::types::{AggregationMethod, Point, Reduction, Scan};
 
 /// Numerator constant of the vendor's distance-dependent angle correction.
 pub const ANGLE_CORRECTION_COEFF: f32 = 19.16;
@@ -34,72 +41,13 @@ pub fn angle_correction_deg(distance_mm: NonZeroU16) -> f32 {
     libm::atanf(ANGLE_CORRECTION_COEFF * (d - ANGLE_CORRECTION_ZERO_MM) / (ANGLE_CORRECTION_ZERO_MM * d))
 }
 
-/// Reduce multiple revolutions to a single sanitized [`Reduction`].
-///
-/// The input capacity `N` bounds the native scans; the output bucket count is
-/// the independent constant `BUCKETS`. A caller therefore names its own bucket
-/// count rather than borrowing the scan's capacity, and a bucket count smaller
-/// than the caller's slot count cannot be requested.
-///
-/// Each revolution is reduced **by angle**, not by index: points are assigned to
-/// fixed-width angular buckets of width [`AggregationConfig::resolution_deg`],
-/// and each bucket is fused independently. A point belongs to bucket `b` when
-/// its (angle-corrected, wrap-normalised) bearing falls in
-/// `[b * resolution, (b + 1) * resolution)`, so revolutions that start at
-/// different angles are matched correctly.
-///
-/// Within a single revolution, when several samples land in the same bucket
-/// (the grid coarser than the device's native resolution, or angle correction
-/// pushing adjacent samples together), the bucket collapses to its **nearest
-/// valid return** — the smallest `distance_mm` — so coarsening never hides a
-/// closer obstacle. No-return samples are ignored unless the whole bucket is a
-/// no-return.
-///
-/// For each bucket, a sample is *valid* when its `distance_mm` is `Some`. If the
-/// fraction of revolutions contributing a valid sample falls below
-/// [`AggregationConfig::validity_ratio`], the output point is a no-return
-/// (`distance_mm == None`, `intensity == 0`); otherwise the valid distances and
-/// intensities are reduced with the configured [`AggregationMethod`].
-///
-/// The output is a fixed grid of `min(ceil(360 / resolution), BUCKETS)` points
-/// (one per bucket), sorted by bearing, with each point's angle set to its
-/// bucket's lower edge (the device's native angle for that bucket). An empty
-/// input slice yields an empty [`Reduction`].
-#[must_use]
-pub fn aggregate<const N: usize, const BUCKETS: usize>(
-    scans: &[Scan<N>],
-    config: &AggregationConfig,
-) -> Reduction<BUCKETS> {
-    if scans.is_empty() {
-        return Reduction::new();
-    }
-
-    let (bins, resolution) = effective_grid::<BUCKETS>(config.resolution_deg);
-
-    let mut out = Reduction::<BUCKETS>::new();
-    out.len = bins;
-    out.resolution_deg = resolution;
-
-    for bin in 0..bins {
-        let angle = bucket_angle_deg(bin, resolution);
-        let (distance, intensity) = reduce_bucket(scans, bin, resolution, config);
-        out.points[bin] = Point {
-            angle_deg: angle,
-            distance_mm: NonZeroU16::new(distance),
-            intensity,
-        };
-    }
-
-    out
-}
-
 /// Reduce a single scan onto a caller-chosen angular grid in one pass.
 ///
-/// [`bucketise`] is the pure one-scan half of [`aggregate`]: it assigns each
-/// point of `scan` to a bucket of `resolution_deg` and keeps the bucket's
-/// nearest valid return, without the cross-scan validity gate or reducer. On a
-/// single scan it produces exactly what [`aggregate`] would with the same grid
-/// and a `Median` method, which is the property the equivalence tests assert.
+/// [`bucketise`] assigns each point of `scan` to a bucket of `resolution_deg` and
+/// keeps the bucket's nearest valid return, without the cross-Spin validity gate
+/// or reducer that [`fuse`] applies. On a single scan it produces exactly what
+/// the retired composite aggregation did with the same grid and a `Median`
+/// method, which is the property the equivalence tests assert against the oracle.
 ///
 /// The grid is `ceil(360 / resolution_deg)` buckets of width `resolution_deg`,
 /// coarsened to `BUCKETS` buckets of width `360 / BUCKETS` when it does not fit;
@@ -160,11 +108,11 @@ pub fn bucketise<const N: usize, const BUCKETS: usize>(scan: &Scan<N>, resolutio
 
 /// Fuse several already-bucketised reductions into a single [`Reduction`].
 ///
-/// [`fuse`] is the pure multi-revolution half of [`aggregate`]: each part is a
-/// [`Reduction`] produced by [`bucketise`] on the **same** angular grid, and
-/// `fuse` reduces them bucket by bucket. The caller owns the storage for the
-/// parts, so `fuse` allocates nothing and copies no more than the output
-/// [`Reduction`].
+/// [`fuse`] reduces several already-bucketised reductions bucket by bucket,
+/// applying a cross-Spin validity gate and a median/mean reducer. Each part is a
+/// [`Reduction`] produced by [`bucketise`] on the **same** angular grid. The
+/// caller owns the storage for the parts, so `fuse` allocates nothing and copies
+/// no more than the output [`Reduction`].
 ///
 /// For each bucket, a part contributes a valid sample when its
 /// [`Point::distance_mm`] is `Some`. Validity is counted **once per part**, not
@@ -172,7 +120,7 @@ pub fn bucketise<const N: usize, const BUCKETS: usize>(scan: &Scan<N>, resolutio
 /// that fraction falls below `validity_ratio`, the bucket is a no-return
 /// (`distance_mm == None`, `intensity == 0`). Otherwise the valid parts'
 /// representative distances and intensities are reduced with `method` using the
-/// same heap-free median/mean as [`aggregate`].
+/// same heap-free median/mean the retired composite used.
 ///
 /// Every part must lie on the same grid: they must share the same `len` and
 /// `resolution_deg` as `parts[0]`. This is checked with a debug assertion rather
@@ -215,7 +163,7 @@ pub fn fuse<const BUCKETS: usize>(
     out
 }
 
-/// The number of angular buckets `aggregate` emits and the effective bin width.
+/// The number of angular buckets [`bucketise`] emits and the effective bin width.
 ///
 /// `ceil(360 / resolution)` buckets are used when they fit within `BUCKETS`. If
 /// that exceeds `BUCKETS`, the grid is coarsened to `BUCKETS` buckets of width
@@ -261,7 +209,7 @@ pub(crate) fn normalise_angle(angle_deg: f32) -> f32 {
 ///
 /// The division computes the bucket in one step; the interval check then repairs
 /// the rare case where float rounding put the result one bucket off, so a point
-/// exactly on a boundary lands in the higher bucket just as [`aggregate`]'s
+/// exactly on a boundary lands in the higher bucket just as the `[lower, upper)`
 /// interval test would place it. The result is clamped into `0..bins` so it can
 /// always index the emitted grid.
 #[allow(
@@ -280,244 +228,13 @@ fn bucket_index(bearing: f32, resolution_deg: f32, bins: usize) -> usize {
     bin.min(bins.saturating_sub(1))
 }
 
-/// The representative valid return of `scan` in bucket `bin`, if any.
-///
-/// Several native samples can land in one bucket when the configured grid is
-/// coarser than the device's native resolution (the capacity-coarsening path)
-/// or when angle correction pushes adjacent samples together. The
-/// representative is the **nearest valid return** — the smallest `distance_mm`
-/// — so coarsening a bucket never hides a closer obstacle. No-return samples
-/// are ignored; a bucket is a no-return only when every sample in it is a
-/// no-return. Distance ties are broken by higher intensity, then by
-/// first-in-revolution order.
-///
-/// Points within a revolution are already in increasing bearing order, but the
-/// array is not globally sorted because it wraps through 360°, so this does a
-/// linear scan.
-#[allow(clippy::cast_precision_loss)]
-fn representative_at_bin<const N: usize>(scan: &Scan<N>, bin: usize, resolution_deg: f32) -> Option<(u16, u8)> {
-    let lower = bin as f32 * resolution_deg;
-    let upper = lower + resolution_deg;
-
-    let mut best: Option<(u16, u8)> = None;
-    for point in &scan.points[..scan.len] {
-        let bearing = normalise_angle(point.angle_deg);
-        if bearing < lower || bearing >= upper {
-            continue;
-        }
-        // A no-return in a mixed bucket is simply ignored; the bucket is a
-        // no-return only when no valid sample is found.
-        let Some(distance) = point.distance_mm else {
-            continue;
-        };
-        let distance = distance.get();
-        match best {
-            None => best = Some((distance, point.intensity)),
-            Some((best_distance, best_intensity)) => {
-                if distance < best_distance || (distance == best_distance && point.intensity > best_intensity) {
-                    best = Some((distance, point.intensity));
-                }
-            }
-        }
-    }
-    best
-}
-
-/// The representative distance (in millimetres) of `scan` in bucket `bin`, if
-/// any.
-///
-/// `None` when the scan has no valid return in the bucket (no point, or only
-/// no-returns).
-fn distance_at_bin<const N: usize>(scan: &Scan<N>, bin: usize, resolution_deg: f32) -> Option<u16> {
-    representative_at_bin(scan, bin, resolution_deg).map(|(distance, _)| distance)
-}
-
-/// The intensity of `scan`'s representative valid return in bucket `bin`, if
-/// any.
-///
-/// Validity is keyed on `distance_mm.is_some()`, so a no-return point's
-/// intensity is ignored even if it is non-zero.
-fn intensity_at_bin<const N: usize>(scan: &Scan<N>, bin: usize, resolution_deg: f32) -> Option<u8> {
-    representative_at_bin(scan, bin, resolution_deg).map(|(_, intensity)| intensity)
-}
-
-/// Reduce all revolutions at one angular bucket to a single `(distance,
-/// intensity)`, applying the validity gate and the configured method.
-///
-/// The returned distance is raw millimetres, with `0` used internally to mean
-/// "no return"; [`aggregate`] maps it back onto `Option<NonZeroU16>`.
-fn reduce_bucket<const N: usize>(
-    scans: &[Scan<N>],
-    bin: usize,
-    resolution_deg: f32,
-    config: &AggregationConfig,
-) -> (u16, u8) {
-    let spins = scans.len();
-    let valid = scans
-        .iter()
-        .filter(|scan| distance_at_bin(scan, bin, resolution_deg).is_some())
-        .count();
-
-    // `valid` and `spins` are tiny (bounded by the number of spins, far below
-    // `f32`'s exact-integer range), so these casts are lossless.
-    #[allow(clippy::cast_precision_loss)]
-    let valid_fraction = (valid as f32) / (spins as f32);
-
-    if valid == 0 || valid_fraction < config.validity_ratio {
-        return (0, 0);
-    }
-
-    let distance = match config.method {
-        AggregationMethod::Median => median_distance(scans, bin, resolution_deg, valid),
-        AggregationMethod::Mean => mean_distance(scans, bin, resolution_deg, valid),
-    };
-    let intensity = match config.method {
-        AggregationMethod::Median => median_intensity(scans, bin, resolution_deg, valid),
-        AggregationMethod::Mean => mean_intensity(scans, bin, resolution_deg, valid),
-    };
-
-    (distance, intensity)
-}
-
-/// The median of the valid distances in bucket `bin` (reduced over `valid`
-/// samples), computed with an `O(n²)` selection so the crate stays heap-free.
-fn median_distance<const N: usize>(scans: &[Scan<N>], bin: usize, resolution_deg: f32, valid: usize) -> u16 {
-    let upper = valid / 2;
-    if valid % 2 == 1 {
-        select_distance(scans, bin, resolution_deg, upper)
-    } else {
-        let lower = select_distance(scans, bin, resolution_deg, upper - 1);
-        let upper = select_distance(scans, bin, resolution_deg, upper);
-        // Both are `u16` and `lower <= upper`, so this stays in range.
-        lower + (upper - lower) / 2
-    }
-}
-
-/// The arithmetic mean of the valid distances in bucket `bin`, truncated to a
-/// whole millimetre.
-fn mean_distance<const N: usize>(scans: &[Scan<N>], bin: usize, resolution_deg: f32, valid: usize) -> u16 {
-    let sum: usize = scans
-        .iter()
-        .filter_map(|scan| distance_at_bin(scan, bin, resolution_deg))
-        .map(usize::from)
-        .sum();
-    // An average of `u16` values cannot exceed `u16::MAX`, so the division is
-    // always in range; `unwrap_or` only guards the (unreachable) conversion
-    // failure path without panicking.
-    u16::try_from(sum / valid).unwrap_or(u16::MAX)
-}
-
-/// The median of the valid intensities in bucket `bin` (validity is keyed on
-/// `distance_mm.is_some()`).
-fn median_intensity<const N: usize>(scans: &[Scan<N>], bin: usize, resolution_deg: f32, valid: usize) -> u8 {
-    let upper = valid / 2;
-    if valid % 2 == 1 {
-        select_intensity(scans, bin, resolution_deg, upper)
-    } else {
-        let lower = select_intensity(scans, bin, resolution_deg, upper - 1);
-        let upper = select_intensity(scans, bin, resolution_deg, upper);
-        // Both are `u8` and `lower <= upper`, so this stays in range.
-        lower + (upper - lower) / 2
-    }
-}
-
-/// The arithmetic mean of the valid intensities in bucket `bin`, truncated to a
-/// whole intensity step.
-fn mean_intensity<const N: usize>(scans: &[Scan<N>], bin: usize, resolution_deg: f32, valid: usize) -> u8 {
-    let sum: usize = scans
-        .iter()
-        .filter_map(|scan| intensity_at_bin(scan, bin, resolution_deg))
-        .map(usize::from)
-        .sum();
-    // An average of `u8` values cannot exceed `u8::MAX`, so the division is
-    // always in range; `unwrap_or` only guards the (unreachable) conversion
-    // failure path without panicking.
-    u8::try_from(sum / valid).unwrap_or(u8::MAX)
-}
-
-/// The `k`-th smallest (0-indexed) valid distance in bucket `bin`.
-///
-/// Selection by counting: for each candidate distance, count how many valid
-/// distances are strictly smaller and how many are equal; the first candidate
-/// whose rank bracket contains `k` is the answer. This is `O(n²)` over the small
-/// set of valid samples, avoiding a heap allocation.
-fn select_distance<const N: usize>(scans: &[Scan<N>], bin: usize, resolution_deg: f32, k: usize) -> u16 {
-    for scan in scans {
-        let Some(value) = distance_at_bin(scan, bin, resolution_deg) else {
-            continue;
-        };
-
-        let (less, equal) = rank_distance(scans, bin, resolution_deg, value);
-        if less <= k && k < less + equal {
-            return value;
-        }
-    }
-    // Unreachable: `reduce_bucket` only calls this when `valid > 0`, so at least
-    // one scan has a valid distance to select.
-    0
-}
-
-/// Count the valid distances in bucket `bin` that are strictly smaller than
-/// (`less`) and equal to (`equal`) `value`.
-fn rank_distance<const N: usize>(scans: &[Scan<N>], bin: usize, resolution_deg: f32, value: u16) -> (usize, usize) {
-    let mut less = 0usize;
-    let mut equal = 0usize;
-    for scan in scans {
-        let Some(d) = distance_at_bin(scan, bin, resolution_deg) else {
-            continue;
-        };
-        if d < value {
-            less += 1;
-        } else if d == value {
-            equal += 1;
-        }
-    }
-    (less, equal)
-}
-
-/// The `k`-th smallest (0-indexed) valid intensity in bucket `bin`.
-///
-/// Validity is keyed on `distance_mm.is_some()` (not intensity), so an
-/// intensity of zero on a valid sample is still a real value.
-fn select_intensity<const N: usize>(scans: &[Scan<N>], bin: usize, resolution_deg: f32, k: usize) -> u8 {
-    for scan in scans {
-        let Some(value) = intensity_at_bin(scan, bin, resolution_deg) else {
-            continue;
-        };
-
-        let (less, equal) = rank_intensity(scans, bin, resolution_deg, value);
-        if less <= k && k < less + equal {
-            return value;
-        }
-    }
-    0
-}
-
-/// Count the valid intensities in bucket `bin` that are strictly smaller than
-/// (`less`) and equal to (`equal`) `value`.
-fn rank_intensity<const N: usize>(scans: &[Scan<N>], bin: usize, resolution_deg: f32, value: u8) -> (usize, usize) {
-    let mut less = 0usize;
-    let mut equal = 0usize;
-    for scan in scans {
-        let Some(v) = intensity_at_bin(scan, bin, resolution_deg) else {
-            continue;
-        };
-        if v < value {
-            less += 1;
-        } else if v == value {
-            equal += 1;
-        }
-    }
-    (less, equal)
-}
-
 /// Reduce all parts at one angular bucket to a single `(distance, intensity)`,
 /// applying the validity gate and the configured method.
 ///
 /// The returned distance is raw millimetres, with `0` used internally to mean
-/// "no return"; [`fuse`] maps it back onto `Option<NonZeroU16>`. This mirrors
-/// [`reduce_bucket`] but reads the per-part bucket representatives directly from
-/// the already-bucketised [`Reduction`]s instead of rescanning raw points.
+/// "no return"; [`fuse`] maps it back onto `Option<NonZeroU16>`. This reads the
+/// per-part bucket representatives directly from the already-bucketised
+/// [`Reduction`]s instead of rescanning raw points.
 fn reduce_fused_bin<const BUCKETS: usize>(
     parts: &[Reduction<BUCKETS>],
     bin: usize,
@@ -553,15 +270,15 @@ fn reduce_fused_bin<const BUCKETS: usize>(
 /// The representative distance (in millimetres) of `part` in bucket `bin`, if
 /// any.
 ///
-/// `None` when the part has a no-return in the bucket, matching
-/// [`distance_at_bin`] on the raw scan.
+/// `None` when the part has a no-return in the bucket, matching how a no-return
+/// bucket in a raw scan behaves.
 fn fused_distance_at_bin<const BUCKETS: usize>(part: &Reduction<BUCKETS>, bin: usize) -> Option<u16> {
     part.points[bin].distance_mm.map(NonZeroU16::get)
 }
 
 /// The intensity of `part`'s representative return in bucket `bin`, if any.
 ///
-/// Validity is keyed on `distance_mm.is_some()`, exactly as in [`aggregate`], so
+/// Validity is keyed on `distance_mm.is_some()`, exactly as in [`bucketise`], so
 /// a no-return point's intensity is ignored even if it is non-zero.
 fn fused_intensity_at_bin<const BUCKETS: usize>(part: &Reduction<BUCKETS>, bin: usize) -> Option<u8> {
     part.points[bin].distance_mm.map(|_| part.points[bin].intensity)

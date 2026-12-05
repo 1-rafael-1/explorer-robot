@@ -105,7 +105,7 @@ impl Default for Config {
     }
 }
 
-/// How several revolutions are combined into a single [`Reduction`].
+/// How several already-bucketised reductions are combined by [`crate::fuse`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AggregationMethod {
     /// Use the median distance across revolutions.
@@ -113,41 +113,6 @@ pub enum AggregationMethod {
     Median,
     /// Use the arithmetic mean distance across revolutions.
     Mean,
-}
-
-/// Post-processing parameters that control multi-revolution aggregation.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AggregationConfig {
-    /// Minimum fraction of revolutions that must report a valid distance for a
-    /// point to be kept.
-    pub validity_ratio: f32,
-    /// How the aggregated distances are combined.
-    pub method: AggregationMethod,
-    /// Angular bin width in degrees. Revolutions are reduced by angle into
-    /// fixed-width buckets of this size.
-    ///
-    /// The device emits at a native 0.9° spacing (400 points per revolution).
-    /// Widths **coarser** than that are supported and are the intended use: each
-    /// bucket gathers several native samples and collapses them to the nearest
-    /// valid return, so coarsening never hides a closer obstacle. Reducing at a
-    /// width wider than the native spacing is also what keeps buckets sampled
-    /// under normal spacing, so a `None` bucket usually means a measured no-return
-    /// rather than an unsampled hole. That is not a guarantee: the driver's
-    /// per-point angle correction displaces each return by its range, so two
-    /// neighbours at very different distances can be spread past a bucket boundary
-    /// and leave the bucket between them unsampled. A non-finite or non-positive
-    /// value falls back to the default.
-    pub resolution_deg: f32,
-}
-
-impl Default for AggregationConfig {
-    fn default() -> Self {
-        Self {
-            validity_ratio: 0.5,
-            method: AggregationMethod::Median,
-            resolution_deg: 0.9,
-        }
-    }
 }
 
 /// Points per revolution the COIN-D6 emits at its native 0.9° resolution
