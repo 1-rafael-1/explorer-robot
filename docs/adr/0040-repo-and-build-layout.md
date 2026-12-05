@@ -374,3 +374,11 @@ versions. The robot and host workspaces were pinned to 1.96.0 while the Bridge f
   fixes and API changes immediately; the Bridge waits on its HAL rather than carrying a second
   xarxa driver or a packet-copying adapter. Revisit the Bridge pin when `esp-hal`/`esp-radio` update
   `xarxa-driver`, and re-check the embassy commit then.
+
+---
+
+**Amendment (2026-12-05, ADR-0062).** A fourth, host-only `build-support` workspace is added at the
+repository root (`build-support/`, its own `[workspace]`), a path `[build-dependencies]` of the
+robot, Bridge and daemon build scripts. It carries the copied `[workspace.lints.clippy]` table, its
+consumers require `version = "0.0.0"`, and it never targets `thumbv8m` or RISC-V. The three deployed
+workspaces' targets, lockfiles and `[lints] workspace = true` rules are unchanged.

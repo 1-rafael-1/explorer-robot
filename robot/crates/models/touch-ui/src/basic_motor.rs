@@ -620,19 +620,11 @@ fn side_powers(left: Option<u8>, right: Option<u8>) -> TextBuf {
 
 /// Format both corrections, e.g. `L 0.970 R 1.000`.
 fn correction_pair_value(pair: CorrectionPair) -> TextBuf {
-    let left = correction_value(pair.left);
-    let right = correction_value(pair.right);
+    let left = pair.left.text();
+    let right = pair.right.text();
     let mut value = TextBuf::new();
     value.fill(format_args!("L {} R {}", left.as_str(), right.as_str()));
     value
-}
-
-/// Format the correction in force with the stored per-mille resolution.
-///
-/// See [`Correction::text`]; the summary's table reuses the same formatting so
-/// the live readout and the applied curve cannot name a factor differently.
-fn correction_value(correction: Correction) -> TextBuf {
-    correction.text()
 }
 
 /// Format a position within the cycle as `n/total`, e.g. `12/20`.
@@ -1122,7 +1114,7 @@ fn count_cell(count: Option<u16>) -> TextBuf {
 
 /// Format a correction cell, or `--` when the point was never recorded.
 fn correction_cell(correction: Option<Correction>) -> TextBuf {
-    correction.map_or_else(placeholder, correction_value)
+    correction.map_or_else(placeholder, Correction::text)
 }
 
 /// Format a whole percent, e.g. `12%`.

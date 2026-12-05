@@ -90,7 +90,7 @@ portable-atomic  = "1"
 static_cell      = "2.1.1"
 
 [build-dependencies]
-build-support = { path = "../build-support" }
+build-support = { path = "../build-support", version = "0.0.0" }
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html
 [profile.dev]

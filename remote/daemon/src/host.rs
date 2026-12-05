@@ -253,9 +253,10 @@ pub async fn run(host: Host) -> Result<(), HostError> {
     let handle = host.start().await?;
     println!("{}", handle.url());
     println!(
-        "remote-daemon: version={} commit={} dirty={} build_unix={}",
+        "remote-daemon: version={} commit={} full={} dirty={} build_unix={}",
         crate::build_identity::VERSION,
         crate::build_identity::COMMIT_SHORT,
+        crate::build_identity::COMMIT_FULL,
         crate::build_identity::dirty(),
         crate::build_identity::BUILD_UNIX,
     );

@@ -191,6 +191,12 @@ System section read the same compiled values (ADR-0063).
   moving a crate means updating the calling build script; the comment beside the
   rerun rules is where to start.
 
+**Note on rendering the missing commit.** The spec's “Identifying the flashed build” story asks a
+no-git build to read `unknown`, and the robot boot log prints the literal `unknown`. The panel and
+the app render the shared unknown marker (`—` in the model and the app; the panel's ASCII fonts
+draw it as a hyphen), following the spec's “unknown values render `—`” rule. The two spellings are
+the same state; neither invents a commit.
+
 **References**
 
 - [ADR-0030](0030-link-protocol-envelope.md) — the envelope and the version rule.

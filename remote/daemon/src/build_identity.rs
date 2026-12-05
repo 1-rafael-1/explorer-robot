@@ -23,6 +23,12 @@ pub const VERSION: &str = concat!(
 /// The eight-character short commit, or [`UNKNOWN`] when git was unavailable.
 pub const COMMIT_SHORT: &str = env!("BUILD_COMMIT");
 
+/// The full commit, or [`UNKNOWN`] when git was unavailable.
+///
+/// The startup log prints it so support can copy the build exactly, matching the
+/// robot and Bridge boot logs; `/version.json` carries the short form.
+pub const COMMIT_FULL: &str = env!("BUILD_COMMIT_FULL");
+
 /// The build time in seconds since the Unix epoch.
 pub const BUILD_UNIX: u32 = parse_u32(env!("BUILD_UNIX"));
 

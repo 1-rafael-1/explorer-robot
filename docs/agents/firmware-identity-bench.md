@@ -34,6 +34,7 @@ cargo +nightly fmt --all -- --check
 cargo check --workspace
 cargo clippy --workspace --target thumbv8m.main-none-eabihf --no-deps -- -D warnings
 cargo test --manifest-path build-support/Cargo.toml --target x86_64-unknown-linux-gnu
+cargo clippy --manifest-path build-support/Cargo.toml --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
 cargo test -p link-protocol --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p link-core --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p link-state --features std --target x86_64-unknown-linux-gnu --tests
