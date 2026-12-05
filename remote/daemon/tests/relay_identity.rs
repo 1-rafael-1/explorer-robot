@@ -8,7 +8,7 @@ mod support;
 
 use remote_daemon::{
     build_identity,
-    relay::Relay,
+    relay::{BRIDGE_IDENTITY_STALE_MS, Relay},
     schema::{BuildIdentity, BuildVersion},
 };
 use support::{must, session_with_app, snapshot};
@@ -96,12 +96,12 @@ fn a_bridge_identity_reaches_the_snapshot_and_survives_a_boot_id_change() {
     let _ = relay.poll(app, 0);
 
     let first = identity("01234567", false);
-    relay.on_bridge_identity(Some(first.clone()));
+    relay.on_bridge_identity(Some(first.clone()), 10);
     let assembled = must(snapshot(&relay.poll(app, 10)), "snapshot after the first stamp");
     assert_eq!(assembled.identity.bridge, Some(first));
 
     let second = identity("89abcdef", true);
-    relay.on_bridge_identity(Some(second.clone()));
+    relay.on_bridge_identity(Some(second.clone()), 20);
     let assembled = must(snapshot(&relay.poll(app, 20)), "snapshot after the replacement");
     assert_eq!(assembled.identity.bridge, Some(second.clone()), "a later stamp wins");
 
@@ -112,5 +112,43 @@ fn a_bridge_identity_reaches_the_snapshot_and_survives_a_boot_id_change() {
         assembled.identity.bridge,
         Some(second),
         "a Bridge build identity is not robot Session state"
+    );
+}
+
+/// A Bridge identity expires once `BRIDGE_INFO` stops arriving, even while the link is up.
+///
+/// This is the reflash-to-old-firmware case: Status keeps flowing at 1 Hz but no `BRIDGE_INFO`
+/// arrives, so the previous firmware's build must not read as the current one. An identical
+/// repeat of the stamp refreshes the receipt time rather than leaving it to expire.
+#[test]
+fn a_bridge_identity_expires_when_bridge_info_stops_arriving() {
+    let mut relay = Relay::new();
+    let app = session_with_app(&mut relay, 7, 0);
+    let _ = relay.poll(app, 0);
+
+    let bridge = identity("01234567", false);
+    relay.on_bridge_identity(Some(bridge.clone()), 100);
+    let assembled = must(snapshot(&relay.poll(app, 110)), "snapshot after the stamp");
+    assert_eq!(assembled.identity.bridge, Some(bridge));
+
+    // An identical repeat just before the window closes keeps the retained build alive.
+    let repeat_at = 100 + BRIDGE_IDENTITY_STALE_MS - 1;
+    relay.on_bridge_identity(Some(identity("01234567", false)), repeat_at);
+    relay.tick(repeat_at + 1);
+    let assembled = must(relay.snapshot(app, repeat_at + 10), "snapshot after the repeat");
+    assert!(
+        assembled.identity.bridge.is_some(),
+        "an identical repeat refreshes the receipt time"
+    );
+
+    // No further repeats: the window closes and the retained build reads unknown.
+    relay.tick(repeat_at + BRIDGE_IDENTITY_STALE_MS + 1);
+    let assembled = must(
+        relay.snapshot(app, repeat_at + BRIDGE_IDENTITY_STALE_MS + 10),
+        "snapshot after expiry",
+    );
+    assert_eq!(
+        assembled.identity.bridge, None,
+        "a stamp that stops arriving expires to null"
     );
 }

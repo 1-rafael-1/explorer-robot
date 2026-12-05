@@ -76,6 +76,14 @@ pub const IDEMPOTENT_RETRIES: u8 = 3;
 /// How long a completion record outlives its acknowledgement (ADR-0039).
 pub const COMPLETION_RETENTION_MS: u64 = 60_000;
 
+/// How long a Bridge identity survives without a fresh `BRIDGE_INFO` (ADR-0063).
+///
+/// The Bridge repeats its stamp every 10 s, so a window longer than one cadence plus margin
+/// means the Bridge that sent it is no longer reporting. Expiring the retained identity keeps the
+/// app honest when a reflash to pre-2.2 firmware leaves Bridge Status flowing but stops the
+/// `BRIDGE_INFO` stream: the last firmware's build must not read as the current one.
+pub const BRIDGE_IDENTITY_STALE_MS: u64 = 15_000;
+
 /// The number of stream slots: one per wire stream.
 const STREAM_SLOTS: usize = 6;
 
@@ -326,6 +334,9 @@ pub struct Relay {
     robot_identity: Option<BuildIdentity>,
     /// The Bridge's latest build identity, from the `BRIDGE_INFO` stream.
     bridge_identity: Option<BuildIdentity>,
+    /// When the latest `BRIDGE_INFO` arrived, including an identical repeat; `None` with no
+    /// identity. Used to expire a retained stamp that has stopped arriving.
+    bridge_identity_ms: Option<u64>,
 }
 
 impl Relay {
@@ -357,6 +368,7 @@ impl Relay {
             bridge_seq: 0,
             robot_identity: None,
             bridge_identity: None,
+            bridge_identity_ms: None,
         }
     }
 
@@ -746,8 +758,10 @@ impl Relay {
     /// The identity is a property of the running Bridge firmware, not of one robot Session, so it
     /// survives a Session close and a Boot Id change, exactly like the Bridge Status. It arrives
     /// as a live stream that the Bridge repeats every 10 s, so every tab is asked for a fresh
-    /// snapshot when the value changes.
-    pub fn on_bridge_identity(&mut self, identity: Option<BuildIdentity>) {
+    /// snapshot when the value changes. The receipt time is recorded even for an identical repeat,
+    /// so [`Relay::tick`] can expire a stamp that stops arriving.
+    pub fn on_bridge_identity(&mut self, identity: Option<BuildIdentity>, now_ms: u64) {
+        self.bridge_identity_ms = identity.as_ref().map(|_| now_ms);
         if self.bridge_identity == identity {
             return;
         }
@@ -1081,6 +1095,14 @@ impl Relay {
             self.expire_in_flight(now_ms);
         }
         self.evict_completions(now_ms);
+
+        // Expire a Bridge identity that has stopped arriving, so a reflash to firmware without
+        // `BRIDGE_INFO` does not keep the previous build on screen while Status still flows.
+        if let Some(sampled_at) = self.bridge_identity_ms
+            && now_ms.saturating_sub(sampled_at) > BRIDGE_IDENTITY_STALE_MS
+        {
+            self.on_bridge_identity(None, now_ms);
+        }
     }
 
     /// Returns whether the link adapter should send `PING` at 1 Hz.

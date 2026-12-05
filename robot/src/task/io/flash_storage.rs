@@ -503,6 +503,15 @@ async fn publish_motor_summary(record: Option<&MotorCalibrationRecord>) {
     calibration::set_calibration_summary(current.with_motor_record(record)).await;
 }
 
+/// Publish the distance part of a record without disturbing the applied motor part.
+///
+/// A Distance read or save applies the scale alone, so the motor curve rows must
+/// keep showing the curve the driver is actually using.
+async fn publish_distance_summary(record: Option<&MotorCalibrationRecord>) {
+    let current = calibration::get_calibration_summary().await;
+    calibration::set_calibration_summary(current.with_distance_record(record)).await;
+}
+
 /// Publish the DMP summary part for `words`, or clear it.
 ///
 async fn publish_dmp_summary(words: Option<DmpBiasWords>) {
@@ -627,19 +636,20 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                                 );
                             }
                             publish_distance_scale(record.scale_measured().then_some(scale)).await;
-                            publish_motor_summary(Some(&record)).await;
+                            publish_distance_summary(Some(&record)).await;
                         }
                         Ok(None) => {
                             info!("No distance calibration found in flash - nominal scale in force");
                             publish_distance_scale(None).await;
-                            publish_motor_summary(None).await;
+                            publish_distance_summary(None).await;
                         }
                         Err(e) => {
                             error!("Failed to load distance calibration: {}", defmt::Debug2Format(&e));
                             publish_distance_scale(None).await;
-                            // Leave the summary the Motor query built: both queries
-                            // read the same record, and a Distance-only failure must
-                            // not retire a motor part that did load.
+                            // Clear only the distance rows: the applied distance is
+                            // now the nominal fallback, but the motor curve the
+                            // Motor query applied is still in force.
+                            publish_distance_summary(None).await;
                         }
                     }
                 }
@@ -781,7 +791,7 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                         // Publish only once flash holds the record, so a failed
                         // write leaves the previous scale in force.
                         calibration::set_distance_scale(Some(scale)).await;
-                        publish_motor_summary(Some(&payload.0)).await;
+                        publish_distance_summary(Some(&payload.0)).await;
                         info!("Distance calibration saved: {} counts/cm", scale.counts_per_cm());
                     }
                     Err(e) => {

@@ -1028,9 +1028,7 @@ const fn shows_system_info(screen: Screen) -> bool {
 /// is absent or stale, so the panel shows `—` rather than a fake Bridge build.
 async fn read_system_info() -> SystemInfo {
     let battery = power::get_battery_snapshot().await;
-    let compensation = battery
-        .rail_voltage
-        .map(crate::task::motor_driver::voltage_compensation);
+    let compensation = battery.compensation;
 
     let (motor, distance, dmp, calibration_summary) = {
         let state = calibration::CALIBRATION_STATE.lock().await;

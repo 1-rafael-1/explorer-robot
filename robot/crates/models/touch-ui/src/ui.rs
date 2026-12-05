@@ -260,13 +260,20 @@ impl Ui {
         self.activated
     }
 
-    /// Replace the System Info snapshot, reporting whether it changed.
+    /// Replace the System Info snapshot, reporting whether the visible content changed.
+    ///
+    /// The snapshot carries continuously changing values (uptime, sample age) that most pages do
+    /// not draw. A detail page compares the rows it renders, so a value it does not show cannot
+    /// force a full frame flush at the tick rate; the section and calibration menus draw no values
+    /// at all. The latest snapshot is stored either way.
     pub fn set_system_info(&mut self, info: SystemInfo) -> bool {
-        if info == self.system_info {
-            return false;
-        }
+        let changed = match self.screen {
+            Screen::InfoPage(page) => !page.rows(&info).eq(page.rows(&self.system_info)),
+            Screen::SystemInfo | Screen::SystemInfoCalibration => false,
+            _ => info != self.system_info,
+        };
         self.system_info = info;
-        true
+        changed
     }
 
     /// Replace the link snapshot, reporting whether it changed.

@@ -25,6 +25,7 @@ static POWER_STATE: Mutex<CriticalSectionRawMutex, PowerState> = Mutex::new(Powe
     battery_voltage: None,
     rail_voltage: None,
     rail_sampled_at: None,
+    compensation: None,
 });
 
 /// Power-related state shared across the system.
@@ -38,6 +39,9 @@ struct PowerState {
     /// When `rail_voltage` was measured. The motor driver uses this to reject
     /// samples taken before it became idle.
     rail_sampled_at: Option<Instant>,
+    /// The voltage-compensation factor the motor driver is actually applying, or
+    /// `None` until the driver computes its first one.
+    compensation: Option<f32>,
 }
 
 /// Write a complete battery measurement in one atomic update.
@@ -62,6 +66,15 @@ pub async fn set_battery(level: u8, voltage: f32) {
     state.battery_voltage = Some(voltage);
 }
 
+/// Publish the voltage-compensation factor the motor driver is applying.
+///
+/// The driver retains a factor across loaded samples and only refreshes it from an
+/// idle rail sample, so this is the applied value, not a fresh projection from the
+/// latest ADC reading. The Power page reads it instead of recomputing.
+pub async fn set_compensation(factor: f32) {
+    POWER_STATE.lock().await.compensation = Some(factor);
+}
+
 /// A consistent snapshot of the power state, read under a single lock.
 #[derive(Clone, Copy, Debug)]
 pub struct BatterySnapshot {
@@ -73,6 +86,8 @@ pub struct BatterySnapshot {
     pub rail_voltage: Option<f32>,
     /// When `rail_voltage` was sampled, if available.
     pub rail_sampled_at: Option<Instant>,
+    /// The voltage-compensation factor the motor driver is applying, if any.
+    pub compensation: Option<f32>,
 }
 
 /// Read the battery and motor-rail state under a single lock, returning a
@@ -84,6 +99,7 @@ pub async fn get_battery_snapshot() -> BatterySnapshot {
         voltage: state.battery_voltage,
         rail_voltage: state.rail_voltage,
         rail_sampled_at: state.rail_sampled_at,
+        compensation: state.compensation,
     }
 }
 

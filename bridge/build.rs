@@ -7,16 +7,22 @@ fn main() {
     println!("cargo:rustc-link-arg=-Tlinkall.x");
 
     // Compile the build identity into the binary and keep it fresh. The dirty
-    // path set is the Bridge workspace (sources, manifests and `Cargo.lock`)
-    // plus the shared path dependencies it compiles in: `link-protocol` and
-    // `bridge-net`. A change anywhere in this set flips the dirty flag and
-    // reruns the stamp; a dirty robot-only path outside `link-protocol` does
-    // not, while a dirty `bridge-net` or `link-protocol` marks the Bridge dirty.
-    // The helper also watches its own source, `.git/HEAD` and the ref HEAD
-    // points to, so a branch switch with identical sources reruns the stamp.
+    // path set is the Bridge workspace (sources, manifests and `Cargo.lock`),
+    // the shared path dependencies it compiles in (`link-protocol` and
+    // `bridge-net`), and the shared `build-support` helper whose probe produces
+    // the stamp. A change anywhere in this set flips the dirty flag and reruns
+    // the stamp; a dirty robot-only path outside `link-protocol` does not, while
+    // a dirty `bridge-net`, `link-protocol` or `build-support` marks the Bridge
+    // dirty. The helper also watches its own source, `.git/HEAD` and the ref
+    // HEAD points to, so a branch switch with identical sources reruns the stamp.
     build_support::emit(
         Path::new(env!("CARGO_MANIFEST_DIR")),
-        &["bridge", "robot/crates/link/link-protocol", "remote/bridge-net"],
+        &[
+            "bridge",
+            "build-support",
+            "robot/crates/link/link-protocol",
+            "remote/bridge-net",
+        ],
     );
 }
 

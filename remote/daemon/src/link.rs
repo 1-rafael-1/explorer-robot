@@ -894,8 +894,8 @@ impl Session {
         }
     }
 
-    /// Schedules `GET_STATUS`, the paged `GET_CATALOGUE` and the one-shot `GET_IDENTITY` within the
-    /// bring-up budget.
+    /// Schedules `GET_STATUS` and the paged `GET_CATALOGUE` within the bring-up budget, and the
+    /// one-shot `GET_IDENTITY` on any idle lane once both of those have seeded.
     fn schedule_bring_up(&mut self, relay: &Mutex<Relay>, config: &LinkConfig, now: Instant) {
         if self.bring_up_active && now >= self.bring_up_deadline {
             self.bring_up_active = false;
@@ -913,7 +913,25 @@ impl Session {
             self.reset_missing_bring_up();
         }
 
-        if !self.bring_up_active || self.pending_query.is_some() {
+        if self.pending_query.is_some() {
+            return;
+        }
+
+        // The one-shot identity query never blocks bring-up. Once the mandatory Status and
+        // Catalogue seeds are done it may use any idle lane, even after the bring-up budget has
+        // expired: scheduling it only inside the budget would lose it for the whole Session when
+        // the two earlier queries finish near the deadline or an app command held the lane.
+        if self.status_seed && self.catalogue_seed {
+            if !self.identity_seed && self.send_query(relay, Command::GetIdentity, 0).is_some() {
+                // One-shot per Session: a timeout clears `pending_query` but leaves this set, so
+                // the query is not resent until a new Session asks again.
+                self.identity_seed = true;
+                self.pending_query = Some(PendingQuery { sent_at: now });
+            }
+            return;
+        }
+
+        if !self.bring_up_active {
             return;
         }
         if !self.status_seed {
@@ -925,11 +943,6 @@ impl Session {
                 .send_query(relay, Command::GetCatalogue, self.catalogue_next_page)
                 .is_some()
         {
-            self.pending_query = Some(PendingQuery { sent_at: now });
-        } else if !self.identity_seed && self.send_query(relay, Command::GetIdentity, 0).is_some() {
-            // One-shot per Session: a timeout clears `pending_query` but leaves this set, so the
-            // query is not resent until a new Session asks again.
-            self.identity_seed = true;
             self.pending_query = Some(PendingQuery { sent_at: now });
         }
     }
@@ -1043,7 +1056,7 @@ impl Session {
             // A malformed stamp is ignored and the last good identity is kept. There is no reply
             // and the Bridge repeats the stamp every 10 s, so a lost frame repairs itself.
             if let Ok(info) = BuildInfo::decode(&frame.payload) {
-                lock(relay).on_bridge_identity(Some(identity_from_wire(&info)));
+                lock(relay).on_bridge_identity(Some(identity_from_wire(&info)), now_ms);
             }
             return;
         }

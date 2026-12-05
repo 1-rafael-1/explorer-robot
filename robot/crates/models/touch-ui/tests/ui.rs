@@ -1235,7 +1235,7 @@ fn distance_page_names_the_applied_scale() {
     );
 }
 
-/// Test the DMP page's snapshot version and nine words.
+/// Test the DMP page's snapshot version and nine words, one word per row.
 #[test]
 fn dmp_page_names_the_snapshot() {
     assert_eq!(
@@ -1243,11 +1243,36 @@ fn dmp_page_names_the_snapshot() {
         vec![
             ("Status".to_owned(), "Loaded".to_owned()),
             ("Snapshot ver".to_owned(), DMP_BIAS_FORMAT_VERSION.to_string()),
-            ("Gyro".to_owned(), "     1    -2     3".to_owned()),
-            ("Accel".to_owned(), "    -4     5    -6".to_owned()),
-            ("Compass".to_owned(), "     7    -8     9".to_owned()),
+            ("Gyro X".to_owned(), "1".to_owned()),
+            ("Gyro Y".to_owned(), "-2".to_owned()),
+            ("Gyro Z".to_owned(), "3".to_owned()),
+            ("Accel X".to_owned(), "-4".to_owned()),
+            ("Accel Y".to_owned(), "5".to_owned()),
+            ("Accel Z".to_owned(), "-6".to_owned()),
+            ("Compass X".to_owned(), "7".to_owned()),
+            ("Compass Y".to_owned(), "-8".to_owned()),
+            ("Compass Z".to_owned(), "9".to_owned()),
         ]
     );
+}
+
+/// Test that the widest possible bias word fits the value column on one row.
+#[test]
+fn every_dmp_bias_word_fits_the_value_column() {
+    let mut info = sample_system_info();
+    info.calibration.dmp.bias = Some([i32::MIN; 9]);
+
+    for (index, row) in InfoPage::Dmp.rows(&info).enumerate() {
+        let column = info_page_value_rect(index).size.width;
+        let glyphs = u32::try_from(row.value().chars().count()).unwrap_or(u32::MAX);
+        // The six-pixel font's widest digit and sign are six pixels each.
+        assert!(
+            glyphs * 6 <= column,
+            "DMP row {index} ({}) needs {} px but the value column is {column} px",
+            row.label(),
+            glyphs * 6
+        );
+    }
 }
 
 /// Test the Runtime page's uptime, reset cause, version, commit and link
@@ -1514,6 +1539,31 @@ fn calibration_summary_maps_a_measured_scale() {
     );
 }
 
+/// Test that a distance-only update changes the distance rows and leaves the
+/// applied motor curve untouched.
+///
+/// A Distance read or save applies the scale alone; replacing the motor part from
+/// the same flash record would show a curve the driver is not using when the motor
+/// part did not apply (for example after a timed-out Motor save).
+#[test]
+fn a_distance_only_update_preserves_the_applied_motor_part() {
+    let applied = CalibrationSummary::from_record(&symmetric_record(false));
+    assert!(!applied.distance.measured, "the nominal record has no measured scale");
+
+    let saved = applied.with_distance_record(Some(&symmetric_record(true)));
+    assert_eq!(saved.motor, applied.motor, "the applied curve is preserved");
+    assert!(saved.distance.measured, "the distance rows take the new scale");
+    assert_eq!(saved.distance.counts_per_cm, Some(17.36));
+
+    let cleared = saved.with_distance_record(None);
+    assert_eq!(cleared.motor, applied.motor, "a distance failure keeps the motor part");
+    assert_eq!(
+        cleared.distance,
+        CalibrationSummary::empty().distance,
+        "a distance failure clears only the distance rows"
+    );
+}
+
 /// Test that a scale-only record fills the scale but no curve, counts or
 /// Breakaways, and reads run id 0 as unknown.
 #[test]
@@ -1700,6 +1750,35 @@ fn the_ui_reports_the_system_info_snapshot_it_was_given() {
     assert!(ui.set_system_info(info));
     assert!(!ui.set_system_info(info));
     assert_eq!(ui.system_info(), &info);
+}
+
+/// Test that a detail page reports a change only when a row it draws changes.
+///
+/// The snapshot's `uptime_ms` advances every tick, but the Runtime page draws
+/// whole seconds. Without the row comparison, every System Info page would flush
+/// a full frame at the tick rate even while nothing visible moved.
+#[test]
+fn an_info_page_redraws_only_when_a_rendered_row_changes() {
+    let mut ui = Ui::new();
+    assert!(ui.show_screen(Screen::InfoPage(InfoPage::Runtime)));
+
+    let info = sample_system_info();
+    assert!(ui.set_system_info(info), "the first snapshot changes every row");
+
+    let same_second = SystemInfo {
+        uptime_ms: info.uptime_ms + 500,
+        ..info
+    };
+    assert!(
+        !ui.set_system_info(same_second),
+        "a sub-second uptime change is not drawn"
+    );
+
+    let next_second = SystemInfo {
+        uptime_ms: info.uptime_ms + 1_500,
+        ..info
+    };
+    assert!(ui.set_system_info(next_second), "a new uptime second is drawn");
 }
 
 /// A representative Bridge Status for the Link tests.

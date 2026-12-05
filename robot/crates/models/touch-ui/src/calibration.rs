@@ -157,6 +157,18 @@ impl CalibrationSummary {
         self
     }
 
+    /// Replace only the distance part from `record`, or clear it when it is
+    /// `None`, preserving the applied motor part.
+    ///
+    /// A Distance read or save applies the record's scale without touching the
+    /// motor curve, so only the distance rows may change. Replacing the motor part
+    /// here would show a curve the driver did not apply.
+    #[must_use]
+    pub fn with_distance_record(mut self, record: Option<&MotorCalibrationRecord>) -> Self {
+        self.distance = record.map_or(DistanceCalibrationSummary::EMPTY, distance_summary);
+        self
+    }
+
     /// Replace the DMP part from `snapshot`, or clear it when it is `None`,
     /// preserving the motor and distance parts.
     #[must_use]

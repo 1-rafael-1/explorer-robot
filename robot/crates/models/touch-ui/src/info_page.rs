@@ -136,9 +136,12 @@ impl InfoPage {
     const fn row_count(self) -> usize {
         match self {
             Self::Firmware => 9,
-            Self::Power | Self::Distance | Self::Dmp | Self::Runtime | Self::Sensors => 5,
+            Self::Power | Self::Distance | Self::Runtime | Self::Sensors => 5,
             Self::MotorCal => 10,
-            Self::MotorCurve => 11,
+            // The Motor Curve table has eleven rows. The DMP page also needs eleven:
+            // status and snapshot version plus nine bias words, one per row, because
+            // three unrestricted `i32`s do not fit the value column on one row.
+            Self::MotorCurve | Self::Dmp => 11,
         }
     }
 
@@ -323,17 +326,33 @@ fn distance_row(info: &SystemInfo, index: usize) -> InfoRow {
 }
 
 /// Build the DMP page's row `index`.
+///
+/// Each of the nine bias words gets its own row: an `i32` can need eleven glyphs (`-2147483648`),
+/// and three do not fit the value column on one row.
 fn dmp_row(info: &SystemInfo, index: usize) -> InfoRow {
     let dmp = &info.calibration.dmp;
     match index {
         0 => info_row("Status", status_text(info.dmp_calibration)),
         1 => info_row("Snapshot ver", number_text(dmp.snapshot_version.map(u32::from))),
-        2 => info_row("Gyro", words_text(dmp.bias, 0)),
-        3 => info_row("Accel", words_text(dmp.bias, 3)),
-        4 => info_row("Compass", words_text(dmp.bias, 6)),
-        _ => placeholder_row(),
+        _ => {
+            let word = index - 2;
+            info_row(DMP_WORD_LABELS[word], bias_word_text(dmp.bias, word))
+        }
     }
 }
+
+/// The nine bias-word row labels, in snapshot order.
+const DMP_WORD_LABELS: [&str; 9] = [
+    "Gyro X",
+    "Gyro Y",
+    "Gyro Z",
+    "Accel X",
+    "Accel Y",
+    "Accel Z",
+    "Compass X",
+    "Compass Y",
+    "Compass Z",
+];
 
 /// Build the Runtime page's row `index`.
 fn runtime_row(info: &SystemInfo, index: usize) -> InfoRow {
@@ -507,18 +526,9 @@ fn table_value(cells: [TextBuf; CALIBRATION_POINTS]) -> TextBuf {
     row
 }
 
-/// The three bias words starting at `start`, as fixed-width cells, or the
-/// unknown marker when no snapshot is loaded.
-fn words_text(bias: Option<[i32; 9]>, start: usize) -> TextBuf {
-    let Some(bias) = bias else {
-        return unknown();
-    };
-    text(format_args!(
-        "{:>6}{:>6}{:>6}",
-        bias[start],
-        bias[start + 1],
-        bias[start + 2]
-    ))
+/// The bias word at `index`, or the unknown marker when no snapshot is loaded.
+fn bias_word_text(bias: Option<[i32; 9]>, index: usize) -> TextBuf {
+    bias.map_or_else(unknown, |bias| text(format_args!("{}", bias[index])))
 }
 
 /// The placeholder page's one row.
