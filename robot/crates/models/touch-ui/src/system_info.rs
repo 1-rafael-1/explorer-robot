@@ -7,6 +7,8 @@
 
 pub use link_state::BuildIdentity;
 
+use crate::calibration::CalibrationSummary;
+
 /// The status of one calibration, as shown on the calibration pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CalibrationStatus {
@@ -69,6 +71,11 @@ pub struct SystemInfo {
     pub distance_calibration: CalibrationStatus,
     /// DMP compass calibration status.
     pub dmp_calibration: CalibrationStatus,
+    /// The applied calibration values the calibration pages show.
+    ///
+    /// It is retained in Calibration State and published at boot load and on a
+    /// successful save, so the UI tick never reads flash.
+    pub calibration: CalibrationSummary,
 }
 
 impl SystemInfo {
@@ -96,6 +103,7 @@ impl SystemInfo {
             motor_calibration: CalibrationStatus::Unknown,
             distance_calibration: CalibrationStatus::Unknown,
             dmp_calibration: CalibrationStatus::Unknown,
+            calibration: CalibrationSummary::empty(),
         }
     }
 }

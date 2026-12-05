@@ -22,6 +22,7 @@
 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
 use motor_cal::{Curve, DistanceScale};
+use touch_ui::CalibrationSummary;
 
 use crate::system::state::CalibrationStatus;
 
@@ -33,6 +34,7 @@ pub static CALIBRATION_STATE: Mutex<CriticalSectionRawMutex, CalibrationState> =
     motor_curve: None,
     distance_scale: None,
     motor_run_id: 0,
+    calibration_summary: CalibrationSummary::empty(),
 });
 
 /// Calibration state shared across the system.
@@ -71,6 +73,13 @@ pub struct CalibrationState {
     /// durable record. The save confirmation itself is the flash task's reply, not
     /// this id.
     pub motor_run_id: u32,
+    /// The compact calibration summary the System Info pages read.
+    ///
+    /// It is published at boot load and on a successful save, so the UI tick
+    /// copies a retained leaf rather than reading flash. The motor and distance
+    /// parts come from the applied Motor Calibration record; the DMP part comes
+    /// from the DMP Bias Snapshot.
+    pub calibration_summary: CalibrationSummary,
 }
 
 impl CalibrationState {
@@ -137,6 +146,23 @@ pub async fn get_motor_run_id() -> u32 {
 /// run that the curve leaf does not match.
 pub async fn set_motor_run_id(run_id: u32) {
     CALIBRATION_STATE.lock().await.motor_run_id = run_id;
+}
+
+/// Replace the retained calibration summary.
+///
+/// The flash task calls this after a boot load or a successful save. The value
+/// is [`Copy`], so the lock is held only for the assignment.
+pub async fn set_calibration_summary(summary: CalibrationSummary) {
+    CALIBRATION_STATE.lock().await.calibration_summary = summary;
+}
+
+/// Read the retained calibration summary.
+///
+/// The UI tick calls this once and copies the leaf into its snapshot, so no
+/// flash read and no second lock is involved. The returned value is a copy, so
+/// no lock outlives this call.
+pub async fn get_calibration_summary() -> CalibrationSummary {
+    CALIBRATION_STATE.lock().await.calibration_summary
 }
 
 /// Publish the measured encoder scale, or retire it when it is `None`.

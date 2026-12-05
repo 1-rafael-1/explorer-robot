@@ -1013,8 +1013,8 @@ const fn shows_system_info(screen: Screen) -> bool {
     )
 }
 
-/// Read the measurements, build identities and calibration statuses into a
-/// neutral snapshot.
+/// Read the measurements, build identities, calibration statuses and the
+/// retained calibration summary into a neutral snapshot.
 ///
 /// The lock order documented by the state modules is respected: the power
 /// accessor is called first, then `CALIBRATION_STATE` is locked, and the
@@ -1029,9 +1029,14 @@ async fn read_system_info() -> SystemInfo {
         .rail_voltage
         .map(crate::task::motor_driver::voltage_compensation);
 
-    let (motor, distance, dmp) = {
+    let (motor, distance, dmp, calibration_summary) = {
         let state = calibration::CALIBRATION_STATE.lock().await;
-        (state.motor_cal_status, state.distance_cal_status, state.dmp_cal_status)
+        (
+            state.motor_cal_status,
+            state.distance_cal_status,
+            state.dmp_cal_status,
+            state.calibration_summary,
+        )
     };
 
     let now_ms = Instant::now().as_millis();
@@ -1059,6 +1064,7 @@ async fn read_system_info() -> SystemInfo {
         motor_calibration: calibration::ui_status(motor),
         distance_calibration: calibration::ui_status(distance),
         dmp_calibration: calibration::ui_status(dmp),
+        calibration: calibration_summary,
     }
 }
 

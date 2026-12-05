@@ -7,16 +7,23 @@
 //! the [`INFO_PAGE_ROWS`](crate::geometry::INFO_PAGE_ROWS) budget and never
 //! scrolls.
 //!
-//! The Firmware and Power pages carry real data. The calibration pages
-//! (`MotorCal`, `MotorCurve`, `Distance`, `Dmp`) and the `Runtime` and `Sensors`
-//! pages are placeholders until their tickets fill them in; they still open and
-//! return to the right parent so the navigation is complete.
+//! The Firmware, Power and four calibration pages carry real data; the `Runtime`
+//! and `Sensors` pages remain placeholders until their tickets fill them in. The
+//! calibration pages read the retained
+//! [`CalibrationSummary`](crate::calibration::CalibrationSummary) carried by
+//! [`SystemInfo`], never flash.
 
-use core::fmt;
+use core::fmt::{self, Write as _};
 
 use link_state::BuildIdentity;
 
-use crate::{buffer::TextBuf, screens::Screen, system_info::SystemInfo};
+use crate::{
+    basic_motor::{Correction, SUMMARY_POWERS},
+    buffer::TextBuf,
+    calibration::{CALIBRATION_LEGS, CALIBRATION_POINTS, MotorCalibrationSummary},
+    screens::Screen,
+    system_info::{CalibrationStatus, SystemInfo},
+};
 
 /// The value every unknown field renders.
 ///
@@ -82,13 +89,13 @@ pub enum InfoPage {
     Firmware,
     /// The battery, pack and rail measurements.
     Power,
-    /// Motor Calibration status and curve (placeholder).
+    /// Motor Calibration status and curve.
     MotorCal,
-    /// The measured motor curve (placeholder).
+    /// The measured motor curve.
     MotorCurve,
-    /// Distance calibration (placeholder).
+    /// Distance calibration.
     Distance,
-    /// The DMP bias snapshot (placeholder).
+    /// The DMP bias snapshot.
     Dmp,
     /// Uptime and reset cause (placeholder).
     Runtime,
@@ -128,8 +135,10 @@ impl InfoPage {
     const fn row_count(self) -> usize {
         match self {
             Self::Firmware => 9,
-            Self::Power => 5,
-            Self::MotorCal | Self::MotorCurve | Self::Distance | Self::Dmp | Self::Runtime | Self::Sensors => 1,
+            Self::Power | Self::Distance | Self::Dmp => 5,
+            Self::MotorCal => 10,
+            Self::MotorCurve => 11,
+            Self::Runtime | Self::Sensors => 1,
         }
     }
 
@@ -144,9 +153,11 @@ impl InfoPage {
         match self {
             Self::Firmware => firmware_row(info, index),
             Self::Power => power_row(info, index),
-            Self::MotorCal | Self::MotorCurve | Self::Distance | Self::Dmp | Self::Runtime | Self::Sensors => {
-                placeholder_row()
-            }
+            Self::MotorCal => motor_cal_row(info, index),
+            Self::MotorCurve => motor_curve_row(info, index),
+            Self::Distance => distance_row(info, index),
+            Self::Dmp => dmp_row(info, index),
+            Self::Runtime | Self::Sensors => placeholder_row(),
         }
     }
 }
@@ -249,6 +260,179 @@ fn power_row(info: &SystemInfo, index: usize) -> InfoRow {
         4 => info_row("Sample age", age_text(info.sample_age_ms)),
         _ => placeholder_row(),
     }
+}
+
+/// Build the Motor Cal page's row `index`.
+fn motor_cal_row(info: &SystemInfo, index: usize) -> InfoRow {
+    let motor = &info.calibration.motor;
+    match index {
+        0 => info_row("Status", status_text(info.motor_calibration)),
+        1 => info_row("Record ver", number_text(motor.record_version.map(u32::from))),
+        2 => info_row("Run id", number_text(motor.run_id)),
+        3 => info_row("Floor", percent_text(motor.floor_percent)),
+        4 => info_row("Scale", scale_text(motor.scale_counts_per_cm)),
+        5 => info_row(
+            "Measured",
+            measured_text(motor.record_version.is_some(), motor.scale_measured),
+        ),
+        6 => info_row("Brk L fwd", percent_text(motor.breakaways[0])),
+        7 => info_row("Brk L rev", percent_text(motor.breakaways[1])),
+        8 => info_row("Brk R fwd", percent_text(motor.breakaways[2])),
+        9 => info_row("Brk R rev", percent_text(motor.breakaways[3])),
+        _ => placeholder_row(),
+    }
+}
+
+/// Build the Motor Curve page's row `index`.
+///
+/// The page is two fixed-width tables plus a footer: a counts header and four
+/// leg rows, a corrections header and four leg rows, then the floor and scale.
+fn motor_curve_row(info: &SystemInfo, index: usize) -> InfoRow {
+    let motor = &info.calibration.motor;
+    match index {
+        0 => info_row("Counts", power_header()),
+        1..=CALIBRATION_LEGS => {
+            let leg = index - 1;
+            info_row(LEG_LABELS[leg], table_value(count_cells(motor.counts[leg])))
+        }
+        _ if index == CALIBRATION_LEGS + 1 => info_row("Corr", power_header()),
+        _ if index <= 2 * CALIBRATION_LEGS + 1 => {
+            let leg = index - (CALIBRATION_LEGS + 2);
+            info_row(LEG_LABELS[leg], table_value(correction_cells(motor.corrections[leg])))
+        }
+        _ if index == 2 * CALIBRATION_LEGS + 2 => info_row("Floor/scale", motor_curve_footer(motor)),
+        _ => placeholder_row(),
+    }
+}
+
+/// Build the Distance page's row `index`.
+fn distance_row(info: &SystemInfo, index: usize) -> InfoRow {
+    let distance = &info.calibration.distance;
+    match index {
+        0 => info_row("Status", status_text(info.distance_calibration)),
+        1 => info_row("Counts/cm", decimal_text(distance.counts_per_cm)),
+        2 => info_row("Counts/rev", whole_text(distance.counts_per_rev)),
+        3 => info_row(
+            "Measured",
+            measured_text(distance.record_version.is_some(), distance.measured),
+        ),
+        4 => info_row("Record ver", number_text(distance.record_version.map(u32::from))),
+        _ => placeholder_row(),
+    }
+}
+
+/// Build the DMP page's row `index`.
+fn dmp_row(info: &SystemInfo, index: usize) -> InfoRow {
+    let dmp = &info.calibration.dmp;
+    match index {
+        0 => info_row("Status", status_text(info.dmp_calibration)),
+        1 => info_row("Snapshot ver", number_text(dmp.snapshot_version.map(u32::from))),
+        2 => info_row("Gyro", words_text(dmp.bias, 0)),
+        3 => info_row("Accel", words_text(dmp.bias, 3)),
+        4 => info_row("Compass", words_text(dmp.bias, 6)),
+        _ => placeholder_row(),
+    }
+}
+
+/// The Test Leg labels, in the cycle order the summary arrays use.
+const LEG_LABELS: [&str; CALIBRATION_LEGS] = ["L fwd", "L rev", "R fwd", "R rev"];
+
+/// The width of one fixed-width table cell, in glyphs.
+///
+/// Five glyphs hold the widest count (`65535`) and correction (`0.970`); six
+/// leave a one-glyph gutter so columns read apart at the six-pixel font.
+const TABLE_CELL_W: usize = 6;
+
+/// The status label for a calibration domain.
+fn status_text(status: CalibrationStatus) -> TextBuf {
+    text(format_args!("{}", status.label()))
+}
+
+/// Format an optional whole number, or the unknown marker.
+fn number_text(value: Option<u32>) -> TextBuf {
+    value.map_or_else(unknown, |value| text(format_args!("{value}")))
+}
+
+/// Format an optional whole percent, or the unknown marker.
+fn percent_text(percent: Option<u8>) -> TextBuf {
+    percent.map_or_else(unknown, |percent| text(format_args!("{percent}%")))
+}
+
+/// Format an optional scale to one decimal with its unit, or the unknown marker.
+fn scale_text(counts_per_cm: Option<f32>) -> TextBuf {
+    counts_per_cm.map_or_else(unknown, |counts| text(format_args!("{counts:.1}/cm")))
+}
+
+/// Format an optional value to one decimal, or the unknown marker.
+fn decimal_text(value: Option<f32>) -> TextBuf {
+    value.map_or_else(unknown, |value| text(format_args!("{value:.1}")))
+}
+
+/// Format an optional count to the nearest whole number, or the unknown marker.
+fn whole_text(value: Option<f32>) -> TextBuf {
+    value.map_or_else(unknown, |value| text(format_args!("{value:.0}")))
+}
+
+/// Format measured-or-nominal, or the unknown marker when no record is present.
+fn measured_text(present: bool, measured: bool) -> TextBuf {
+    if !present {
+        unknown()
+    } else if measured {
+        text(format_args!("measured"))
+    } else {
+        text(format_args!("nominal"))
+    }
+}
+
+/// The four tabulated powers as fixed-width header cells.
+fn power_header() -> TextBuf {
+    let cells = SUMMARY_POWERS.map(|power| text(format_args!("{power}")));
+    table_value(cells)
+}
+
+/// The four counts as fixed-width cells, with the unknown marker for a gap.
+fn count_cells(counts: [Option<u16>; CALIBRATION_POINTS]) -> [TextBuf; CALIBRATION_POINTS] {
+    counts.map(|count| count.map_or_else(unknown, |count| text(format_args!("{count}"))))
+}
+
+/// The four corrections as fixed-width cells, with the unknown marker for a gap.
+fn correction_cells(corrections: [Option<Correction>; CALIBRATION_POINTS]) -> [TextBuf; CALIBRATION_POINTS] {
+    corrections.map(|correction| correction.map_or_else(unknown, Correction::text))
+}
+
+/// The floor and scale footer, e.g. `Floor 40%  Scale 54.3/cm`.
+fn motor_curve_footer(motor: &MotorCalibrationSummary) -> TextBuf {
+    let floor = percent_text(motor.floor_percent);
+    let scale = scale_text(motor.scale_counts_per_cm);
+    text(format_args!("Floor {}  Scale {}", floor.as_str(), scale.as_str()))
+}
+
+/// Join four cells into one right-aligned, fixed-width row.
+fn table_value(cells: [TextBuf; CALIBRATION_POINTS]) -> TextBuf {
+    let mut row = TextBuf::new();
+    for cell in cells {
+        let cell = cell.as_str();
+        // Count glyphs, not UTF-8 bytes: the unknown marker draws as one hyphen.
+        for _ in cell.chars().count()..TABLE_CELL_W {
+            let _ = row.write_str(" ");
+        }
+        let _ = row.write_str(cell);
+    }
+    row
+}
+
+/// The three bias words starting at `start`, as fixed-width cells, or the
+/// unknown marker when no snapshot is loaded.
+fn words_text(bias: Option<[i32; 9]>, start: usize) -> TextBuf {
+    let Some(bias) = bias else {
+        return unknown();
+    };
+    text(format_args!(
+        "{:>6}{:>6}{:>6}",
+        bias[start],
+        bias[start + 1],
+        bias[start + 2]
+    ))
 }
 
 /// The placeholder page's one row.

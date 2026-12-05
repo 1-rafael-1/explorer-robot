@@ -5,6 +5,8 @@
 //! Each function draws into a generic [`DrawTarget`] and reports the target's
 //! error rather than panicking; the caller flushes the framebuffer afterwards.
 
+use core::fmt::Write as _;
+
 use embedded_graphics::{
     draw_target::{DrawTarget, DrawTargetExt},
     mono_font::{MonoFont, MonoTextStyle},
@@ -31,7 +33,7 @@ use crate::{
     },
     hit::{HeaderAction, Hit, LinkAction, PromptAction},
     imu::ImuReadout,
-    info_page::{InfoPage, UNKNOWN as INFO_UNKNOWN},
+    info_page::InfoPage,
     palette::{ACCENT, BG, BUTTON_BG, BUTTON_BORDER, LABEL_FONT, MUTED, READOUT_FONT, SMALL_FONT, TEXT, TITLE_FONT},
     radar,
     rangefinder::RangefinderTestReadout,
@@ -644,23 +646,29 @@ where
 
     for (index, row) in page.rows(info).enumerate() {
         draw_readout_line(&mut clipped, info_page_label_rect(index), row.label(), style)?;
-        draw_readout_line(
-            &mut clipped,
-            info_page_value_rect(index),
-            info_display(row.value()),
-            style,
-        )?;
+        let value = info_display(row.value());
+        draw_readout_line(&mut clipped, info_page_value_rect(index), value.as_str(), style)?;
     }
     Ok(())
 }
 
 /// The text the panel draws for `value`.
 ///
-/// The single unknown marker becomes a hyphen, because the ASCII fonts cannot
-/// draw the em dash; every other value is drawn unchanged.
-fn info_display(value: &str) -> &str {
-    if value == INFO_UNKNOWN { "-" } else { value }
+/// Every em dash becomes a hyphen, because the ASCII fonts cannot draw it. This
+/// covers a standalone unknown marker and an unknown cell inside a table row.
+fn info_display(value: &str) -> TextBuf {
+    let mut drawn = TextBuf::new();
+    for character in value.chars() {
+        let character = if character == UNKNOWN_CHAR { '-' } else { character };
+        if drawn.write_char(character).is_err() {
+            break;
+        }
+    }
+    drawn
 }
+
+/// The em dash the model uses for an unknown value.
+const UNKNOWN_CHAR: char = '\u{2014}';
 
 /// Draw the Link screen: a compact info block, the three Bridge Control action
 /// buttons, and the result band.

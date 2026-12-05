@@ -1,0 +1,247 @@
+//! The compact calibration summary the System Info calibration pages read.
+//!
+//! [`CalibrationSummary`] is a neutral, [`Copy`] leaf. The firmware builds it
+//! once when a record is loaded from flash and again when a save lands, keeps it
+//! in **Calibration State**, and copies it into
+//! [`SystemInfo`](crate::system_info::SystemInfo) on the UI tick, so the UI never
+//! reads flash. The mapping from the decoded record lives here, so it is
+//! host-testable without a robot.
+//!
+//! The motor and distance parts come from the one **Motor Calibration record**;
+//! the DMP part comes from the **DMP Bias Snapshot**. Each part has its own
+//! updater so a boot query or a save can replace one part without disturbing the
+//! other.
+
+use dmp_cal::DmpBiasSnapshot;
+use motor_cal::{
+    MotorCalibrationRecord, POWER_STEPS, RECORD_FORMAT_VERSION, SPROCKET_CIRCUMFERENCE_CM, StepMeasurement,
+};
+
+use crate::basic_motor::{Correction, SUMMARY_POWERS};
+
+/// The number of **Test Legs** the summary holds, in cycle order.
+pub const CALIBRATION_LEGS: usize = 4;
+
+/// The number of tabulated Power Steps: 40, 60, 80 and 100 %.
+pub const CALIBRATION_POINTS: usize = SUMMARY_POWERS.len();
+
+/// The applied **Motor Calibration** values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotorCalibrationSummary {
+    /// The record format version, or `None` when no record is loaded.
+    pub record_version: Option<u8>,
+    /// The id of the run that produced the applied curve, or `None` when the
+    /// record is scale-only or absent.
+    pub run_id: Option<u32>,
+    /// The Calibration Floor, or `None` when the record carries no curve.
+    pub floor_percent: Option<u8>,
+    /// Each Test Leg's Breakaway, in cycle order, or `None` for a leg that never
+    /// moved or a record with no curve.
+    pub breakaways: [Option<u8>; CALIBRATION_LEGS],
+    /// Each Test Leg's encoder count at 40, 60, 80 and 100 %, in cycle order.
+    pub counts: [[Option<u16>; CALIBRATION_POINTS]; CALIBRATION_LEGS],
+    /// Each Test Leg's applied correction at 40, 60, 80 and 100 %, in cycle
+    /// order, or `None` below the floor or with no curve.
+    pub corrections: [[Option<Correction>; CALIBRATION_POINTS]; CALIBRATION_LEGS],
+    /// The scale carried by the record, in counts per centimetre.
+    pub scale_counts_per_cm: Option<f32>,
+    /// Whether the carried scale came from Distance Calibration.
+    pub scale_measured: bool,
+}
+
+impl MotorCalibrationSummary {
+    /// A motor part with no record loaded.
+    const EMPTY: Self = Self {
+        record_version: None,
+        run_id: None,
+        floor_percent: None,
+        breakaways: [None; CALIBRATION_LEGS],
+        counts: [[None; CALIBRATION_POINTS]; CALIBRATION_LEGS],
+        corrections: [[None; CALIBRATION_POINTS]; CALIBRATION_LEGS],
+        scale_counts_per_cm: None,
+        scale_measured: false,
+    };
+}
+
+/// The applied **Distance Calibration** values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DistanceCalibrationSummary {
+    /// The measured scale, in counts per centimetre, or `None` when no measured
+    /// scale is loaded.
+    pub counts_per_cm: Option<f32>,
+    /// The counts per sprocket revolution implied by the measured scale.
+    pub counts_per_rev: Option<f32>,
+    /// Whether the scale came from Distance Calibration rather than the nominal
+    /// fallback.
+    pub measured: bool,
+    /// The record format version, or `None` when no record is loaded.
+    pub record_version: Option<u8>,
+}
+
+impl DistanceCalibrationSummary {
+    /// A distance part with no record loaded.
+    const EMPTY: Self = Self {
+        counts_per_cm: None,
+        counts_per_rev: None,
+        measured: false,
+        record_version: None,
+    };
+}
+
+/// The applied **DMP Bias Snapshot** values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmpBiasSummary {
+    /// The snapshot format version, or `None` when no snapshot is loaded.
+    pub snapshot_version: Option<u8>,
+    /// The nine raw bias words: gyroscope, accelerometer, then compass.
+    pub bias: Option<[i32; 9]>,
+}
+
+impl DmpBiasSummary {
+    /// A DMP part with no snapshot loaded.
+    const EMPTY: Self = Self {
+        snapshot_version: None,
+        bias: None,
+    };
+}
+
+/// The applied calibration the calibration pages show.
+///
+/// It is a compact, [`Copy`] snapshot of the three calibration domains. Every
+/// value is `None` until a record or snapshot is loaded, so a page renders `—`
+/// rather than inventing a calibration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CalibrationSummary {
+    /// The applied Motor Calibration values.
+    pub motor: MotorCalibrationSummary,
+    /// The applied Distance Calibration values.
+    pub distance: DistanceCalibrationSummary,
+    /// The applied DMP Bias Snapshot values.
+    pub dmp: DmpBiasSummary,
+}
+
+impl CalibrationSummary {
+    /// A summary with no calibration loaded.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            motor: MotorCalibrationSummary::EMPTY,
+            distance: DistanceCalibrationSummary::EMPTY,
+            dmp: DmpBiasSummary::EMPTY,
+        }
+    }
+
+    /// Build the motor and distance parts from a decoded record.
+    ///
+    /// The DMP part is left empty; call [`with_dmp_snapshot`](Self::with_dmp_snapshot)
+    /// to add it.
+    #[must_use]
+    pub fn from_record(record: &MotorCalibrationRecord) -> Self {
+        Self::empty().with_motor_record(Some(record))
+    }
+
+    /// Replace the motor and distance parts from `record`, or clear them when it
+    /// is `None`, preserving the DMP part.
+    ///
+    /// The record is the one applied calibration unit: its scale, measurements
+    /// and curve travel together, so both parts are replaced in one step.
+    #[must_use]
+    pub fn with_motor_record(mut self, record: Option<&MotorCalibrationRecord>) -> Self {
+        if let Some(record) = record {
+            self.motor = motor_summary(record);
+            self.distance = distance_summary(record);
+        } else {
+            self.motor = MotorCalibrationSummary::EMPTY;
+            self.distance = DistanceCalibrationSummary::EMPTY;
+        }
+        self
+    }
+
+    /// Replace the DMP part from `snapshot`, or clear it when it is `None`,
+    /// preserving the motor and distance parts.
+    #[must_use]
+    pub fn with_dmp_snapshot(mut self, snapshot: Option<&DmpBiasSnapshot>) -> Self {
+        self.dmp = snapshot.map_or(DmpBiasSummary::EMPTY, dmp_summary);
+        self
+    }
+}
+
+impl Default for CalibrationSummary {
+    /// Equivalent to [`CalibrationSummary::empty`].
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+/// Build the Motor Calibration part from a decoded record.
+fn motor_summary(record: &MotorCalibrationRecord) -> MotorCalibrationSummary {
+    let mut summary = MotorCalibrationSummary::EMPTY;
+    summary.record_version = Some(RECORD_FORMAT_VERSION);
+    // Run id 0 means no sweep produced the record (a scale-only, or absent,
+    // record), so it reads as unknown rather than as a real run.
+    summary.run_id = (record.run_id() != 0).then_some(record.run_id());
+    summary.scale_counts_per_cm = Some(record.scale().counts_per_cm());
+    summary.scale_measured = record.scale_measured();
+
+    let curve = record.curve();
+    if let Some(curve) = curve {
+        summary.floor_percent = Some(curve.floor_percent());
+    }
+
+    for (index, leg) in motor_cal::LEG_ORDER.iter().enumerate() {
+        summary.breakaways[index] = record.breakaway(*leg);
+        let steps = record.leg(*leg);
+        for (point, &power) in SUMMARY_POWERS.iter().enumerate() {
+            summary.counts[index][point] = step_count(steps, power);
+            summary.corrections[index][point] = curve
+                .and_then(|curve| curve.correction(leg.track, leg.direction, power))
+                .map(correction_from_factor);
+        }
+    }
+    summary
+}
+
+/// Build the Distance Calibration part from a decoded record.
+fn distance_summary(record: &MotorCalibrationRecord) -> DistanceCalibrationSummary {
+    let measured = record.scale_measured();
+    let scale = record.scale();
+    DistanceCalibrationSummary {
+        counts_per_cm: measured.then_some(scale.counts_per_cm()),
+        counts_per_rev: if measured {
+            scale.counts_per_rev(SPROCKET_CIRCUMFERENCE_CM)
+        } else {
+            None
+        },
+        measured,
+        record_version: Some(RECORD_FORMAT_VERSION),
+    }
+}
+
+/// Build the DMP Bias Snapshot part from a decoded snapshot.
+fn dmp_summary(snapshot: &DmpBiasSnapshot) -> DmpBiasSummary {
+    let mut bias = [0_i32; 9];
+    bias[0..3].copy_from_slice(&snapshot.gyro_bias());
+    bias[3..6].copy_from_slice(&snapshot.accel_bias());
+    bias[6..9].copy_from_slice(&snapshot.compass_bias());
+    DmpBiasSummary {
+        snapshot_version: Some(snapshot.version()),
+        bias: Some(bias),
+    }
+}
+
+/// The count of the step commanded at `power`, or `None` when the leg has no
+/// such step.
+fn step_count(steps: &[StepMeasurement; POWER_STEPS], power: u8) -> Option<u16> {
+    steps
+        .iter()
+        .find(|step| step.command_percent() == power)
+        .map(|step| step.count())
+}
+
+/// Convert a curve factor to the Basic Motor Test's per-mille correction.
+///
+/// The curve bounds the factor to `0.0..=1.0`, so the rounded per-mille is in
+/// `0..=1000`.
+fn correction_from_factor(factor: f32) -> Correction {
+    Correction::Factor((factor * 1000.0 + 0.5) as u16)
+}

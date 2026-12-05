@@ -66,6 +66,7 @@
 
 pub mod basic_motor;
 pub mod buffer;
+pub mod calibration;
 pub mod dmp_cal;
 pub mod geometry;
 pub mod hit;
@@ -83,6 +84,10 @@ pub mod widgets;
 pub use basic_motor::{
     BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, CorrectedCheck, CorrectedMax, Correction,
     Direction, StepIndex, SummaryRow, SummaryStatus, TestLeg, Track,
+};
+pub use calibration::{
+    CALIBRATION_LEGS, CALIBRATION_POINTS, CalibrationSummary, DistanceCalibrationSummary, DmpBiasSummary,
+    MotorCalibrationSummary,
 };
 pub use dmp_cal::{DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint};
 pub use embedded_graphics;

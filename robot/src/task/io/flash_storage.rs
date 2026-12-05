@@ -496,6 +496,21 @@ async fn publish_distance_scale(scale: Option<DistanceScale>) {
     raise_event(Events::CalibrationDataLoaded(CalibrationKind::Distance, detail)).await;
 }
 
+/// Publish the motor and distance summary parts for `record`, or clear them.
+///
+async fn publish_motor_summary(record: Option<&MotorCalibrationRecord>) {
+    let current = calibration::get_calibration_summary().await;
+    calibration::set_calibration_summary(current.with_motor_record(record)).await;
+}
+
+/// Publish the DMP summary part for `words`, or clear it.
+///
+async fn publish_dmp_summary(words: Option<DmpBiasWords>) {
+    let snapshot = words.map(DmpBiasSnapshot::from);
+    let current = calibration::get_calibration_summary().await;
+    calibration::set_calibration_summary(current.with_dmp_snapshot(snapshot.as_ref())).await;
+}
+
 // ── Flash storage task ──────────────────────────────────────────────────────────
 
 /// Flash storage task.
@@ -554,6 +569,7 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                                 // leaf; the driver reads it from there on SetTracks.
                                 calibration::set_motor_calibration(Some(curve), measured_scale).await;
                                 calibration::set_motor_run_id(record.run_id()).await;
+                                publish_motor_summary(Some(&record)).await;
 
                                 raise_event(Events::CalibrationDataLoaded(
                                     CalibrationKind::Motor,
@@ -574,6 +590,7 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                                 calibration::set_motor_calibration(None, record.scale_measured().then_some(scale))
                                     .await;
                                 calibration::set_motor_run_id(0).await;
+                                publish_motor_summary(Some(&record)).await;
                                 raise_event(Events::CalibrationDataLoaded(CalibrationKind::Motor, None)).await;
                             }
                         }
@@ -581,12 +598,14 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                             info!("No motor calibration record found in flash");
                             calibration::set_motor_calibration(None, None).await;
                             calibration::set_motor_run_id(0).await;
+                            publish_motor_summary(None).await;
                             raise_event(Events::CalibrationDataLoaded(CalibrationKind::Motor, None)).await;
                         }
                         Err(e) => {
                             error!("Failed to load motor calibration record: {}", defmt::Debug2Format(&e));
                             calibration::set_motor_calibration(None, None).await;
                             calibration::set_motor_run_id(0).await;
+                            publish_motor_summary(None).await;
                             raise_event(Events::CalibrationDataLoaded(CalibrationKind::Motor, None)).await;
                         }
                     }
@@ -608,14 +627,19 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                                 );
                             }
                             publish_distance_scale(record.scale_measured().then_some(scale)).await;
+                            publish_motor_summary(Some(&record)).await;
                         }
                         Ok(None) => {
                             info!("No distance calibration found in flash - nominal scale in force");
                             publish_distance_scale(None).await;
+                            publish_motor_summary(None).await;
                         }
                         Err(e) => {
                             error!("Failed to load distance calibration: {}", defmt::Debug2Format(&e));
                             publish_distance_scale(None).await;
+                            // Leave the summary the Motor query built: both queries
+                            // read the same record, and a Distance-only failure must
+                            // not retire a motor part that did load.
                         }
                     }
                 }
@@ -628,6 +652,7 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                         Ok(Some(words)) => {
                             info!("DMP bias snapshot loaded: {}", words);
                             *DMP_BIAS_CACHE.lock().await = Some(words);
+                            publish_dmp_summary(Some(words)).await;
 
                             raise_event(Events::CalibrationDataLoaded(
                                 CalibrationKind::DmpBias,
@@ -637,10 +662,12 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                         }
                         Ok(None) => {
                             info!("No DMP bias snapshot found in flash");
+                            publish_dmp_summary(None).await;
                             raise_event(Events::CalibrationDataLoaded(CalibrationKind::DmpBias, None)).await;
                         }
                         Err(e) => {
                             error!("Failed to load DMP bias snapshot: {}", defmt::Debug2Format(&e));
+                            publish_dmp_summary(None).await;
                             raise_event(Events::CalibrationDataLoaded(CalibrationKind::DmpBias, None)).await;
                         }
                     }
@@ -660,6 +687,7 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                         // Result Report; only `GetData(DmpBias)` produces that
                         // event.
                         *DMP_BIAS_CACHE.lock().await = Some(words);
+                        publish_dmp_summary(Some(words)).await;
                         info!("DMP bias snapshot saved successfully");
                         true
                     }
@@ -698,6 +726,7 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                             )
                             .await;
                             calibration::set_motor_run_id(record.run_id()).await;
+                            publish_motor_summary(Some(record)).await;
                             info!("Motor calibration curve saved successfully");
                         } else {
                             info!(
@@ -752,6 +781,7 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                         // Publish only once flash holds the record, so a failed
                         // write leaves the previous scale in force.
                         calibration::set_distance_scale(Some(scale)).await;
+                        publish_motor_summary(Some(&payload.0)).await;
                         info!("Distance calibration saved: {} counts/cm", scale.counts_per_cm());
                     }
                     Err(e) => {

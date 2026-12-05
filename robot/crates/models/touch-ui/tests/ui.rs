@@ -7,7 +7,7 @@
 //! so a reordering cannot rotate the radar unnoticed; other drawing is not
 //! asserted and is validated on glass.
 
-use dmp_cal::{CheckFailure, CheckOutcome, CompassStep};
+use dmp_cal::{CheckFailure, CheckOutcome, CompassStep, DMP_BIAS_FORMAT_VERSION, DmpBiasSnapshot};
 use embedded_graphics::{
     Pixel, draw_target::DrawTarget, geometry::OriginDimensions, pixelcolor::Rgb565, prelude::*, primitives::Rectangle,
 };
@@ -15,10 +15,15 @@ use link_state::{
     BridgeFlags, BridgeStatus, ControlOutcome, ControlReply, ControlStatus, LinkPhase, LinkState, PairingCode, Peer,
     Presence, STALE_AFTER_MS, SetupCredentials, Station, StationSsid,
 };
+use motor_cal::{
+    DistanceScale, MotorCalibrationRecord, POWER_STEPS, RECORD_FORMAT_VERSION, SPROCKET_CIRCUMFERENCE_CM,
+    StepMeasurement, TEST_LEGS,
+};
 use touch_ui::{
-    BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, BuildIdentity, CorrectedCheck, CorrectedMax,
-    Correction, Direction, DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint, FloorState, HeaderStatus, Hit,
-    InfoPage, InfoSection, Item, LinkAction, Procedure, PromptAction, PromptView, ProtectionState, RangeStatusName,
+    BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, BuildIdentity, CalibrationSummary, CorrectedCheck,
+    CorrectedMax, Correction, Direction, DistanceCalibrationSummary, DmpBiasSummary, DmpCalibrationSnapshot,
+    DmpCheckFail, DmpCheckState, DmpHint, FloorState, HeaderStatus, Hit, InfoPage, InfoSection, Item, LinkAction,
+    MotorCalibrationSummary, Procedure, PromptAction, PromptView, ProtectionState, RangeStatusName,
     RangefinderTestReadout, ScreenEntry, SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE,
     TAP_MIN_DURATION_MS, TestLeg, Track, UNKNOWN, Ui,
     basic_motor::{SUMMARY_POWERS, SUMMARY_TABLE_ROWS, SummaryRow},
@@ -1003,6 +1008,43 @@ fn the_scroll_track_sits_beside_the_list() {
     assert!(track.top_left.x > bottom_right(first).x);
 }
 
+/// A full calibration summary for the calibration-page tests.
+fn sample_calibration() -> CalibrationSummary {
+    let corrections = [
+        Some(Correction::Factor(1000)),
+        Some(Correction::Factor(970)),
+        Some(Correction::Factor(960)),
+        Some(Correction::Factor(950)),
+    ];
+    CalibrationSummary {
+        motor: MotorCalibrationSummary {
+            record_version: Some(RECORD_FORMAT_VERSION),
+            run_id: Some(7),
+            floor_percent: Some(20),
+            breakaways: [Some(20), Some(30), Some(40), Some(50)],
+            counts: [
+                [Some(400), Some(600), Some(800), Some(1000)],
+                [Some(410), Some(610), Some(810), Some(1010)],
+                [Some(420), Some(620), Some(820), Some(1020)],
+                [Some(430), Some(630), Some(830), Some(1030)],
+            ],
+            corrections: [corrections; 4],
+            scale_counts_per_cm: Some(17.4),
+            scale_measured: true,
+        },
+        distance: DistanceCalibrationSummary {
+            counts_per_cm: Some(17.4),
+            counts_per_rev: Some(1740.0),
+            measured: true,
+            record_version: Some(RECORD_FORMAT_VERSION),
+        },
+        dmp: DmpBiasSummary {
+            snapshot_version: Some(DMP_BIAS_FORMAT_VERSION),
+            bias: Some([1, -2, 3, -4, 5, -6, 7, -8, 9]),
+        },
+    }
+}
+
 /// A full System Info snapshot for the detail-page tests.
 fn sample_system_info() -> SystemInfo {
     SystemInfo {
@@ -1030,8 +1072,9 @@ fn sample_system_info() -> SystemInfo {
         protocol_major: 2,
         protocol_minor: 2,
         motor_calibration: CalibrationStatus::Loaded,
-        distance_calibration: CalibrationStatus::Missing,
+        distance_calibration: CalibrationStatus::Loaded,
         dmp_calibration: CalibrationStatus::Loaded,
+        calibration: sample_calibration(),
     }
 }
 
@@ -1118,14 +1161,251 @@ fn power_page_shows_unknown_values() {
     }
 }
 
-/// Test that a neutral snapshot renders every value as the unknown marker, so
-/// no page invents a version, a build time or a measurement.
+/// Test the Motor Cal page's applied record values.
+#[test]
+fn motor_cal_page_names_the_applied_record() {
+    assert_eq!(
+        info_rows(InfoPage::MotorCal, &sample_system_info()),
+        vec![
+            ("Status".to_owned(), "Loaded".to_owned()),
+            ("Record ver".to_owned(), RECORD_FORMAT_VERSION.to_string()),
+            ("Run id".to_owned(), "7".to_owned()),
+            ("Floor".to_owned(), "20%".to_owned()),
+            ("Scale".to_owned(), "17.4/cm".to_owned()),
+            ("Measured".to_owned(), "measured".to_owned()),
+            ("Brk L fwd".to_owned(), "20%".to_owned()),
+            ("Brk L rev".to_owned(), "30%".to_owned()),
+            ("Brk R fwd".to_owned(), "40%".to_owned()),
+            ("Brk R rev".to_owned(), "50%".to_owned()),
+        ]
+    );
+}
+
+/// Test the Motor Curve page's two fixed-width tables and footer.
+#[test]
+fn motor_curve_page_tabulates_counts_and_corrections() {
+    assert_eq!(
+        info_rows(InfoPage::MotorCurve, &sample_system_info()),
+        vec![
+            ("Counts".to_owned(), "    40    60    80   100".to_owned()),
+            ("L fwd".to_owned(), "   400   600   800  1000".to_owned()),
+            ("L rev".to_owned(), "   410   610   810  1010".to_owned()),
+            ("R fwd".to_owned(), "   420   620   820  1020".to_owned()),
+            ("R rev".to_owned(), "   430   630   830  1030".to_owned()),
+            ("Corr".to_owned(), "    40    60    80   100".to_owned()),
+            ("L fwd".to_owned(), " 1.000 0.970 0.960 0.950".to_owned()),
+            ("L rev".to_owned(), " 1.000 0.970 0.960 0.950".to_owned()),
+            ("R fwd".to_owned(), " 1.000 0.970 0.960 0.950".to_owned()),
+            ("R rev".to_owned(), " 1.000 0.970 0.960 0.950".to_owned()),
+            ("Floor/scale".to_owned(), "Floor 20%  Scale 17.4/cm".to_owned()),
+        ]
+    );
+}
+
+/// Test the Distance page's applied scale values.
+#[test]
+fn distance_page_names_the_applied_scale() {
+    assert_eq!(
+        info_rows(InfoPage::Distance, &sample_system_info()),
+        vec![
+            ("Status".to_owned(), "Loaded".to_owned()),
+            ("Counts/cm".to_owned(), "17.4".to_owned()),
+            ("Counts/rev".to_owned(), "1740".to_owned()),
+            ("Measured".to_owned(), "measured".to_owned()),
+            ("Record ver".to_owned(), RECORD_FORMAT_VERSION.to_string()),
+        ]
+    );
+}
+
+/// Test the DMP page's snapshot version and nine words.
+#[test]
+fn dmp_page_names_the_snapshot() {
+    assert_eq!(
+        info_rows(InfoPage::Dmp, &sample_system_info()),
+        vec![
+            ("Status".to_owned(), "Loaded".to_owned()),
+            ("Snapshot ver".to_owned(), DMP_BIAS_FORMAT_VERSION.to_string()),
+            ("Gyro".to_owned(), "     1    -2     3".to_owned()),
+            ("Accel".to_owned(), "    -4     5    -6".to_owned()),
+            ("Compass".to_owned(), "     7    -8     9".to_owned()),
+        ]
+    );
+}
+
+/// Test that the calibration pages read `—` for every value a partial snapshot
+/// does not carry.
+#[test]
+fn calibration_pages_show_unknown_values_without_a_summary() {
+    let info = SystemInfo {
+        calibration: CalibrationSummary::empty(),
+        ..sample_system_info()
+    };
+
+    let motor_cal = info_rows(InfoPage::MotorCal, &info);
+    assert_eq!(motor_cal[0].1, "Loaded");
+    for (label, value) in &motor_cal[1..] {
+        assert_eq!(value, UNKNOWN, "Motor Cal {label}");
+    }
+
+    let distance = info_rows(InfoPage::Distance, &info);
+    assert_eq!(distance[0].1, "Loaded");
+    for (label, value) in &distance[1..] {
+        assert_eq!(value, UNKNOWN, "Distance {label}");
+    }
+
+    let dmp = info_rows(InfoPage::Dmp, &info);
+    assert_eq!(dmp[0].1, "Loaded");
+    for (label, value) in &dmp[1..] {
+        assert_eq!(value, UNKNOWN, "DMP {label}");
+    }
+
+    let curve = info_rows(InfoPage::MotorCurve, &info);
+    assert_eq!(curve[10], ("Floor/scale".to_owned(), "Floor —  Scale —".to_owned()));
+    for row in &curve[1..=4] {
+        assert!(
+            !row.1.chars().any(|character| character.is_ascii_digit()),
+            "{} invents a count",
+            row.0
+        );
+    }
+}
+
+/// The ten Power Steps of the mapping test's sweep, in percent.
+const CAL_PERCENTS: [u8; POWER_STEPS] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+
+/// The counts every leg of the symmetric sweep measured.
+const CAL_COUNTS: [u16; POWER_STEPS] = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000];
+
+/// The scale every mapping test record was measured with.
+fn sample_scale() -> DistanceScale {
+    match DistanceScale::from_counts_per_cm(17.36) {
+        Ok(scale) => scale,
+        Err(error) => unreachable!("17.36 counts/cm is inside the band: {error:?}"),
+    }
+}
+
+/// One Test Leg of the symmetric sweep, which all four legs share.
+fn symmetric_leg() -> [StepMeasurement; POWER_STEPS] {
+    let mut steps = [StepMeasurement::new(0, 0, 2_000, 7.4, 0.81, false); POWER_STEPS];
+    for (index, percent) in CAL_PERCENTS.iter().enumerate() {
+        steps[index] = StepMeasurement::new(*percent, CAL_COUNTS[index], 2_000, 7.4, 0.81, true);
+    }
+    steps
+}
+
+/// A record of the symmetric sweep under run id 7.
+fn symmetric_record(measured: bool) -> MotorCalibrationRecord {
+    match MotorCalibrationRecord::new(7, sample_scale(), [symmetric_leg(); TEST_LEGS], measured) {
+        Ok(record) => record,
+        Err(error) => unreachable!("the symmetric sweep derives a curve: {error:?}"),
+    }
+}
+
+/// Test the record-to-summary mapping's counts, Breakaways, floor, scale and
+/// per-mille corrections.
+#[test]
+fn calibration_summary_maps_a_symmetric_record() {
+    let summary = CalibrationSummary::from_record(&symmetric_record(false));
+
+    assert_eq!(summary.motor.record_version, Some(RECORD_FORMAT_VERSION));
+    assert_eq!(summary.motor.run_id, Some(7));
+    assert_eq!(summary.motor.floor_percent, Some(10));
+    assert_eq!(summary.motor.breakaways, [Some(10); TEST_LEGS]);
+    for leg in 0..TEST_LEGS {
+        assert_eq!(
+            summary.motor.counts[leg],
+            [Some(400), Some(600), Some(800), Some(1000)],
+            "leg {leg} counts at 40/60/80/100"
+        );
+        assert_eq!(
+            summary.motor.corrections[leg],
+            [Some(Correction::Factor(1000)); 4],
+            "a symmetric sweep needs no correction"
+        );
+    }
+    assert_eq!(summary.motor.scale_counts_per_cm, Some(17.36));
+    assert!(!summary.motor.scale_measured, "the record carries a nominal scale");
+
+    assert_eq!(summary.distance.record_version, Some(RECORD_FORMAT_VERSION));
+    assert!(!summary.distance.measured);
+    assert_eq!(summary.distance.counts_per_cm, None);
+    assert_eq!(summary.distance.counts_per_rev, None);
+
+    assert_eq!(summary.dmp.snapshot_version, None);
+    assert_eq!(summary.dmp.bias, None);
+}
+
+/// Test that a measured scale fills the motor and distance parts, including the
+/// counts per sprocket revolution.
+#[test]
+fn calibration_summary_maps_a_measured_scale() {
+    let summary = CalibrationSummary::from_record(&symmetric_record(true));
+
+    assert!(summary.motor.scale_measured);
+    assert!(summary.distance.measured);
+    assert_eq!(summary.distance.counts_per_cm, Some(17.36));
+    assert_eq!(
+        summary.distance.counts_per_rev,
+        Some(17.36 * SPROCKET_CIRCUMFERENCE_CM),
+        "counts per sprocket revolution"
+    );
+}
+
+/// Test that a scale-only record fills the scale but no curve, counts or
+/// Breakaways, and reads run id 0 as unknown.
+#[test]
+fn calibration_summary_maps_a_scale_only_record() {
+    let record = MotorCalibrationRecord::scale_only(0, sample_scale());
+    let summary = CalibrationSummary::from_record(&record);
+
+    assert_eq!(summary.motor.record_version, Some(RECORD_FORMAT_VERSION));
+    assert_eq!(summary.motor.run_id, None, "run id 0 names no sweep");
+    assert_eq!(summary.motor.floor_percent, None);
+    assert_eq!(summary.motor.breakaways, [None; TEST_LEGS]);
+    for leg in 0..TEST_LEGS {
+        assert_eq!(summary.motor.counts[leg], [None; 4]);
+        assert_eq!(summary.motor.corrections[leg], [None; 4]);
+    }
+    assert_eq!(summary.motor.scale_counts_per_cm, Some(17.36));
+    assert!(summary.motor.scale_measured);
+    assert!(summary.distance.measured);
+    assert_eq!(summary.distance.counts_per_cm, Some(17.36));
+}
+
+/// Test the DMP part's version and nine words, and that the motor and distance
+/// parts survive a DMP-only update.
+#[test]
+fn calibration_summary_maps_dmp_words_and_version() {
+    let snapshot = DmpBiasSnapshot::new([1, 2, 3], [4, 5, 6], [7, 8, 9]);
+    let summary = CalibrationSummary::empty().with_dmp_snapshot(Some(&snapshot));
+
+    assert_eq!(summary.dmp.snapshot_version, Some(DMP_BIAS_FORMAT_VERSION));
+    assert_eq!(summary.dmp.bias, Some([1, 2, 3, 4, 5, 6, 7, 8, 9]));
+    assert_eq!(summary.motor.record_version, None, "the motor part is untouched");
+    assert_eq!(summary.distance.record_version, None, "the distance part is untouched");
+
+    let cleared = summary.with_dmp_snapshot(None);
+    assert_eq!(cleared.dmp.snapshot_version, None);
+    assert_eq!(cleared.dmp.bias, None);
+}
+
+/// Test that a neutral snapshot invents no measurement: every row is the
+/// unknown marker or a status label, and only the fixed Motor Curve table
+/// headers carry the tabulated powers.
 #[test]
 fn a_neutral_snapshot_renders_unknown_values() {
     let info = SystemInfo::new();
     for page in all_info_pages() {
         for row in page.rows(&info) {
-            assert_eq!(row.value(), UNKNOWN, "{page:?} row {} is unknown", row.label());
+            if matches!(row.label(), "Counts" | "Corr") {
+                continue;
+            }
+            assert!(
+                !row.value().chars().any(|character| character.is_ascii_digit()),
+                "{page:?} row {} invents a value: {}",
+                row.label(),
+                row.value()
+            );
         }
     }
 }

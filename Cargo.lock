@@ -1962,6 +1962,7 @@ dependencies = [
  "embedded-graphics",
  "libm",
  "link-state",
+ "motor-cal",
 ]
 
 [[package]]
