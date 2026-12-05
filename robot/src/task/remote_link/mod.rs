@@ -859,6 +859,21 @@ fn map_bridge_status(status: link_protocol::BridgeStatus) -> link_state::BridgeS
     }
 }
 
+/// Map the wire Bridge build stamp onto the neutral one the panel renders.
+///
+/// The commit is copied as its eight ASCII hex bytes, so the neutral model does not depend on the
+/// wire crate, and an unknown commit stays `None`.
+fn map_bridge_identity(info: link_protocol::BuildInfo) -> link_state::BuildIdentity {
+    link_state::BuildIdentity {
+        version_major: info.version_major(),
+        version_minor: info.version_minor(),
+        version_patch: info.version_patch(),
+        commit: info.commit().map(|commit| *commit.as_bytes()),
+        dirty: info.flags().contains(link_protocol::BuildInfoFlags::DIRTY),
+        build_unix: info.build_unix(),
+    }
+}
+
 /// Publish the tick's presence, peer and any new Bridge Status.
 ///
 /// Each value is written only when it differs from the last one written, so a
@@ -881,13 +896,15 @@ struct PublishedLink {
     peer: Option<link_state::Peer>,
     /// The Bridge Status receipt counter at the last write.
     bridge_updates: Option<u32>,
+    /// The Bridge Build Identity receipt counter at the last write.
+    bridge_identity_updates: Option<u32>,
 }
 
-/// Publish the changed presence, peer and Bridge Status into `state::link`.
+/// Publish the changed presence, peer, Bridge Status and Build Identity into `state::link`.
 ///
-/// Presence and peer are written on change; the Bridge Status is written when the
-/// core's receipt counter advances. The state lock is released before returning
-/// and no UART/power await is held across it.
+/// Presence and peer are written on change; the Bridge Status and Build Identity are written when
+/// the core's receipt counters advance. The state lock is released before returning and no
+/// UART/power await is held across it.
 async fn publish_link_state(presence: &PresenceWatch, core: &LinkCore, published: &mut PublishedLink, now_ms: u64) {
     let presence_now = map_presence(presence);
     if published.presence != Some(presence_now) {
@@ -911,6 +928,17 @@ async fn publish_link_state(presence: &PresenceWatch, core: &LinkCore, published
     {
         state::link::set_bridge_status(map_bridge_status(status), now_ms).await;
         published.bridge_updates = Some(updates);
+    }
+
+    // The identity repeats every 10 s and rarely changes, so its own receipt counter is the
+    // freshness signal: a silent Bridge's identity goes stale after 15 s even when the payload
+    // repeats. The write is keyed on the counter, not on the value.
+    let identity_updates = core.bridge_identity_updates();
+    if let Some(identity) = core.bridge_identity()
+        && published.bridge_identity_updates != Some(identity_updates)
+    {
+        state::link::set_bridge_identity(map_bridge_identity(identity), now_ms).await;
+        published.bridge_identity_updates = Some(identity_updates);
     }
 }
 

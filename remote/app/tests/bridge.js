@@ -230,6 +230,18 @@ test('the System section renders the robot, Bridge and Relay builds', () => {
   assertEqual(text('system-relay'), '0.1.0 89abcdef');
 });
 
+test('a snapshot identity reaches the System section and null reads "—"', () => {
+  const bridge = { version: { major: 1, minor: 2, patch: 3 }, commit: 'abcdef12', dirty: false };
+
+  let state = apply(initialState(), snapshot({ identity: { robot: null, bridge, relay: null } }));
+  renderBridge(state, NOW);
+  assertEqual(text('system-bridge'), '1.2.3 abcdef12', 'the snapshot bridge identity appears');
+
+  state = apply(state, snapshot({ identity: { robot: null, bridge: null, relay: null } }));
+  renderBridge(state, NOW);
+  assertEqual(text('system-bridge'), '—', 'a null Bridge identity reads as unknown');
+});
+
 test('the System section shows "—" for every unknown build', () => {
   renderBridge({ bridge: null, identity: { robot: null, bridge: null, relay: null } }, NOW);
   for (const id of ['system-robot', 'system-bridge', 'system-relay']) {

@@ -1039,6 +1039,14 @@ impl Session {
             }
             return;
         }
+        if BridgeStream::from_wire(frame.id) == Some(BridgeStream::Info) {
+            // A malformed stamp is ignored and the last good identity is kept. There is no reply
+            // and the Bridge repeats the stamp every 10 s, so a lost frame repairs itself.
+            if let Ok(info) = BuildInfo::decode(&frame.payload) {
+                lock(relay).on_bridge_identity(Some(identity_from_wire(&info)));
+            }
+            return;
+        }
         let Some(stream) = Stream::from_wire(frame.id) else {
             return;
         };
@@ -1226,7 +1234,7 @@ mod tests {
         BridgeStream, Caps, Class, Flags as LinkFlags, Hello, MAX_PC_TO_ROBOT_FRAME, PayloadCodec, RateEntry, Stream,
     };
 
-    use super::{BASELINE_RATE_CHZ, LinkConfig, RawFrame, hello_payload, is_bridge_telemetry};
+    use super::{BASELINE_RATE_CHZ, LinkConfig, RawFrame, Session, hello_payload, is_bridge_telemetry, lock};
 
     /// Extracts a value, failing the test rather than unwrapping (the workspace denies `unwrap`).
     fn must<T>(value: Option<T>, what: &str) -> T {
@@ -1277,6 +1285,10 @@ mod tests {
             "BRIDGE_STATUS is Bridge telemetry"
         );
         assert!(
+            is_bridge_telemetry(&frame(Class::Stream, BridgeStream::Info.wire_id())),
+            "BRIDGE_INFO is Bridge telemetry"
+        );
+        assert!(
             !is_bridge_telemetry(&frame(Class::Stream, Stream::Power.wire_id())),
             "a robot stream is a robot frame"
         );
@@ -1288,5 +1300,48 @@ mod tests {
             !is_bridge_telemetry(&frame(Class::Stream, 0x00FF)),
             "an unassigned stream id is not Bridge telemetry"
         );
+    }
+
+    /// A `BRIDGE_INFO` stream frame reaches the Relay and the App Snapshot without a robot frame.
+    #[test]
+    fn a_bridge_info_stream_populates_the_snapshot_identity() {
+        use std::sync::Mutex;
+
+        use link_protocol::BuildInfo;
+
+        use crate::relay::Relay;
+
+        let Some(info) = BuildInfo::new(1, 2, 3, 1_700_000_000, false, "abcdef12") else {
+            return;
+        };
+        let mut payload = [0u8; BuildInfo::ENCODED_LEN];
+        let Ok(len) = info.encode_into(&mut payload) else {
+            return;
+        };
+        let frame = RawFrame {
+            class: Class::Stream,
+            flags: LinkFlags::default(),
+            id: BridgeStream::Info.wire_id(),
+            seq: 1,
+            payload: payload[..len].to_vec(),
+        };
+
+        let mut relay = Relay::new();
+        relay.session_up(7, 0);
+        let app = relay.connect_app(0);
+        let _ = relay.poll(app, 0);
+        let relay = Mutex::new(relay);
+
+        Session::handle_stream(&frame, &relay, 10);
+
+        let snapshot = lock(&relay).snapshot(app, 20);
+        let Some(snapshot) = snapshot else {
+            return;
+        };
+        let Some(bridge) = snapshot.identity.bridge else {
+            return;
+        };
+        assert_eq!(bridge.commit.as_deref(), Some("abcdef12"));
+        assert_eq!(bridge.build_unix, 1_700_000_000);
     }
 }

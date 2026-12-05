@@ -1,9 +1,9 @@
 //! Neutral operator-facing link state for the robot's Link Integration.
 //!
 //! [`LinkState`] combines the Link Port's Bridge presence, the Remote [`Peer`], the latest
-//! Bridge Status and the latest Bridge Control outcome. It derives the four operator-visible
-//! link phases and decides whether a retained Bridge Status is stale, so the touch panel and,
-//! later, the daemon can share one projection.
+//! Bridge Status, the latest Bridge Build Identity and the latest Bridge Control outcome. It
+//! derives the four operator-visible link phases and decides whether a retained Bridge Status or
+//! Build Identity is stale, so the touch panel and, later, the daemon can share one projection.
 //!
 //! The crate is `#![no_std]` and depends only on `heapless` for its fixed-capacity strings. It
 //! deliberately names no wire, graphics or HAL type: the Link Task and the panel are adapters
@@ -17,6 +17,12 @@ use heapless::String;
 
 /// A Bridge Status older than this many milliseconds is stale.
 pub const STALE_AFTER_MS: u64 = 2_000;
+
+/// A Bridge Build Identity older than this many milliseconds is stale.
+///
+/// The Bridge repeats its stamp every 10 s, so this is one cadence plus margin. Reusing the 2 s
+/// [`STALE_AFTER_MS`] would mark a perfectly fresh identity stale almost immediately.
+pub const BRIDGE_IDENTITY_STALE_AFTER_MS: u64 = 15_000;
 
 /// The maximum SSID length in bytes, for the Station Network and the setup AP.
 pub const SSID_CAPACITY: usize = 32;
@@ -180,6 +186,28 @@ pub struct BridgeFlags {
     pub setup_open: bool,
     /// The Bridge's station link is ready.
     pub link_ready: bool,
+}
+
+/// A neutral Bridge Build Identity (`ADR-0062`, `ADR-0063`).
+///
+/// The version is a human label, the short commit is the identity and the dirty bit stops an
+/// uncommitted build from claiming the commit. The values mirror the Bridge's `BRIDGE_INFO`
+/// payload without naming its wire id. [`BuildIdentity::commit`] is the eight ASCII hex bytes of
+/// the short commit, or [`None`] when the build had no git checkout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BuildIdentity {
+    /// The version's major component.
+    pub version_major: u8,
+    /// The version's minor component.
+    pub version_minor: u8,
+    /// The version's patch component.
+    pub version_patch: u8,
+    /// The eight-character short commit, or [`None`] when unknown.
+    pub commit: Option<[u8; 8]>,
+    /// Whether the build had uncommitted changes.
+    pub dirty: bool,
+    /// The build time in seconds since the Unix epoch.
+    pub build_unix: u32,
 }
 
 /// A neutral Bridge Status snapshot (`ADR-0042`).
@@ -354,12 +382,17 @@ pub struct Snapshot {
     pub bridge: Option<BridgeStatus>,
     /// Whether the Bridge Status is older than [`STALE_AFTER_MS`].
     pub bridge_stale: bool,
+    /// The latest Bridge Build Identity, even when stale.
+    pub bridge_identity: Option<BuildIdentity>,
+    /// Whether the Bridge Build Identity is older than [`BRIDGE_IDENTITY_STALE_AFTER_MS`].
+    pub bridge_identity_stale: bool,
     /// The latest Bridge Control outcome.
     pub control: ControlOutcome,
 }
 
 impl Snapshot {
-    /// The disabled-link snapshot: `Off`, `NoPeer`, no Bridge Status and `Idle` control.
+    /// The disabled-link snapshot: `Off`, `NoPeer`, no Bridge Status, no Build Identity and `Idle`
+    /// control.
     ///
     /// This is the constant `Ui::new` starts from, so the panel has a valid neutral
     /// projection before the Link Task publishes anything.
@@ -371,6 +404,8 @@ impl Snapshot {
             peer: Peer::NoPeer,
             bridge: None,
             bridge_stale: false,
+            bridge_identity: None,
+            bridge_identity_stale: false,
             control: ControlOutcome::Idle,
         }
     }
@@ -387,6 +422,10 @@ pub struct LinkState {
     bridge: Option<BridgeStatus>,
     /// The monotonic time at which `bridge` was received.
     bridge_received_at_ms: Option<u64>,
+    /// The latest Bridge Build Identity, retained across no-peer periods.
+    build_identity: Option<BuildIdentity>,
+    /// The monotonic time at which `build_identity` was received.
+    build_identity_received_at_ms: Option<u64>,
     /// The latest Bridge Control outcome.
     control: ControlOutcome,
 }
@@ -400,6 +439,8 @@ impl LinkState {
             peer: Peer::NoPeer,
             bridge: None,
             bridge_received_at_ms: None,
+            build_identity: None,
+            build_identity_received_at_ms: None,
             control: ControlOutcome::Idle,
         }
     }
@@ -420,6 +461,12 @@ impl LinkState {
         self.bridge_received_at_ms = Some(now_ms);
     }
 
+    /// Stores a Bridge Build Identity and the monotonic time it was received.
+    pub const fn set_bridge_identity(&mut self, identity: BuildIdentity, now_ms: u64) {
+        self.build_identity = Some(identity);
+        self.build_identity_received_at_ms = Some(now_ms);
+    }
+
     /// Replaces the Bridge Control outcome.
     pub fn set_control(&mut self, outcome: ControlOutcome) {
         self.control = outcome;
@@ -427,8 +474,8 @@ impl LinkState {
 
     /// Clears everything for the Link Port's Disable path.
     ///
-    /// The state returns to `Off` / `NoPeer`, the Bridge Status is dropped and the control
-    /// outcome is `Idle`.
+    /// The state returns to `Off` / `NoPeer`, the Bridge Status and Build Identity are dropped and
+    /// the control outcome is `Idle`.
     pub fn clear(&mut self) {
         *self = Self::new();
     }
@@ -460,12 +507,18 @@ impl LinkState {
     /// Returns a copy-on-read snapshot evaluated at `now_ms`.
     ///
     /// A retained Bridge Status is stale when its age is greater than [`STALE_AFTER_MS`];
-    /// exactly that age is still fresh. A stale status is still returned in
-    /// [`Snapshot::bridge`].
+    /// exactly that age is still fresh. A retained Bridge Build Identity is stale when its age is
+    /// greater than [`BRIDGE_IDENTITY_STALE_AFTER_MS`]. A stale value is still returned in the
+    /// snapshot.
     #[must_use]
     pub fn snapshot(&self, now_ms: u64) -> Snapshot {
         let bridge_stale = match (self.bridge, self.bridge_received_at_ms) {
             (Some(_), Some(received_at_ms)) => now_ms.saturating_sub(received_at_ms) > STALE_AFTER_MS,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        let bridge_identity_stale = match (self.build_identity, self.build_identity_received_at_ms) {
+            (Some(_), Some(received_at_ms)) => now_ms.saturating_sub(received_at_ms) > BRIDGE_IDENTITY_STALE_AFTER_MS,
             (Some(_), None) => true,
             (None, _) => false,
         };
@@ -475,6 +528,8 @@ impl LinkState {
             peer: self.peer,
             bridge: self.bridge,
             bridge_stale,
+            bridge_identity: self.build_identity,
+            bridge_identity_stale,
             control: self.control.clone(),
         }
     }

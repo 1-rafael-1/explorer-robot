@@ -135,9 +135,10 @@ use esp_radio::wifi::{
 };
 use heapless::spsc::Queue;
 use link_protocol::{
-    BridgeControlAction, BridgeControlReply, BridgeStatus, CHANNEL_UNKNOWN, Control, ControlMessage, Direction,
-    MAX_PC_TO_ROBOT_FRAME, MAX_ROBOT_TO_PC_FRAME, PROTOCOL_MAJOR, PairingCode, PayloadCodec, PcToRobotParser,
-    RobotToPcParser, SetupCredentials, StationSsid, ThrottleHint, encode_bridge_control_ack, encode_control,
+    BridgeControlAction, BridgeControlReply, BridgeStatus, BuildInfo, CHANNEL_UNKNOWN, Control, ControlMessage,
+    Direction, MAX_PC_TO_ROBOT_FRAME, MAX_ROBOT_TO_PC_FRAME, PROTOCOL_MAJOR, PairingCode, PayloadCodec,
+    PcToRobotParser, RobotToPcParser, SetupCredentials, StationSsid, ThrottleHint, encode_bridge_control_ack,
+    encode_control,
 };
 use portable_atomic::{AtomicBool, AtomicU32, Ordering};
 use sequential_storage::{
@@ -315,6 +316,12 @@ const STATUS_PERIOD: Duration = Duration::from_secs(10);
 
 /// The `BRIDGE_STATUS` cadence: one snapshot per second to the robot and the daemon.
 const BRIDGE_STATUS_PERIOD: Duration = Duration::from_secs(1);
+
+/// The `BRIDGE_INFO` cadence: the compile-time stamp every ten seconds to both peers.
+///
+/// The repeat recovers a lost frame, a Bridge reset and a daemon that connects late; the 1 Hz
+/// `BRIDGE_STATUS` does not carry the static identity.
+const BRIDGE_INFO_PERIOD: Duration = Duration::from_secs(10);
 
 /// The main loop period.
 const LOOP_PERIOD: Duration = Duration::from_millis(500);
@@ -581,6 +588,10 @@ static THROTTLE_SEQ: AtomicU32 = AtomicU32::new(0);
 /// The `BRIDGE_STATUS` sequence, shared by the robot control frame and the daemon stream so both
 /// peers see the same snapshot number.
 static BRIDGE_STATUS_SEQ: AtomicU32 = AtomicU32::new(0);
+
+/// The `BRIDGE_INFO` sequence, shared by the robot control frame and the daemon stream so both
+/// peers see the same stamp number.
+static BRIDGE_INFO_SEQ: AtomicU32 = AtomicU32::new(0);
 static AUTH_ACCEPTED: AtomicU32 = AtomicU32::new(0);
 static AUTH_REJECTED: AtomicU32 = AtomicU32::new(0);
 static AUTH_TIMEOUTS: AtomicU32 = AtomicU32::new(0);
@@ -987,6 +998,7 @@ async fn main(spawner: Spawner) -> ! {
     let started = Instant::now();
     let mut next_status = started + STATUS_PERIOD;
     let mut next_bridge_status = started + BRIDGE_STATUS_PERIOD;
+    let mut next_bridge_info = started;
     let mut last_status_at = started;
     let mut last_uart_rx = 0u32;
     let mut last_tcp_rx = 0u32;
@@ -1151,6 +1163,15 @@ async fn main(spawner: Spawner) -> ! {
         if now >= next_bridge_status {
             emit_bridge_status(&controller, &session);
             next_bridge_status = now + BRIDGE_STATUS_PERIOD;
+        }
+
+        // -- Bridge info ---------------------------------------------------------------------
+        // The compile-time stamp is emitted at boot and every ten seconds to both peers. A Bridge
+        // reset runs `main` again, so the boot emission recovers the identity within one cadence.
+
+        if now >= next_bridge_info {
+            emit_bridge_info();
+            next_bridge_info = now + BRIDGE_INFO_PERIOD;
         }
     }
 }
@@ -2713,6 +2734,44 @@ fn emit_bridge_status(controller: &WifiController<'_>, session: &RadioSession) {
         Decision::DroppedFull
     ) {
         warn!("bridge status: the ring is full; the snapshot was dropped");
+    }
+}
+
+/// Emits the Bridge's compile-time build stamp to both peers from the same encoded payload.
+///
+/// The robot gets an unacknowledged control frame whether or not a daemon is attached, because the
+/// panel needs the identity too. The daemon gets a latest-wins stream through the pump, which skips
+/// it silently while no client is authenticated. The stamp is compile-time, so this takes no
+/// controller or session state.
+fn emit_bridge_info() {
+    let info: BuildInfo = build_identity::build_info();
+    let mut payload = [0u8; BuildInfo::ENCODED_LEN];
+    let Ok(len) = info.encode_into(&mut payload) else {
+        warn!("bridge info: could not encode the stamp");
+        return;
+    };
+    let sequence = BRIDGE_INFO_SEQ.fetch_add(1, Ordering::Relaxed);
+    let sequence = u16::try_from(sequence & u32::from(u16::MAX)).unwrap_or(0);
+
+    // The robot's stamp is an unacknowledged control frame; it is queued even with no daemon.
+    match Frame::new(
+        PROTOCOL_MAJOR,
+        Class::Control,
+        Flags::default(),
+        Control::BridgeInfo.wire_id(),
+        Seq::new(sequence),
+        &payload[..len],
+    ) {
+        Ok(frame) => enqueue_encoded(&frame),
+        Err(_) => warn!("bridge info: could not build the robot control frame"),
+    }
+
+    // The daemon's stamp coalesces by stream id; without a client the pump ignores it.
+    if matches!(
+        with_pump(|pump| pump.offer_bridge_info(Seq::new(sequence), &payload[..len])),
+        Decision::DroppedFull
+    ) {
+        warn!("bridge info: the ring is full; the stamp was dropped");
     }
 }
 

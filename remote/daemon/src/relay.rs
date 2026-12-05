@@ -324,7 +324,7 @@ pub struct Relay {
     bridge_seq: u64,
     /// The robot's latest build identity; retained across a Boot Id change until replaced.
     robot_identity: Option<BuildIdentity>,
-    /// The Bridge's latest build identity (filled by ticket 06).
+    /// The Bridge's latest build identity, from the `BRIDGE_INFO` stream.
     bridge_identity: Option<BuildIdentity>,
 }
 
@@ -736,6 +736,22 @@ impl Relay {
             return;
         }
         self.robot_identity = identity;
+        for state in self.apps.values_mut() {
+            state.pending_snapshot = true;
+        }
+    }
+
+    /// Records the Bridge's latest build identity, or clears it when it is unknown.
+    ///
+    /// The identity is a property of the running Bridge firmware, not of one robot Session, so it
+    /// survives a Session close and a Boot Id change, exactly like the Bridge Status. It arrives
+    /// as a live stream that the Bridge repeats every 10 s, so every tab is asked for a fresh
+    /// snapshot when the value changes.
+    pub fn on_bridge_identity(&mut self, identity: Option<BuildIdentity>) {
+        if self.bridge_identity == identity {
+            return;
+        }
+        self.bridge_identity = identity;
         for state in self.apps.values_mut() {
             state.pending_snapshot = true;
         }

@@ -33,8 +33,8 @@ pub mod timing;
 use events::EventRing;
 pub use events::{EventAckNotice, Publish};
 use link_protocol::{
-    BridgeStatus, Caps, Class, CodecError, Command, CommandMessage, CommandVerdict, CommandWindow, Control, Direction,
-    EncodeError, Event, EventMessage, Flags, Frame, PROTOCOL_MAJOR, PROTOCOL_MINOR, Seq, Status, Throttle,
+    BridgeStatus, BuildInfo, Caps, Class, CodecError, Command, CommandMessage, CommandVerdict, CommandWindow, Control,
+    Direction, EncodeError, Event, EventMessage, Flags, Frame, PROTOCOL_MAJOR, PROTOCOL_MINOR, Seq, Status, Throttle,
     ThrottleState,
     codec::{PayloadCodec, StreamSample, decode_command},
     ids::Stream,
@@ -991,6 +991,14 @@ pub struct LinkCore {
     /// every accepted frame and lets the Link Task refresh its received-at timestamp without
     /// changing the wire or guessing from changing counters.
     bridge_status_updates: u32,
+    /// The latest Bridge build identity received over the UART.
+    bridge_identity: Option<BuildInfo>,
+    /// How many Bridge build stamps have been accepted, including byte-identical repeats.
+    ///
+    /// The stamp changes only when the Bridge firmware changes, so a consumer that compares the
+    /// value cannot tell a fresh 10 s repeat from a frozen one. This counter advances on every
+    /// accepted frame and lets the Link Task refresh its received-at timestamp.
+    bridge_identity_updates: u32,
     /// The encoded event ring and its retransmission schedule.
     events: EventRing,
     /// The merged advisory `THROTTLE` hints.
@@ -1032,6 +1040,8 @@ impl LinkCore {
             bridge: BridgeControlState::new(),
             bridge_status: None,
             bridge_status_updates: 0,
+            bridge_identity: None,
+            bridge_identity_updates: 0,
             events: EventRing::new(&config, boot_id),
             throttle: Throttle::new(),
             invalid_throttles: 0,
@@ -1155,6 +1165,24 @@ impl LinkCore {
     #[must_use]
     pub const fn bridge_status_updates(&self) -> u32 {
         self.bridge_status_updates
+    }
+
+    /// Returns the latest Bridge build identity received over the UART, for the panel.
+    ///
+    /// [`None`] until the Bridge sends one.
+    #[must_use]
+    pub const fn bridge_identity(&self) -> Option<BuildInfo> {
+        self.bridge_identity
+    }
+
+    /// Returns how many accepted Bridge build stamps have been received.
+    ///
+    /// Byte-identical repeats advance the counter, so the Link Task can refresh the identity's
+    /// received-at time on every 10 s Bridge cadence tick instead of inferring arrival from a
+    /// changed payload. A malformed or version-mismatched stamp does not advance it.
+    #[must_use]
+    pub const fn bridge_identity_updates(&self) -> u32 {
+        self.bridge_identity_updates
     }
 
     /// Publishes one telemetry sample into its per-stream latest-wins slot.
@@ -1508,7 +1536,8 @@ impl LinkCore {
     /// and ignored. An event ACK retires the matching ring entry and queues a typed notice for
     /// [`LinkCore::poll`]. A `BRIDGE_CONTROL` acknowledgement is paired to the outstanding request
     /// by `seq`; a mismatched or unsolicited one is ignored. A `BRIDGE_STATUS` snapshot is stored
-    /// for [`LinkCore::bridge_status`] and a malformed one is ignored.
+    /// for [`LinkCore::bridge_status`] and a `BRIDGE_INFO` stamp for [`LinkCore::bridge_identity`];
+    /// a malformed one of either is ignored.
     ///
     /// Only a Remote-originated frame renews the lease and re-arms the Deadman: a command, an
     /// event ACK, `HELLO` or `PING`. A `THROTTLE`, the Bridge's `BRIDGE_CONTROL` ACK and its
@@ -1531,6 +1560,8 @@ impl LinkCore {
             bridge,
             bridge_status,
             bridge_status_updates,
+            bridge_identity,
+            bridge_identity_updates,
             events,
             unknown_streams,
             throttle,
@@ -1601,13 +1632,12 @@ impl LinkCore {
                         if throttle.apply(&hint, now_ms) {
                             *throttle_hints = (*throttle_hints).saturating_add(1);
                         }
-                    } else if frame.header.id == Control::BridgeStatus.wire_id() {
-                        // The Bridge's unacknowledged snapshot. A malformed one is ignored and the
-                        // last good value is kept; there is no reply.
-                        if session.mismatch {
-                            return;
-                        }
-                        store_bridge_status(bridge_status, bridge_status_updates, frame.payload);
+                    } else if handle_bridge_telemetry(
+                        &frame,
+                        session.mismatch,
+                        (bridge_status, bridge_status_updates),
+                        (bridge_identity, bridge_identity_updates),
+                    ) {
                     } else if frame.header.id == Control::BridgeControl.wire_id() {
                         // The robot is the sender of BRIDGE_CONTROL; only the Bridge's ACK is
                         // meaningful here. An inbound request is ignored.
@@ -1648,6 +1678,34 @@ impl LinkCore {
     }
 }
 
+/// Stores the Bridge's unacknowledged control frames, returning `true` when `frame` was one.
+///
+/// A malformed status or stamp is ignored and the last good value is kept; there is no reply. A
+/// version-mismatched peer's frame is ignored. `false` means the caller must handle the control
+/// itself, so the general handler is not bypassed.
+fn handle_bridge_telemetry(
+    frame: &Frame<'_>,
+    mismatch: bool,
+    status: (&mut Option<BridgeStatus>, &mut u32),
+    identity: (&mut Option<BuildInfo>, &mut u32),
+) -> bool {
+    let (status_value, status_updates) = status;
+    let (identity_value, identity_updates) = identity;
+    if frame.header.id == Control::BridgeStatus.wire_id() {
+        if !mismatch {
+            store_bridge_status(status_value, status_updates, frame.payload);
+        }
+        true
+    } else if frame.header.id == Control::BridgeInfo.wire_id() {
+        if !mismatch {
+            store_bridge_identity(identity_value, identity_updates, frame.payload);
+        }
+        true
+    } else {
+        false
+    }
+}
+
 /// Stores one decoded Bridge status and advances its receipt counter.
 ///
 /// A malformed snapshot is ignored and leaves the last good value and its counter untouched, so
@@ -1657,6 +1715,18 @@ fn store_bridge_status(status: &mut Option<BridgeStatus>, updates: &mut u32, pay
         return;
     };
     *status = Some(snapshot);
+    *updates = updates.saturating_add(1);
+}
+
+/// Stores one decoded Bridge build stamp and advances its receipt counter.
+///
+/// A malformed stamp is ignored and leaves the last good value and its counter untouched, so the
+/// panel's freshness signal only advances on an accepted `BRIDGE_INFO` frame.
+fn store_bridge_identity(identity: &mut Option<BuildInfo>, updates: &mut u32, payload: &[u8]) {
+    let Ok(stamp) = BuildInfo::decode(payload) else {
+        return;
+    };
+    *identity = Some(stamp);
     *updates = updates.saturating_add(1);
 }
 
