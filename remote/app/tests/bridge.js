@@ -1,5 +1,11 @@
 import { apply, buildLabel, initialState } from '../js/store.js';
-import { networkLabel, renderBridge, rssiBucket, stationLabel } from '../js/views/bridge.js';
+import {
+  BRIDGE_IDENTITY_STALE_MS,
+  networkLabel,
+  renderBridge,
+  rssiBucket,
+  stationLabel,
+} from '../js/views/bridge.js';
 import { assert, assertEqual, autorun, test } from './harness.js';
 
 const NOW = 1_700_000_000_000;
@@ -257,6 +263,17 @@ test('the System section shows "—" for every unknown build', () => {
     NOW,
   );
   assertEqual(text('system-robot'), '—', 'a null commit never invents a build');
+});
+
+test('a stale Bridge Status hides the retained Bridge build', () => {
+  const bridge = { version: { major: 1, minor: 0, patch: 0 }, commit: 'abcdef12', dirty: false };
+  const identity = { robot: null, bridge, relay: null };
+
+  renderBridge({ bridge: bridgeMessage({ ts: NOW - BRIDGE_IDENTITY_STALE_MS - 1 }), identity }, NOW);
+  assertEqual(text('system-bridge'), '—', 'an absent Bridge does not show its last build');
+
+  renderBridge({ bridge: bridgeMessage({ ts: NOW - BRIDGE_IDENTITY_STALE_MS + 1 }), identity }, NOW);
+  assertEqual(text('system-bridge'), '1.0.0 abcdef12', 'a fresh Bridge Status shows the build');
 });
 
 test('buildLabel names a build only when the version and commit are both known', () => {

@@ -38,6 +38,15 @@ export function rssiBucket(rssi) {
   return 'Weak';
 }
 
+/**
+ * How old a Bridge Status may be before the Bridge build row reads unknown.
+ *
+ * The Bridge repeats its build identity every 10 s. A Status older than one
+ * cadence plus margin means the Bridge is gone, so the last build must not be
+ * shown as if it were current.
+ */
+export const BRIDGE_IDENTITY_STALE_MS = 15_000;
+
 /** Renders the header chip and the Robot/Link panel. */
 export function renderBridge(state, now = relayNow(state)) {
   const bridge = state.bridge;
@@ -63,14 +72,18 @@ export function renderBridge(state, now = relayNow(state)) {
   setText(byId('bridge-wdt-withheld'), orUnknown(bridge?.wdt_withheld));
   setText(byId('bridge-age'), bridge ? formatAge(bridge.ts, now) : 'not reported');
   setData(byId('bridge-panel'), 'station', station);
-  renderSystem(state);
+  renderSystem(state, now);
 }
 
 /** Renders the System section's Robot, Bridge and Relay build rows. */
-export function renderSystem(state) {
+export function renderSystem(state, now = relayNow(state)) {
   const identity = state.identity ?? {};
+  // A Bridge Status that has stopped advancing means the Bridge is absent; the
+  // retained identity would otherwise read as a current build.
+  const bridge = state.bridge;
+  const bridgeStale = bridge?.ts != null && now - bridge.ts > BRIDGE_IDENTITY_STALE_MS;
   setText(byId('system-robot'), buildLabel(identity.robot));
-  setText(byId('system-bridge'), buildLabel(identity.bridge));
+  setText(byId('system-bridge'), bridgeStale ? '—' : buildLabel(identity.bridge));
   setText(byId('system-relay'), buildLabel(identity.relay));
 }
 
