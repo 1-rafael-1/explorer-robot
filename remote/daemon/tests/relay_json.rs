@@ -6,8 +6,8 @@
 use remote_daemon::schema::{
     Auth, BridgeStation, BridgeStatus, Catalogue, CatalogueProcedure, ClientHello, ClientMessage, CommandFrame,
     CommandResult, CompletionStatus, Connect, Connection, ConnectionState, EventEntry, EventName, EventValue, Hello,
-    Outcome, PROTOCOL, Pair, RobotModel, ServerMessage, ServerName, Snapshot, Stage, Status, StreamEntry, StreamName,
-    StreamValue,
+    Outcome, PROTOCOL, Pair, RobotModel, ServerMessage, ServerName, Snapshot, SnapshotIdentity, Stage, Status,
+    StreamEntry, StreamName, StreamValue,
 };
 use serde_json::{Value, json};
 
@@ -58,7 +58,7 @@ fn a_connection_message_round_trips() {
 /// A `snapshot` carries the streams, `last_terminal`, a bounded replay, the cursor and the catalogue.
 #[test]
 fn a_snapshot_round_trips() {
-    let message = ServerMessage::Snapshot(Snapshot {
+    let message = ServerMessage::Snapshot(Box::new(Snapshot {
         protocol: PROTOCOL,
         boot_id: Some(0xA11CE),
         ts: 12_345,
@@ -108,7 +108,8 @@ fn a_snapshot_round_trips() {
         event_cursor: Some(3),
         catalogue: Some(catalogue()),
         bridge: None,
-    });
+        identity: no_identity(),
+    }));
     let value = json!({
         "type": "snapshot",
         "protocol": 1,
@@ -152,6 +153,7 @@ fn a_snapshot_round_trips() {
             ]
         },
         "bridge": null,
+        "identity": {"robot": null, "bridge": null, "relay": null},
     });
     assert_round_trip(&message, value);
 }
@@ -396,6 +398,15 @@ fn catalogue() -> Catalogue {
             calibration: true,
             takes_params: false,
         }],
+    }
+}
+
+/// The snapshot's identity with every component unknown.
+const fn no_identity() -> SnapshotIdentity {
+    SnapshotIdentity {
+        robot: None,
+        bridge: None,
+        relay: None,
     }
 }
 

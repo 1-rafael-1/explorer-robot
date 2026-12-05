@@ -44,9 +44,9 @@ use link_protocol::{
 };
 
 use crate::schema::{
-    BridgeStation, BridgeStatus, CalibrationStatus, Catalogue, CommandFrame, CommandResult, CompletionStatus,
-    Connection, EventEntry, EventName, EventValue, MANUAL_DRIVE_ID, Outcome, PROTOCOL, ServerMessage, Snapshot, Stage,
-    Status, StreamEntry, StreamName, StreamValue,
+    BridgeStation, BridgeStatus, BuildIdentity, CalibrationStatus, Catalogue, CommandFrame, CommandResult,
+    CompletionStatus, Connection, EventEntry, EventName, EventValue, MANUAL_DRIVE_ID, Outcome, PROTOCOL, ServerMessage,
+    Snapshot, SnapshotIdentity, Stage, Status, StreamEntry, StreamName, StreamValue,
 };
 
 /// A relay connection identifier.
@@ -322,6 +322,10 @@ pub struct Relay {
     bridge: Option<BridgeStatus>,
     /// A sequence bumped on every Bridge-status update, so each tab sees one copy.
     bridge_seq: u64,
+    /// The robot's latest build identity; retained across a Boot Id change until replaced.
+    robot_identity: Option<BuildIdentity>,
+    /// The Bridge's latest build identity (filled by ticket 06).
+    bridge_identity: Option<BuildIdentity>,
 }
 
 impl Relay {
@@ -351,6 +355,8 @@ impl Relay {
             connection_seq: 0,
             bridge: None,
             bridge_seq: 0,
+            robot_identity: None,
+            bridge_identity: None,
         }
     }
 
@@ -719,6 +725,22 @@ impl Relay {
         self.bridge_seq = self.bridge_seq.wrapping_add(1);
     }
 
+    /// Records the robot's latest build identity, or clears it when it is unknown.
+    ///
+    /// The identity is a property of the running robot binary, not of one Session, so it survives a
+    /// Boot Id change until the next answer replaces it. An old robot that answers `UNKNOWN_ID` calls
+    /// this with [`None`], which is the expected path and never an error. There is no live identity
+    /// message, so every tab is asked for a fresh snapshot when the value changes.
+    pub fn on_robot_identity(&mut self, identity: Option<BuildIdentity>) {
+        if self.robot_identity == identity {
+            return;
+        }
+        self.robot_identity = identity;
+        for state in self.apps.values_mut() {
+            state.pending_snapshot = true;
+        }
+    }
+
     /// Assembles a snapshot for `app` at any time, and marks it delivered.
     ///
     /// Returns `None` for an unknown connection. Calling this advances the app's cursors past the
@@ -766,7 +788,7 @@ impl Relay {
         if self.apps.get(&app).is_some_and(|state| state.pending_snapshot)
             && let Some(snapshot) = self.snapshot(app, now_ms)
         {
-            messages.push(ServerMessage::Snapshot(snapshot));
+            messages.push(ServerMessage::Snapshot(Box::new(snapshot)));
         }
         let pending_bridge = if self
             .apps
@@ -1355,6 +1377,11 @@ impl Relay {
             event_cursor: self.events.back().and_then(|entry| entry.event.seq),
             catalogue: self.catalogue.clone(),
             bridge: self.bridge.clone(),
+            identity: SnapshotIdentity {
+                robot: self.robot_identity.clone(),
+                bridge: self.bridge_identity.clone(),
+                relay: Some(crate::build_identity::identity()),
+            },
         }
     }
 }

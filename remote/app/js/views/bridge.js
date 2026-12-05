@@ -2,7 +2,7 @@
 // The app shows status only; it never duplicates the panel's Link screen or
 // rotates the Pairing Token (ADR-0042, ADR-0043).
 
-import { relayNow } from '../store.js';
+import { buildLabel, relayNow } from '../store.js';
 import { byId, formatAge, orUnknown, setData, setText } from './dom.js';
 
 /** Returns a stable key for the station state; anything else is `unknown`. */
@@ -63,6 +63,15 @@ export function renderBridge(state, now = relayNow(state)) {
   setText(byId('bridge-wdt-withheld'), orUnknown(bridge?.wdt_withheld));
   setText(byId('bridge-age'), bridge ? formatAge(bridge.ts, now) : 'not reported');
   setData(byId('bridge-panel'), 'station', station);
+  renderSystem(state);
+}
+
+/** Renders the System section's Robot, Bridge and Relay build rows. */
+export function renderSystem(state) {
+  const identity = state.identity ?? {};
+  setText(byId('system-robot'), buildLabel(identity.robot));
+  setText(byId('system-bridge'), buildLabel(identity.bridge));
+  setText(byId('system-relay'), buildLabel(identity.relay));
 }
 
 function yesNo(value) {

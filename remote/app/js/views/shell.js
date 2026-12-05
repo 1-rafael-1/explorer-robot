@@ -2,6 +2,7 @@
 // and the compact sheet tabs (ADR-0038, ADR-0039).
 
 import { connectionCopy } from '../protocol.js';
+import { buildLabel } from '../store.js';
 import { byId, setClass, setData, setHidden, setText } from './dom.js';
 
 /** The app states that come from the socket rather than the Relay's `connection`. */
@@ -84,6 +85,7 @@ export function renderShell(state, ui = { tab: 'activity' }) {
       : '';
   setText(byId('connection-state'), copy.title);
   setText(byId('connection-detail'), [detail, retryCopy].filter(Boolean).join(' '));
+  setText(byId('connection-build'), `Relay ${buildLabel(state.identity?.relay)}`);
   setText(byId('connection-robot'), state.connection.robot || 'Robot');
   setData(byId('connection-screen'), 'state', shown);
 

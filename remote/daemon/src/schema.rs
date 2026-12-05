@@ -53,6 +53,22 @@ pub struct BuildIdentity {
     pub build_unix: u32,
 }
 
+/// The three build identities a snapshot carries (ADR-0063).
+///
+/// Each component is the identity of one deployed package, or `null` when it is unknown: the robot
+/// when it did not answer `GET_IDENTITY`, the Bridge when it reported no `BRIDGE_INFO`, and the
+/// Relay when the daemon has no compiled stamp. The app renders `—` for a `null`, never a guessed
+/// version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotIdentity {
+    /// The robot firmware's identity, or `null` when the robot did not answer.
+    pub robot: Option<BuildIdentity>,
+    /// The Bridge firmware's identity, or `null` when no Bridge reported one.
+    pub bridge: Option<BuildIdentity>,
+    /// The Relay (daemon and embedded app) identity.
+    pub relay: Option<BuildIdentity>,
+}
+
 /// A daemon-to-app message.
 ///
 /// The `type` field is the envelope tag; the variants are the named messages of ADR-0038's table.
@@ -64,7 +80,10 @@ pub enum ServerMessage {
     /// Reachability and failure state.
     Connection(Connection),
     /// Reload-safe state after connect, and whenever the robot Session is re-established.
-    Snapshot(Snapshot),
+    ///
+    /// Boxed because the snapshot carries the stream slots, the catalogue and the build identities,
+    /// making it much larger than every other message.
+    Snapshot(Box<Snapshot>),
     /// One latest-wins sample.
     Stream(StreamEntry),
     /// One reliable, replayable edge.
@@ -542,6 +561,8 @@ pub struct Snapshot {
     pub catalogue: Option<Catalogue>,
     /// The Bridge's latest status, `null` before the first one; it survives a robot Boot Id change.
     pub bridge: Option<BridgeStatus>,
+    /// The robot, Bridge and Relay build identities, each `null` when unknown.
+    pub identity: SnapshotIdentity,
 }
 
 /// The robot's startable Procedures (ADR-0031's `GET_CATALOGUE` response).

@@ -2,6 +2,7 @@ import {
   activityBusy,
   activityView,
   apply,
+  applyVersion,
   controlEnabled,
   createStore,
   initialState,
@@ -773,6 +774,41 @@ test('a Stopped card needs a completion from the current run and the right Activ
     state.activityStopped,
     'a completion from the previous run cannot end the restarted run',
   );
+});
+
+test('a snapshot carries the identity and keeps it across a Boot Id change', () => {
+  const robot = { version: { major: 1, minor: 2, patch: 3 }, commit: 'abc12345', dirty: false, build_unix: 1 };
+  const relay = { version: { major: 0, minor: 1, patch: 0 }, commit: 'def67890', dirty: true, build_unix: 2 };
+  const identity = { robot, bridge: null, relay };
+
+  let state = apply(initialState(), snapshot({ identity }));
+  assertEqual(state.identity.robot, robot);
+  assertEqual(state.identity.bridge, null, 'a null Bridge identity stays null');
+  assertEqual(state.identity.relay, relay);
+
+  state = apply(state, { type: 'connection', state: 'connected', boot_id: 9, ts: 1010 });
+  assertEqual(state.bootId, 9);
+  assertEqual(state.identity, identity, 'a connection Boot Id change keeps the identity');
+
+  state = apply(state, snapshot({ boot_id: 10, identity }));
+  assertEqual(state.identity, identity, 'a snapshot Boot Id change keeps the identity');
+});
+
+test('a snapshot without identity clears it, and applyVersion sets the Relay build', () => {
+  const robot = { version: { major: 1, minor: 2, patch: 3 }, commit: 'abc12345', dirty: false };
+  let state = apply(initialState(), snapshot({ identity: { robot, bridge: null, relay: null } }));
+  assertEqual(state.identity.robot, robot);
+
+  state = apply(state, snapshot({ identity: null }));
+  assertEqual(state.identity, { robot: null, bridge: null, relay: null }, 'a missing identity is unknown');
+
+  const relay = { version: { major: 0, minor: 1, patch: 0 }, commit: 'def67890', dirty: false };
+  state = applyVersion(state, relay);
+  assertEqual(state.identity.relay, relay, 'the /version.json payload sets the Relay build');
+  assertEqual(state.identity.robot, null, 'the other components are untouched');
+
+  assertEqual(applyVersion(state, null), state, 'a failed fetch leaves the state unchanged');
+  assertEqual(applyVersion(state, undefined), state, 'a missing payload leaves the state unchanged');
 });
 
 autorun();

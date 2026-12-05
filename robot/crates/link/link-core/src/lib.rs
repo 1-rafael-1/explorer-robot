@@ -281,7 +281,10 @@ struct StoredAck {
     id: u16,
     /// The sequence number, mirrored by the ACK.
     seq: u16,
-    /// The number of valid bytes in `payload`: the status byte plus the result.
+    /// The number of valid bytes in `payload`.
+    ///
+    /// For a typed query response this is the result alone; for every other command it is the
+    /// status byte plus the result.
     len: usize,
     /// The stored ACK payload.
     payload: [u8; COMMAND_PAYLOAD_BYTES],
@@ -1292,9 +1295,12 @@ impl LinkCore {
 
     /// Records the firmware's outcome for the polled command and queues its ACK.
     ///
-    /// `result` is the command-specific ACK payload after the status byte; it is truncated to the
-    /// PC-to-robot cap so the stored ACK stays bounded. The ACK is emitted only when the request
-    /// set `ACK_REQUESTED`, but a duplicate re-sends the stored payload.
+    /// For the typed query commands (`GET_CATALOGUE`, `GET_STATUS`, `GET_IDENTITY`) `result` is the
+    /// whole ACK payload: ADR-0031 has the typed response replace the generic status-plus-result
+    /// ACK. For every other command `result` is the command-specific payload after a status byte,
+    /// which this method adds. Either way the result is truncated to the PC-to-robot cap so the
+    /// stored ACK stays bounded. The ACK is emitted only when the request set `ACK_REQUESTED`, but
+    /// a duplicate re-sends the stored payload.
     ///
     /// Returns `false` when `seq` is not the command awaiting an answer; nothing changes then.
     pub fn ack_command(&mut self, seq: u16, status: Status, result: &[u8]) -> bool {
@@ -1306,16 +1312,24 @@ impl LinkCore {
             return false;
         }
 
+        let typed = Command::from_wire(pending.id).is_some_and(Command::is_query);
         let mut payload = [0u8; COMMAND_PAYLOAD_BYTES];
-        payload[0] = status.bits();
-        let result_len = result.len().min(COMMAND_PAYLOAD_BYTES - 1);
-        payload[1..=result_len].copy_from_slice(&result[..result_len]);
+        let len = if typed {
+            let result_len = result.len().min(COMMAND_PAYLOAD_BYTES);
+            payload[..result_len].copy_from_slice(&result[..result_len]);
+            result_len
+        } else {
+            payload[0] = status.bits();
+            let result_len = result.len().min(COMMAND_PAYLOAD_BYTES - 1);
+            payload[1..=result_len].copy_from_slice(&result[..result_len]);
+            1 + result_len
+        };
 
         state.stored = StoredAck {
             valid: true,
             id: pending.id,
             seq: pending.seq,
-            len: 1 + result_len,
+            len,
             payload,
         };
         state.last_status = status;

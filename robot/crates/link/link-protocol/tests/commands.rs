@@ -81,6 +81,18 @@ fn reserved_command_ids_are_none() {
     }
 }
 
+/// Only the query commands replace the generic ACK with a typed response.
+#[test]
+fn only_the_query_commands_carry_typed_responses() {
+    for command in Command::ALL {
+        let expected = matches!(
+            command,
+            Command::GetCatalogue | Command::GetStatus | Command::GetIdentity
+        );
+        assert_eq!(command.is_query(), expected, "{command:?}");
+    }
+}
+
 /// Every request round-trips through the codec dispatch.
 #[test]
 fn requests_round_trip() {

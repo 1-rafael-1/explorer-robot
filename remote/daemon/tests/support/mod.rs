@@ -110,7 +110,7 @@ pub fn frame(command_seq: u64, command: &str, args: serde_json::Value) -> Comman
 /// Returns the snapshot message from a poll, if any.
 pub fn snapshot(messages: &[ServerMessage]) -> Option<Snapshot> {
     messages.iter().find_map(|message| match message {
-        ServerMessage::Snapshot(snapshot) => Some(snapshot.clone()),
+        ServerMessage::Snapshot(snapshot) => Some(snapshot.as_ref().clone()),
         _ => None,
     })
 }

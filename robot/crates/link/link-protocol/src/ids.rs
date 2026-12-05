@@ -174,6 +174,16 @@ impl Command {
         }
     }
 
+    /// Returns `true` when this command's ACK carries a typed response instead of a status byte.
+    ///
+    /// ADR-0031: the query commands (`GET_CATALOGUE`, `GET_STATUS`, `GET_IDENTITY`) replace the
+    /// generic status-plus-result ACK with their typed payload, so no status byte precedes it. Every
+    /// other command's ACK is a status byte plus optional result bytes.
+    #[must_use]
+    pub const fn is_query(self) -> bool {
+        matches!(self, Self::GetCatalogue | Self::GetStatus | Self::GetIdentity)
+    }
+
     /// Builds a command from its wire id, returning [`None`] for an unimplemented or reserved id.
     ///
     /// The match is exhaustive over the implemented variants; every other id is unknown to this

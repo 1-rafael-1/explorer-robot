@@ -5,14 +5,14 @@
 
 use link_core::{CommandRequest, Config, Inbound, LinkCore};
 use link_protocol::{
-    Class, Command, CommandMessage, Direction, Flags, Frame, MAX_ROBOT_TO_PC_FRAME, PROTOCOL_MAJOR, Seq, Status,
-    StreamSample,
+    BuildInfo, Class, Command, CommandMessage, Direction, Flags, Frame, MAX_ROBOT_TO_PC_FRAME, PROTOCOL_MAJOR, Seq,
+    Status, StreamSample,
     codec::PayloadCodec,
     ids::ProcedureId,
     payload::{
         command::{
-            AckPayload, CATALOGUE_PAGE_SIZE, CatalogueEntry, CatalogueFlags, CataloguePage, GetCatalogue, GetStatus,
-            StatusSnapshot, StopMotion, encode_catalogue_page,
+            AckPayload, CATALOGUE_PAGE_SIZE, CatalogueEntry, CatalogueFlags, CataloguePage, GetCatalogue, GetIdentity,
+            GetStatus, StatusSnapshot, StopMotion, encode_catalogue_page,
         },
         stream::{Activity, ActivityStage, Calibration, CalibrationStatus, Motion, Perception, Power},
     },
@@ -641,6 +641,53 @@ fn get_status_matches_the_individual_streams() {
         return;
     };
     assert_eq!(snapshot, expected, "the snapshot matches every stream's latest sample");
+}
+
+/// `GET_IDENTITY` is delivered every time and an ACK carries the same stamp each time.
+#[test]
+fn get_identity_is_delivered_idempotently_and_its_ack_round_trips() {
+    let Some(info) = BuildInfo::new(2, 1, 0, 1_700_000_000, true, "abcdef12") else {
+        return;
+    };
+    let (mut core, mut wire, mut remote) = harness();
+    let mut result = [0u8; BuildInfo::ENCODED_LEN];
+    let Ok(written) = info.encode_into(&mut result) else {
+        return;
+    };
+
+    for expected in [1, 2] {
+        let Some(seq) = remote.send_command(&mut wire, Command::GetIdentity, &[]) else {
+            return;
+        };
+        assert_eq!(seq, Seq::new(expected), "commands advance on every request");
+        feed(&mut core, &mut wire);
+        assert!(
+            matches!(core.poll(), Some(Inbound::Command(request)) if request.message == CommandMessage::GetIdentity(GetIdentity)),
+            "GET_IDENTITY is delivered rather than auto-ACKed"
+        );
+        assert!(core.poll().is_none(), "one command is yielded at a time");
+        assert!(
+            core.ack_command(seq.get(), Status::Ok, &result[..written]),
+            "the idempotent request is acknowledged again"
+        );
+
+        let Some(bytes) = emit(&mut core) else {
+            return;
+        };
+        wire.send(Direction::RobotToPc, &bytes);
+        remote.receive(&mut wire);
+        let ack = remote.last_ack();
+        assert!(ack.is_some(), "the identity ACK must round-trip as a typed BuildInfo");
+        let Some((command, ack_seq, message)) = ack else {
+            return;
+        };
+        assert_eq!(command, Command::GetIdentity, "the ACK id is the query");
+        assert_eq!(ack_seq, seq, "the ACK seq is the query");
+        let CommandMessage::BuildInfo(received) = message else {
+            return;
+        };
+        assert_eq!(received, info, "the build stamp round-trips unchanged");
+    }
 }
 
 /// ACK frames are emitted before pending stream frames.

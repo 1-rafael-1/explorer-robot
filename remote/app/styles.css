@@ -163,6 +163,13 @@ input {
   min-height: 2.8em;
 }
 
+.connection-build {
+  margin: 0 0 18px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.82rem;
+}
+
 .pairing {
   display: grid;
   gap: 8px;

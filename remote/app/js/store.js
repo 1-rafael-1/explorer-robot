@@ -69,6 +69,8 @@ export function initialState() {
     clockOffset: 0,
     catalogue: [],
     bridge: null,
+    // Robot, Bridge and Relay build identities; each `null` until reported.
+    identity: { robot: null, bridge: null, relay: null },
     commands: {},
     activityStopped: null,
     eventGap: false,
@@ -76,6 +78,53 @@ export function initialState() {
     overflowAt: null,
     drive: driveState(),
   };
+}
+
+/** Returns a fresh identity slot with every component unknown. */
+export function emptyIdentity() {
+  return { robot: null, bridge: null, relay: null };
+}
+
+/**
+ * Returns the snapshot's identity, defaulting every absent component to `null`.
+ *
+ * A snapshot from a daemon without the field is entirely unknown, so the app
+ * shows `—` rather than a stale value.
+ */
+function snapshotIdentity(identity) {
+  if (!identity || typeof identity !== 'object') return emptyIdentity();
+  return {
+    robot: identity.robot ?? null,
+    bridge: identity.bridge ?? null,
+    relay: identity.relay ?? null,
+  };
+}
+
+/**
+ * Applies the Relay's `/version.json` identity, the same shape as a snapshot
+ * component. A malformed or absent payload leaves the state unchanged, so a
+ * failed fetch is harmless.
+ */
+export function applyVersion(state, identity) {
+  if (!identity || typeof identity !== 'object') return state;
+  return { ...state, identity: { ...state.identity, relay: identity } };
+}
+
+/**
+ * Returns a build's `version commit` label, or `—` when it cannot be identified.
+ *
+ * A build is named only when both the version and the short commit are known;
+ * an unknown commit is never replaced by an invented hash. A dirty build carries
+ * an explicit marker so it cannot be mistaken for the named commit.
+ */
+export function buildLabel(identity) {
+  if (!identity || typeof identity !== 'object') return '—';
+  const version = identity.version;
+  const { major, minor, patch } = version ?? {};
+  if (major == null || minor == null || patch == null) return '—';
+  if (typeof identity.commit !== 'string' || identity.commit === '') return '—';
+  const label = `${major}.${minor}.${patch} ${identity.commit}`;
+  return identity.dirty ? `${label} (dirty)` : label;
 }
 
 /** Builds one drive state from its parts. */
@@ -288,6 +337,8 @@ function resetForBoot(state, bootId, bridge) {
     bootId,
     connection: { ...state.connection, boot_id: bootId },
     bridge: bridge ?? state.bridge,
+    // An identity describes the running binaries, not the robot's Session.
+    identity: state.identity,
     drive: wasActive
       ? driveState(null, 'idle', {
           kind: 'unknown',
@@ -483,6 +534,7 @@ function applySnapshot(state, message) {
   return {
     ...merged,
     bootId,
+    identity: snapshotIdentity(message.identity),
     // A snapshot is reload-safe state, not proof that the robot Session is live;
     // only a `connection` message may say `connected`.
     connection: { ...next.connection, boot_id: bootId },
