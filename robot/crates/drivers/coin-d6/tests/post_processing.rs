@@ -7,7 +7,7 @@
 
 use core::num::NonZeroU16;
 
-use coin_d6::{AggregationConfig, AggregationMethod, Point, Scan, aggregate, angle_correction_deg, bucketise};
+use coin_d6::{AggregationConfig, AggregationMethod, Point, Scan, aggregate, angle_correction_deg, bucketise, fuse};
 
 /// Build a [`Scan`] from a compact list of `(angle_deg, distance_mm, intensity)`
 /// triples; the scan's `len` is set to the number of triples and the remaining
@@ -550,4 +550,243 @@ fn post_processing_bucketise_matches_aggregate_on_boundaries() {
         (359.0, 0, 0),
     ]);
     assert_matches_one_scan_aggregate(&all_none, 1.0);
+}
+
+/// Assert that `fuse` over the bucketised `scans` equals `aggregate` over the
+/// same scans on the same grid, comparing `len`, the recorded grid and every
+/// emitted point by angle, distance and intensity.
+fn assert_fuse_matches_aggregate(
+    scans: &[Scan<400>],
+    resolution_deg: f32,
+    method: AggregationMethod,
+    validity_ratio: f32,
+) {
+    let parts: Vec<_> = scans
+        .iter()
+        .map(|scan| bucketise::<400, BINS>(scan, resolution_deg))
+        .collect();
+    let fused = fuse::<BINS>(&parts, method, validity_ratio);
+    let aggregated = aggregate::<400, BINS>(
+        scans,
+        &AggregationConfig {
+            validity_ratio,
+            method,
+            resolution_deg,
+        },
+    );
+
+    assert_eq!(fused.len, aggregated.len);
+    assert_eq!(fused.resolution_deg, aggregated.resolution_deg);
+    for i in 0..fused.len {
+        assert_eq!(
+            fused.points[i].angle_deg, aggregated.points[i].angle_deg,
+            "angle at {i}"
+        );
+        assert_eq!(
+            fused.points[i].distance_mm, aggregated.points[i].distance_mm,
+            "distance at {i}"
+        );
+        assert_eq!(
+            fused.points[i].intensity, aggregated.points[i].intensity,
+            "intensity at {i}"
+        );
+    }
+}
+
+#[test]
+fn post_processing_fuse_empty_parts_returns_empty_reduction() {
+    let out = fuse::<BINS>(&[], AggregationMethod::Median, 0.5);
+
+    assert_eq!(out.len, 0);
+    assert_eq!(out.resolution_deg, 0.0);
+    assert!(out.points.iter().all(|point| *point == Point::default()));
+}
+
+#[test]
+fn post_processing_fuse_single_part_reproduces_the_part() {
+    let scan = build_scan(&[
+        (0.0, 100, 5),
+        (10.2, 150, 50),
+        (10.9, 90, 10),
+        (180.0, 0, 0),
+        (359.5, 130, 13),
+    ]);
+    let part = bucketise::<400, BINS>(&scan, 1.0);
+
+    // A ratio of 1.0 keeps every bucket the part has a return in, and drops only
+    // the buckets that are already no-returns, so `fuse` reproduces the part.
+    let out = fuse::<BINS>(core::slice::from_ref(&part), AggregationMethod::Median, 1.0);
+
+    assert_eq!(out.len, part.len);
+    assert_eq!(out.resolution_deg, part.resolution_deg);
+    for i in 0..part.len {
+        assert_eq!(out.points[i].angle_deg, part.points[i].angle_deg, "angle at {i}");
+        assert_eq!(out.points[i].distance_mm, part.points[i].distance_mm, "distance at {i}");
+        assert_eq!(out.points[i].intensity, part.points[i].intensity, "intensity at {i}");
+    }
+}
+
+#[test]
+fn post_processing_fuse_median_and_mean_differ() {
+    let distances = [10u16, 10, 40];
+    let intensities = [1u8, 1, 7];
+    let parts: Vec<_> = distances
+        .iter()
+        .zip(intensities)
+        .map(|(&d, int)| bucketise::<400, BINS>(&build_scan(&[(0.0, d, int)]), 1.0))
+        .collect();
+
+    let median_out = fuse::<BINS>(&parts, AggregationMethod::Median, 0.5);
+    assert_eq!(median_out.points[0].distance_mm, NonZeroU16::new(10));
+    assert_eq!(median_out.points[0].intensity, 1);
+
+    let mean_out = fuse::<BINS>(&parts, AggregationMethod::Mean, 0.5);
+    // (10 + 10 + 40) / 3 == 20; (1 + 1 + 7) / 3 == 3.
+    assert_eq!(mean_out.points[0].distance_mm, NonZeroU16::new(20));
+    assert_eq!(mean_out.points[0].intensity, 3);
+}
+
+#[test]
+fn post_processing_fuse_validity_gate_emits_no_return_below_ratio() {
+    let parts: Vec<_> = [(0.0, 100, 10), (0.0, 200, 20), (0.0, 0, 0), (0.0, 0, 0), (0.0, 0, 0)]
+        .iter()
+        .map(|&(angle, distance, intensity)| bucketise::<400, BINS>(&build_scan(&[(angle, distance, intensity)]), 1.0))
+        .collect();
+
+    let out = fuse::<BINS>(&parts, AggregationMethod::Median, 0.5);
+
+    // 2/5 valid = 0.4 < 0.5, so the 0° bucket is dropped.
+    assert_eq!(out.len, BINS);
+    assert_eq!(out.points[0].distance_mm, None);
+    assert_eq!(out.points[0].intensity, 0);
+}
+
+#[test]
+fn post_processing_fuse_validity_gate_keeps_point_at_or_above_ratio() {
+    // Exactly at the ratio: 2 of 4 parts valid == 0.5.
+    let at_ratio: Vec<_> = [(0.0, 100, 10), (0.0, 200, 20), (0.0, 0, 0), (0.0, 0, 0)]
+        .iter()
+        .map(|&(angle, distance, intensity)| bucketise::<400, BINS>(&build_scan(&[(angle, distance, intensity)]), 1.0))
+        .collect();
+    let out = fuse::<BINS>(&at_ratio, AggregationMethod::Median, 0.5);
+    // Median of [100, 200] == 150; median of [10, 20] == 15.
+    assert_eq!(out.points[0].distance_mm, NonZeroU16::new(150));
+    assert_eq!(out.points[0].intensity, 15);
+
+    // Above the ratio: 3 of 5 parts valid == 0.6.
+    let above_ratio: Vec<_> = [(0.0, 100, 10), (0.0, 200, 20), (0.0, 300, 30), (0.0, 0, 0), (0.0, 0, 0)]
+        .iter()
+        .map(|&(angle, distance, intensity)| bucketise::<400, BINS>(&build_scan(&[(angle, distance, intensity)]), 1.0))
+        .collect();
+    let out = fuse::<BINS>(&above_ratio, AggregationMethod::Median, 0.5);
+    assert_eq!(out.points[0].distance_mm, NonZeroU16::new(200));
+    assert_eq!(out.points[0].intensity, 20);
+}
+
+#[test]
+fn post_processing_fuse_counts_validity_once_per_revolution() {
+    // One part contributes two samples to the same 1° bucket; the other
+    // contributes none. Validity is keyed per part, so 1/2 = 0.5 < 0.75 and the
+    // bucket must drop — even though there are two valid samples.
+    let parts = [
+        bucketise::<400, BINS>(&build_scan(&[(10.1, 90, 10), (10.9, 150, 50)]), 1.0),
+        bucketise::<400, BINS>(&Scan::<400>::new(), 1.0),
+    ];
+
+    let out = fuse::<BINS>(&parts, AggregationMethod::Median, 0.75);
+
+    assert_eq!(out.points[10].distance_mm, None);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic]
+fn post_processing_fuse_rejects_mismatched_grids() {
+    let scan = build_scan(&[(0.0, 100, 10)]);
+
+    // Same `BUCKETS = 400` so both are `Reduction<400>`, but the 1.0° grid emits
+    // 360 buckets while the 0.9° grid emits 400, so the grids differ and the
+    // debug assertion fires.
+    let native = bucketise::<400, 400>(&scan, 0.9);
+    let one_degree = bucketise::<400, 400>(&scan, 1.0);
+    assert_ne!(native.len, one_degree.len);
+
+    let _ = fuse::<400>(&[native, one_degree], AggregationMethod::Median, 0.5);
+}
+
+#[test]
+fn post_processing_fuse_matches_aggregate_for_five_random_scans() {
+    let mut rng = Lcg(0x0BAD_F00D);
+    let methods = [AggregationMethod::Median, AggregationMethod::Mean];
+    let ratios = [0.5, 0.8, 1.0];
+
+    for _ in 0..16 {
+        let scans: Vec<_> = (0..5).map(|_| random_scan(&mut rng, 400)).collect();
+        for method in methods {
+            for ratio in ratios {
+                assert_fuse_matches_aggregate(&scans, 1.0, method, ratio);
+            }
+        }
+    }
+}
+
+#[test]
+fn post_processing_fuse_matches_aggregate_on_boundaries() {
+    // A boundary-heavy set of five scans: exact and near bucket edges, a wrap
+    // across 0°, distance and intensity ties, and no-returns mixed with valid
+    // returns.
+    let scans = [
+        build_scan(&[
+            (0.0, 100, 5),
+            (0.9, 0, 0),
+            (10.0, 150, 50),
+            (10.2, 150, 50),
+            (10.2, 0, 9),
+            (10.5, 90, 10),
+            (10.9, 90, 90),
+            (180.0, 400, 40),
+            (359.0, 0, 0),
+            (359.5, 130, 13),
+            (359.9, 120, 12),
+            (-0.1, 140, 14),
+            (360.1, 150, 15),
+        ]),
+        build_scan(&[
+            (0.0, 0, 0),
+            (0.9, 200, 20),
+            (10.0, 151, 51),
+            (10.9, 0, 0),
+            (180.5, 401, 41),
+            (359.5, 131, 13),
+            (359.9, 0, 0),
+            (0.1, 141, 14),
+        ]),
+        build_scan(&[
+            (0.0, 101, 6),
+            (10.5, 91, 11),
+            (10.9, 91, 91),
+            (180.0, 0, 0),
+            (359.9, 121, 12),
+        ]),
+        build_scan(&[
+            (10.2, 152, 52),
+            (10.9, 92, 12),
+            (180.0, 402, 42),
+            (359.5, 132, 14),
+            (0.0, 102, 7),
+        ]),
+        build_scan(&[
+            (0.0, 103, 8),
+            (10.0, 153, 53),
+            (10.9, 93, 13),
+            (180.0, 403, 43),
+            (359.9, 123, 15),
+        ]),
+    ];
+
+    for method in [AggregationMethod::Median, AggregationMethod::Mean] {
+        for ratio in [0.5, 0.8, 1.0] {
+            assert_fuse_matches_aggregate(&scans, 1.0, method, ratio);
+        }
+    }
 }

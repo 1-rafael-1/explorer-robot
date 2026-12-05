@@ -26,7 +26,7 @@ pub mod warmup;
 pub use decoder::{Decode, Decoder};
 pub use driver::CoinD6;
 pub use post_processing::{
-    ANGLE_CORRECTION_COEFF, ANGLE_CORRECTION_ZERO_MM, aggregate, angle_correction_deg, bucketise,
+    ANGLE_CORRECTION_COEFF, ANGLE_CORRECTION_ZERO_MM, aggregate, angle_correction_deg, bucketise, fuse,
 };
 pub use types::{
     AggregationConfig, AggregationMethod, Config, Error, NATIVE_POINTS, Point, Reduction, Scan, WarmupConfig,

@@ -158,6 +158,63 @@ pub fn bucketise<const N: usize, const BUCKETS: usize>(scan: &Scan<N>, resolutio
     out
 }
 
+/// Fuse several already-bucketised reductions into a single [`Reduction`].
+///
+/// [`fuse`] is the pure multi-revolution half of [`aggregate`]: each part is a
+/// [`Reduction`] produced by [`bucketise`] on the **same** angular grid, and
+/// `fuse` reduces them bucket by bucket. The caller owns the storage for the
+/// parts, so `fuse` allocates nothing and copies no more than the output
+/// [`Reduction`].
+///
+/// For each bucket, a part contributes a valid sample when its
+/// [`Point::distance_mm`] is `Some`. Validity is counted **once per part**, not
+/// per sample, so the fraction is `valid / parts.len()`. If no part is valid or
+/// that fraction falls below `validity_ratio`, the bucket is a no-return
+/// (`distance_mm == None`, `intensity == 0`). Otherwise the valid parts'
+/// representative distances and intensities are reduced with `method` using the
+/// same heap-free median/mean as [`aggregate`].
+///
+/// Every part must lie on the same grid: they must share the same `len` and
+/// `resolution_deg` as `parts[0]`. This is checked with a debug assertion rather
+/// than silently fusing mismatched grids. The output carries `parts[0]`'s `len`
+/// and `resolution_deg`, each emitted point's angle is that bucket's angle from
+/// `parts[0]`, and points beyond `len` remain default. An empty `parts` slice
+/// yields an empty [`Reduction`].
+#[must_use]
+pub fn fuse<const BUCKETS: usize>(
+    parts: &[Reduction<BUCKETS>],
+    method: AggregationMethod,
+    validity_ratio: f32,
+) -> Reduction<BUCKETS> {
+    let Some(first) = parts.first() else {
+        return Reduction::new();
+    };
+
+    debug_assert!(
+        parts
+            .iter()
+            .all(|part| part.len == first.len && part.resolution_deg.to_bits() == first.resolution_deg.to_bits()),
+        "fuse requires every part to share the same grid (matching len and resolution_deg)",
+    );
+
+    let bins = first.len;
+
+    let mut out = Reduction::<BUCKETS>::new();
+    out.len = bins;
+    out.resolution_deg = first.resolution_deg;
+
+    for bin in 0..bins {
+        let (distance, intensity) = reduce_fused_bin(parts, bin, method, validity_ratio);
+        out.points[bin] = Point {
+            angle_deg: first.points[bin].angle_deg,
+            distance_mm: NonZeroU16::new(distance),
+            intensity,
+        };
+    }
+
+    out
+}
+
 /// The number of angular buckets `aggregate` emits and the effective bin width.
 ///
 /// `ceil(360 / resolution)` buckets are used when they fit within `BUCKETS`. If
@@ -443,6 +500,194 @@ fn rank_intensity<const N: usize>(scans: &[Scan<N>], bin: usize, resolution_deg:
     let mut equal = 0usize;
     for scan in scans {
         let Some(v) = intensity_at_bin(scan, bin, resolution_deg) else {
+            continue;
+        };
+        if v < value {
+            less += 1;
+        } else if v == value {
+            equal += 1;
+        }
+    }
+    (less, equal)
+}
+
+/// Reduce all parts at one angular bucket to a single `(distance, intensity)`,
+/// applying the validity gate and the configured method.
+///
+/// The returned distance is raw millimetres, with `0` used internally to mean
+/// "no return"; [`fuse`] maps it back onto `Option<NonZeroU16>`. This mirrors
+/// [`reduce_bucket`] but reads the per-part bucket representatives directly from
+/// the already-bucketised [`Reduction`]s instead of rescanning raw points.
+fn reduce_fused_bin<const BUCKETS: usize>(
+    parts: &[Reduction<BUCKETS>],
+    bin: usize,
+    method: AggregationMethod,
+    validity_ratio: f32,
+) -> (u16, u8) {
+    let valid = parts
+        .iter()
+        .filter(|part| part.points[bin].distance_mm.is_some())
+        .count();
+
+    // `valid` and `parts.len()` are tiny (bounded by the number of parts, far
+    // below `f32`'s exact-integer range), so these casts are lossless.
+    #[allow(clippy::cast_precision_loss)]
+    let valid_fraction = (valid as f32) / (parts.len() as f32);
+
+    if valid == 0 || valid_fraction < validity_ratio {
+        return (0, 0);
+    }
+
+    let distance = match method {
+        AggregationMethod::Median => fused_median_distance(parts, bin, valid),
+        AggregationMethod::Mean => fused_mean_distance(parts, bin, valid),
+    };
+    let intensity = match method {
+        AggregationMethod::Median => fused_median_intensity(parts, bin, valid),
+        AggregationMethod::Mean => fused_mean_intensity(parts, bin, valid),
+    };
+
+    (distance, intensity)
+}
+
+/// The representative distance (in millimetres) of `part` in bucket `bin`, if
+/// any.
+///
+/// `None` when the part has a no-return in the bucket, matching
+/// [`distance_at_bin`] on the raw scan.
+fn fused_distance_at_bin<const BUCKETS: usize>(part: &Reduction<BUCKETS>, bin: usize) -> Option<u16> {
+    part.points[bin].distance_mm.map(NonZeroU16::get)
+}
+
+/// The intensity of `part`'s representative return in bucket `bin`, if any.
+///
+/// Validity is keyed on `distance_mm.is_some()`, exactly as in [`aggregate`], so
+/// a no-return point's intensity is ignored even if it is non-zero.
+fn fused_intensity_at_bin<const BUCKETS: usize>(part: &Reduction<BUCKETS>, bin: usize) -> Option<u8> {
+    part.points[bin].distance_mm.map(|_| part.points[bin].intensity)
+}
+
+/// The median of the valid distances in bucket `bin` (reduced over `valid`
+/// parts), computed with an `O(n²)` selection so the crate stays heap-free.
+fn fused_median_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, valid: usize) -> u16 {
+    let upper = valid / 2;
+    if valid % 2 == 1 {
+        fused_select_distance(parts, bin, upper)
+    } else {
+        let lower = fused_select_distance(parts, bin, upper - 1);
+        let upper = fused_select_distance(parts, bin, upper);
+        // Both are `u16` and `lower <= upper`, so this stays in range.
+        lower + (upper - lower) / 2
+    }
+}
+
+/// The arithmetic mean of the valid distances in bucket `bin`, truncated to a
+/// whole millimetre.
+fn fused_mean_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, valid: usize) -> u16 {
+    let sum: usize = parts
+        .iter()
+        .filter_map(|part| fused_distance_at_bin(part, bin))
+        .map(usize::from)
+        .sum();
+    // An average of `u16` values cannot exceed `u16::MAX`, so the division is
+    // always in range; `unwrap_or` only guards the (unreachable) conversion
+    // failure path without panicking.
+    u16::try_from(sum / valid).unwrap_or(u16::MAX)
+}
+
+/// The median of the valid intensities in bucket `bin` (validity is keyed on
+/// `distance_mm.is_some()`).
+fn fused_median_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, valid: usize) -> u8 {
+    let upper = valid / 2;
+    if valid % 2 == 1 {
+        fused_select_intensity(parts, bin, upper)
+    } else {
+        let lower = fused_select_intensity(parts, bin, upper - 1);
+        let upper = fused_select_intensity(parts, bin, upper);
+        // Both are `u8` and `lower <= upper`, so this stays in range.
+        lower + (upper - lower) / 2
+    }
+}
+
+/// The arithmetic mean of the valid intensities in bucket `bin`, truncated to a
+/// whole intensity step.
+fn fused_mean_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, valid: usize) -> u8 {
+    let sum: usize = parts
+        .iter()
+        .filter_map(|part| fused_intensity_at_bin(part, bin))
+        .map(usize::from)
+        .sum();
+    // An average of `u8` values cannot exceed `u8::MAX`, so the division is
+    // always in range; `unwrap_or` only guards the (unreachable) conversion
+    // failure path without panicking.
+    u8::try_from(sum / valid).unwrap_or(u8::MAX)
+}
+
+/// The `k`-th smallest (0-indexed) valid distance in bucket `bin`.
+///
+/// Selection by counting: for each candidate distance, count how many valid
+/// distances are strictly smaller and how many are equal; the first candidate
+/// whose rank bracket contains `k` is the answer. This is `O(n²)` over the small
+/// set of valid parts, avoiding a heap allocation.
+fn fused_select_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, k: usize) -> u16 {
+    for part in parts {
+        let Some(value) = fused_distance_at_bin(part, bin) else {
+            continue;
+        };
+
+        let (less, equal) = fused_rank_distance(parts, bin, value);
+        if less <= k && k < less + equal {
+            return value;
+        }
+    }
+    // Unreachable: the caller only invokes selection when `valid > 0`, so at
+    // least one part has a valid distance to select.
+    0
+}
+
+/// Count the valid distances in bucket `bin` that are strictly smaller than
+/// (`less`) and equal to (`equal`) `value`.
+fn fused_rank_distance<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, value: u16) -> (usize, usize) {
+    let mut less = 0usize;
+    let mut equal = 0usize;
+    for part in parts {
+        let Some(distance) = fused_distance_at_bin(part, bin) else {
+            continue;
+        };
+        if distance < value {
+            less += 1;
+        } else if distance == value {
+            equal += 1;
+        }
+    }
+    (less, equal)
+}
+
+/// The `k`-th smallest (0-indexed) valid intensity in bucket `bin`.
+///
+/// Validity is keyed on `distance_mm.is_some()` (not intensity), so an
+/// intensity of zero on a valid sample is still a real value.
+fn fused_select_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, k: usize) -> u8 {
+    for part in parts {
+        let Some(value) = fused_intensity_at_bin(part, bin) else {
+            continue;
+        };
+
+        let (less, equal) = fused_rank_intensity(parts, bin, value);
+        if less <= k && k < less + equal {
+            return value;
+        }
+    }
+    0
+}
+
+/// Count the valid intensities in bucket `bin` that are strictly smaller than
+/// (`less`) and equal to (`equal`) `value`.
+fn fused_rank_intensity<const BUCKETS: usize>(parts: &[Reduction<BUCKETS>], bin: usize, value: u8) -> (usize, usize) {
+    let mut less = 0usize;
+    let mut equal = 0usize;
+    for part in parts {
+        let Some(v) = fused_intensity_at_bin(part, bin) else {
             continue;
         };
         if v < value {
