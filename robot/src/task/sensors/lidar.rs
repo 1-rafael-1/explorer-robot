@@ -60,7 +60,7 @@
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
-use coin_d6::{AggregationConfig, CoinD6, Config, Scan, WarmupConfig, aggregate};
+use coin_d6::{CoinD6, Config, Scan, WarmupConfig, bucketise};
 use defmt::{Debug2Format, info, warn};
 use embassy_rp::{
     Peri,
@@ -684,15 +684,12 @@ async fn stream_scans(
 
 /// Map one revolution into a cloud, publish it, and drive the obstacle edge.
 async fn publish_scan(scan: &Scan, sequence: u64, last_obstacle: &mut Option<bool>) {
-    // Reduce onto the cloud's own slot grid rather than the driver's native 0.9°
-    // default: the 1.0° width is deliberately wider than the sensor's sample
-    // spacing, so a slot is normally sampled and a `None` slot usually means a
-    // measured no-return rather than an unsampled hole (ADR-0029).
-    let config = AggregationConfig {
-        resolution_deg: SLOT_WIDTH_DEG,
-        ..AggregationConfig::default()
-    };
-    let reduction = aggregate::<_, { lidar_cloud::SLOTS }>(core::slice::from_ref(scan), &config);
+    // Reduce this one Spin onto the cloud's own one-degree slot grid. The 1.0°
+    // width is deliberately wider than the sensor's native sample spacing, so a
+    // slot is normally sampled and a `None` slot usually means a measured
+    // no-return rather than an unsampled hole (ADR-0029). We bucketise a single
+    // Spin and never fuse: cross-Spin fusion would smear a moving scene.
+    let reduction = bucketise::<_, { lidar_cloud::SLOTS }>(scan, SLOT_WIDTH_DEG);
     let cloud = Cloud::from_reduction(&reduction, sequence);
     let detected = cloud.front_sector_obstacle();
 
