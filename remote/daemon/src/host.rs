@@ -23,6 +23,7 @@ use tokio::{
 };
 
 use crate::{
+    PROGRAM_NAME,
     app::{App, AppHooks, Assets, ShutdownHandle, TokenGate},
     clock,
     config::{ConfigError, Store},
@@ -176,7 +177,7 @@ impl Host {
         let url = format!("http://{}/", authority(addr));
 
         if open_browser && let Err(error) = open::that(&url) {
-            eprintln!("remote-daemon: the browser could not be opened: {error}");
+            eprintln!("{PROGRAM_NAME}: the browser could not be opened: {error}");
         }
 
         Ok(HostHandle {
@@ -253,7 +254,7 @@ pub async fn run(host: Host) -> Result<(), HostError> {
     let handle = host.start().await?;
     println!("{}", handle.url());
     println!(
-        "remote-daemon: version={} commit={} full={} dirty={} build_unix={}",
+        "{PROGRAM_NAME}: version={} commit={} full={} dirty={} build_unix={}",
         crate::build_identity::VERSION,
         crate::build_identity::COMMIT_SHORT,
         crate::build_identity::COMMIT_FULL,
@@ -261,7 +262,7 @@ pub async fn run(host: Host) -> Result<(), HostError> {
         crate::build_identity::BUILD_UNIX,
     );
     if let Err(error) = tokio::signal::ctrl_c().await {
-        eprintln!("remote-daemon: the interrupt handler failed: {error}");
+        eprintln!("{PROGRAM_NAME}: the interrupt handler failed: {error}");
     }
     handle.stop().await?;
     Ok(())
@@ -764,7 +765,7 @@ impl Manager {
             return;
         }
         if self.verbose {
-            eprintln!("remote-daemon: connection {state:?}");
+            eprintln!("{PROGRAM_NAME}: connection {state:?}");
         }
         if let Ok(mut relay) = self.relay.lock() {
             relay.set_connection(connection.clone());
@@ -828,7 +829,7 @@ impl Manager {
     /// Traces one line when `--verbose` is set.
     fn trace(&self, message: &str) {
         if self.verbose {
-            eprintln!("remote-daemon: {message}");
+            eprintln!("{PROGRAM_NAME}: {message}");
         }
     }
 }

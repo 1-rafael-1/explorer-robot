@@ -18,8 +18,9 @@ cd remote
 cargo install --path daemon --locked
 ```
 
-That builds the `remote-daemon` package and puts `remote-daemon` in
-`~/.cargo/bin`, which is on the user's `PATH`, so it starts from any directory.
+That builds the `remote-daemon` package and puts `explorer-robot-remote-daemon`
+in `~/.cargo/bin`, which is on the user's `PATH`, so it starts from any
+directory.
 The install builds only the daemon and its dependencies (`bridge-net`,
 `link-protocol` and the crates they use), not the bench stubs: the
 `libudev`/`pkg-config` prerequisite comes from `robot-stub`'s `serialport`
@@ -37,7 +38,7 @@ package.
 Once installed, start it from any directory:
 
 ```sh
-remote-daemon
+explorer-robot-remote-daemon
 ```
 
 It binds the app on loopback, prints the URL and serves until `Ctrl-C`, which
@@ -46,8 +47,8 @@ and error output goes to stderr. The daemon is a server first: it does not touch
 the browser unless asked. To open it, or to pick a port:
 
 ```sh
-remote-daemon --open
-remote-daemon --open --port 9000
+explorer-robot-remote-daemon --open
+explorer-robot-remote-daemon --open --port 9000
 ```
 
 The printed URL is the address actually bound: `--port` is honoured as given and
@@ -64,30 +65,30 @@ starts it until you do. This is the path that survives closing a terminal, keeps
 a log in the journal and restarts the process after a crash.
 
 The unit is checked in beside the daemon
-([`remote-daemon.service`](remote-daemon.service)) so its flags cannot drift
-from the CLI. From the repository root, install it once for the current user by
-copying it into the user unit directory — `$XDG_CONFIG_HOME/systemd/user`, or
-`~/.config/systemd/user` when `XDG_CONFIG_HOME` is unset — and reloading the
-manager:
+([`explorer-robot-remote-daemon.service`](explorer-robot-remote-daemon.service))
+so its flags cannot drift from the CLI. From the repository root, install it
+once for the current user by copying it into the user unit directory —
+`$XDG_CONFIG_HOME/systemd/user`, or `~/.config/systemd/user` when
+`XDG_CONFIG_HOME` is unset — and reloading the manager:
 
 ```sh
 mkdir -p ~/.config/systemd/user
-cp remote/daemon/remote-daemon.service ~/.config/systemd/user/
+cp remote/daemon/explorer-robot-remote-daemon.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 ```
 
 Start, inspect and stop it:
 
 ```sh
-systemctl --user start remote-daemon
-systemctl --user status remote-daemon
-systemctl --user stop remote-daemon
+systemctl --user start explorer-robot-remote-daemon
+systemctl --user status explorer-robot-remote-daemon
+systemctl --user stop explorer-robot-remote-daemon
 ```
 
 While it runs, the app is at **http://127.0.0.1:8765/**, which is stable across
 restarts and worth bookmarking. The choices that matter:
 
-- `ExecStart=%h/.cargo/bin/remote-daemon --host 127.0.0.1 --port 8765`
+- `ExecStart=%h/.cargo/bin/explorer-robot-remote-daemon --host 127.0.0.1 --port 8765`
   names the installed binary by an absolute, home-relative path, because the user
   manager does not inherit the shell's `PATH`.
 - `--host 127.0.0.1` keeps the loopback-only default of a terminal run.
@@ -110,12 +111,12 @@ directory does not matter.
 Logs — trace and error output written to stderr reach the user journal:
 
 ```sh
-journalctl --user -u remote-daemon -f
+journalctl --user -u explorer-robot-remote-daemon -f
 ```
 
 Add `--verbose` to `ExecStart` in a drop-in if you want discovery and Session
 changes traced. To enable the unit at login instead of starting it by hand, run
-`systemctl --user enable remote-daemon`; that is optional and outside the
+`systemctl --user enable explorer-robot-remote-daemon`; that is optional and outside the
 documented path.
 
 ## Running from a source checkout
@@ -178,10 +179,10 @@ cargo install --path daemon --locked
 
 Cargo replaces the installed binary. A process that is already running keeps the
 old binary until it is restarted, so restart it — `Ctrl-C` and start
-`remote-daemon` again from the terminal, or, under the user unit:
+`explorer-robot-remote-daemon` again from the terminal, or, under the user unit:
 
 ```sh
-systemctl --user restart remote-daemon
+systemctl --user restart explorer-robot-remote-daemon
 ```
 
 The config store above is not touched, so the pairing token and last endpoint
@@ -192,8 +193,8 @@ survive.
 If you installed the user unit, stop it and remove it first:
 
 ```sh
-systemctl --user stop remote-daemon
-rm ~/.config/systemd/user/remote-daemon.service
+systemctl --user stop explorer-robot-remote-daemon
+rm ~/.config/systemd/user/explorer-robot-remote-daemon.service
 systemctl --user daemon-reload
 ```
 
@@ -203,7 +204,7 @@ Then remove the binary:
 cargo uninstall remote-daemon
 ```
 
-That removes `remote-daemon` from `~/.cargo/bin`. The per-user config store and
+That removes `explorer-robot-remote-daemon` from `~/.cargo/bin`. The per-user config store and
 the pairing token are deliberately left in place; delete
 `explorer-remote/config.toml` from the platform's config directory yourself if
 you want to forget them.

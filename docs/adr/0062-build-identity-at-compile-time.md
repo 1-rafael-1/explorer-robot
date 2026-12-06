@@ -166,7 +166,7 @@ The compiled identity is printed once at boot and never stored:
 
 - robot: `explorer-robot v<version> booting... commit=<full commit> dirty=<bool> build_unix_seconds=<n>`;
 - Bridge: `bridge build: version=<version> commit=<full commit> dirty=<bool> built_unix=<n>`;
-- daemon: `remote-daemon: version=<version> commit=<short commit> dirty=<bool> build_unix=<n>`.
+- daemon: `explorer-robot-remote-daemon: version=<version> commit=<short commit> dirty=<bool> build_unix=<n>`.
 
 The identity survives a power cycle because it is compiled in. It is not written
 to the flash storage region, so erasing calibration data cannot remove it and it

@@ -1,11 +1,12 @@
-# The remote-daemon systemd *user* unit (ADR-0039).
+# The explorer-robot-remote-daemon systemd *user* unit (ADR-0039).
 #
 # Copy it to the user unit directory and start it with `systemctl --user`; it is
 # deliberately not enabled at login. remote/daemon/README.md has the procedure.
 #
 # ExecStart names the installed binary by an absolute, home-relative path: the
-# user manager does not inherit the shell's PATH, so a bare `remote-daemon`
-# would not resolve. %h keeps the path right for any home directory.
+# user manager does not inherit the shell's PATH, so a bare
+# `explorer-robot-remote-daemon` would not resolve. %h keeps the path right for
+# any home directory.
 #
 # No browser is opened: a unit has no browser session and the daemon's default
 # is headless; the operator bookmarks http://127.0.0.1:8765/ instead.
@@ -19,12 +20,12 @@
 # store is resolved from the platform's per-user directory.
 
 [Unit]
-Description=Remote explorer daemon (app on http://127.0.0.1:8765/)
+Description=Explorer robot remote daemon (app on http://127.0.0.1:8765/)
 Documentation=https://github.com/1-rafael-1/explorer-robot/blob/main/remote/daemon/README.md
 
 [Service]
 Type=simple
-ExecStart=%h/.cargo/bin/remote-daemon --host 127.0.0.1 --port 8765
+ExecStart=%h/.cargo/bin/explorer-robot-remote-daemon --host 127.0.0.1 --port 8765
 Restart=on-failure
 RestartSec=5
 

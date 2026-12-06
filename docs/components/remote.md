@@ -1,13 +1,14 @@
 # Remote
 
-The PC-side client: the `remote-daemon` binary hosts the **Relay** and serves
+The PC-side client: the `explorer-robot-remote-daemon` binary hosts the **Relay** and serves
 the static web app, with the two bench stubs and the shared `bridge-net`
 network edge in the same workspace. The daemon owns the **Session** and the
 protocol; the app draws pixels. Nothing here is built for the robot's target.
 There is still no release artifact or packaged installer: the operator starts
 from a clone, and either installs the daemon for their own account with
-`cargo install --path daemon --locked` (it then runs as `remote-daemon` from any
-directory, in a terminal or as a manually started systemd user unit; see the
+`cargo install --path daemon --locked` (it then runs as
+`explorer-robot-remote-daemon` from any directory, in a terminal or as a
+manually started systemd user unit; see the
 [daemon README](../../remote/daemon/README.md#installing-for-the-current-user))
 or runs it through Cargo with the commands below.
 
@@ -17,7 +18,7 @@ Every deployed component compiles a **Build Stamp** (ADR-0062). The daemon print
 its own once at startup:
 
 ```text
-remote-daemon: version=<version> commit=<short commit> dirty=<bool> build_unix=<n>
+explorer-robot-remote-daemon: version=<version> commit=<short commit> dirty=<bool> build_unix=<n>
 ```
 
 The stamp is baked in by `build.rs` through the shared `build-support` helper; the
@@ -165,11 +166,11 @@ apply):
 cd remote && cargo install --path daemon --locked
 ```
 
-That puts `remote-daemon` in `~/.cargo/bin`, on `PATH`, so it starts from any
-directory. Stop it with `Ctrl-C`:
+That puts `explorer-robot-remote-daemon` in `~/.cargo/bin`, on `PATH`, so it
+starts from any directory. Stop it with `Ctrl-C`:
 
 ```sh
-remote-daemon
+explorer-robot-remote-daemon
 ```
 
 It serves without opening a browser; `--open` opens the default browser at the
@@ -177,23 +178,24 @@ printed URL, and `--port` chooses the app port.
 
 Or run it as a systemd **user** service instead of leaving a terminal open. The
 unit is checked in at
-[`remote/daemon/remote-daemon.service`](../../remote/daemon/remote-daemon.service)
+[`remote/daemon/explorer-robot-remote-daemon.service`](../../remote/daemon/explorer-robot-remote-daemon.service)
 and is started and stopped by hand — it is deliberately **not enabled at login**:
 
 ```sh
 mkdir -p ~/.config/systemd/user
-cp remote/daemon/remote-daemon.service ~/.config/systemd/user/
+cp remote/daemon/explorer-robot-remote-daemon.service ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user start remote-daemon
-systemctl --user status remote-daemon
+systemctl --user start explorer-robot-remote-daemon
+systemctl --user status explorer-robot-remote-daemon
 ```
 
 The service keeps the loopback-only default and a fixed bookmarked URL,
-`http://127.0.0.1:8765/`; its logs are in `journalctl --user -u remote-daemon`.
+`http://127.0.0.1:8765/`; its logs are in
+`journalctl --user -u explorer-robot-remote-daemon`.
 The [daemon README](../../remote/daemon/README.md#running-as-a-user-service) has
 the install, upgrade and uninstall details. There is no token flag, and pairing
 still happens in the app. Upgrade either path by re-running the install and
-restarting (the unit with `systemctl --user restart remote-daemon`), and
+restarting (the unit with `systemctl --user restart explorer-robot-remote-daemon`), and
 uninstall with `cargo uninstall remote-daemon`; the
 [daemon README](../../remote/daemon/README.md#upgrading) has the details.
 
@@ -209,7 +211,7 @@ Expected output (exit 0):
 ```text
 The remote explorer daemon: one JSON WebSocket for the app, raw TCP to the Bridge.
 
-Usage: remote-daemon [OPTIONS]
+Usage: explorer-robot-remote-daemon [OPTIONS]
 
 Options:
       --host <HOST>    Serve the app on this address instead of loopback [default: 127.0.0.1]

@@ -78,7 +78,7 @@ on (`git rev-parse --short=8 HEAD`) on the results sheet.
 3. Read the Bridge boot log: it must print
    `bridge build: version=<version> commit=<full commit> dirty=<bool> built_unix=<n>`.
 4. Read the daemon startup log: it must print
-   `remote-daemon: version=<version> commit=<short commit> dirty=<bool> build_unix=<n>`.
+   `explorer-robot-remote-daemon: version=<version> commit=<short commit> dirty=<bool> build_unix=<n>`.
 5. On the panel, **Main Menu → System Info → Firmware**: the Robot rows name A's
    version, commit, dirty state and build time; the Link ver row reads `2.2`; the
    Bridge rows name the Bridge's build.
