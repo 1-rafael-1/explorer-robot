@@ -18,7 +18,7 @@ Every deployed component compiles a **Build Stamp** (ADR-0062). The daemon print
 its own once at startup:
 
 ```text
-explorer-robot-remote-daemon: version=<version> commit=<short commit> dirty=<bool> build_unix=<n>
+explorer-robot-remote-daemon: version=<version> commit=<short commit> full=<full commit> dirty=<bool> build_unix=<n>
 ```
 
 The stamp is baked in by `build.rs` through the shared `build-support` helper; the
