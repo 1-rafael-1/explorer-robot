@@ -68,9 +68,10 @@ pub async fn set_battery(level: u8, voltage: f32) {
 
 /// Publish the voltage-compensation factor the motor driver is applying.
 ///
-/// The driver retains a factor across loaded samples and only refreshes it from an
-/// idle rail sample, so this is the applied value, not a fresh projection from the
-/// latest ADC reading. The Power page reads it instead of recomputing.
+/// While the motors are idle the driver refreshes it from each new rail sample
+/// (after a short settle), so it tracks the idle rail. Mid-drive it retains the
+/// factor sampled at the drive start rather than chasing the loaded rail. The
+/// Power page reads it instead of recomputing.
 pub async fn set_compensation(factor: f32) {
     POWER_STATE.lock().await.compensation = Some(factor);
 }

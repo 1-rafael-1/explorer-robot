@@ -16,7 +16,7 @@ use clap::Parser;
 /// The remote explorer daemon: one JSON WebSocket for the app, raw TCP to the Bridge.
 #[derive(Clone, Debug, Parser)]
 #[command(
-    name = "remote-daemon",
+    name = "explorer-robot-remote-daemon",
     version,
     about = "The remote explorer daemon: one JSON WebSocket for the app, raw TCP to the Bridge.",
     long_about = None
@@ -49,4 +49,16 @@ pub struct Cli {
     /// Trace discovery and Session changes to stderr.
     #[arg(long)]
     pub verbose: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::Cli;
+
+    #[test]
+    fn command_name_matches_the_program_name() {
+        assert_eq!(Cli::command().get_name(), crate::PROGRAM_NAME);
+    }
 }

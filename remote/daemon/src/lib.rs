@@ -30,3 +30,8 @@ pub mod host;
 pub mod link;
 pub mod relay;
 pub mod schema;
+
+/// The installed binary's name: the one project-prefixed identifier, because it lands on the
+/// operator's `PATH`. The package and library keep the role-based `remote-daemon` name
+/// (ADR-0039 amendment).
+pub const PROGRAM_NAME: &str = "explorer-robot-remote-daemon";

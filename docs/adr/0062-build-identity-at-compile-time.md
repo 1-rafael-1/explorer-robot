@@ -209,3 +209,8 @@ the same state; neither invents a commit.
   and in the App Snapshot.
 - [Firmware identity bench and glass pass](../agents/firmware-identity-bench.md) —
   the manual acceptance for the compiled stamps and the per-package dirty cases.
+
+**Amendment (2026-12-06).** The daemon's installed binary is now
+`explorer-robot-remote-daemon` (ADR-0039 amendment), and its startup line prints the full commit
+as well as the short one:
+`explorer-robot-remote-daemon: version=<version> commit=<short commit> full=<full commit> dirty=<bool> build_unix=<n>`.

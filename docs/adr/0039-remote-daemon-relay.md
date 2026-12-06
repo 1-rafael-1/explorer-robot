@@ -435,3 +435,13 @@ while TCP data stops. The Bridge now calls `set_max_tx_power(60)` (15 dBm) befor
 evaluated and **rejected as the first lever**: it fires mid-blackout, usually rejoins the same BSS
 (the C3 hears it at −73…−81 dBm), and adds a 10–30 s outage. A BSS-differential roam stays a
 later experiment; antenna clearance and placement remain the dominant factor.
+
+**Amendment (2026-12-06). The installed binary is `explorer-robot-remote-daemon`.** The Cargo
+package and `cargo -p` name stay `remote-daemon`, the library target stays `remote_daemon`, and the
+`remote/` workspace keeps its `remote/daemon/` directory; only the artifact that
+`cargo install --path daemon --locked` places on `PATH` takes the project prefix, because that is
+the identifier an operator types and a service manager shows. The wire service name
+(`explorer-remote`) and the per-user config directory keep their names: they identify the client
+and its store, not the process. The checked-in systemd user unit is renamed to match
+(`explorer-robot-remote-daemon.service`). Nothing starts automatically, so this is a
+teardown-and-reinstall, not an upgrade path.

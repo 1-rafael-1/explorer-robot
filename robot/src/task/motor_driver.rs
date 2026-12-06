@@ -305,10 +305,10 @@ fn try_get_rail_sample() -> Option<(f32, Instant)> {
 }
 
 /// Wait for the first motor-rail voltage reading from system state.
-async fn wait_for_rail_voltage() -> f32 {
+async fn wait_for_rail_voltage() -> (f32, Instant) {
     loop {
-        if let Some((voltage, _)) = try_get_rail_sample() {
-            return voltage;
+        if let Some(sample) = try_get_rail_sample() {
+            return sample;
         }
         Timer::after(Duration::from_millis(100)).await;
     }
@@ -537,12 +537,12 @@ pub async fn motor_driver(
 
     // Wait for the first motor-rail reading before allowing motor commands
     info!("Waiting for motor rail voltage reading...");
-    let initial_voltage = wait_for_rail_voltage().await;
-    let mut voltage_compensation = calculate_voltage_compensation(initial_voltage);
-    power::set_compensation(voltage_compensation).await;
+    let (initial_voltage, initial_sampled_at) = wait_for_rail_voltage().await;
+    let mut applied_compensation = calculate_voltage_compensation(initial_voltage);
+    power::set_compensation(applied_compensation).await;
     info!(
         "Motor rail: {}V, voltage compensation: {}",
-        initial_voltage, voltage_compensation
+        initial_voltage, applied_compensation
     );
 
     // Enable driver
@@ -551,6 +551,10 @@ pub async fn motor_driver(
 
     // Track whether motors are currently active (any motor speed != 0)
     let mut motors_active = false;
+
+    // The last sample the idle refresh evaluated. The refresh runs on every
+    // 5 ms tick, so this keeps it to one computation per new 5 s ADC sample.
+    let mut last_comp_sample = Some(initial_sampled_at);
 
     // The single Motor Output Stage owned by this task loop: it holds the guard
     // and the latched stop, and this loop writes the shaped pair it returns.
@@ -564,6 +568,36 @@ pub async fn motor_driver(
     // the command channel keeps draining during a ramp and no command path ever
     // awaits a timer.
     loop {
+        // Keep the applied factor current while the motors are idle, including
+        // between commands: the Power page reads it and the rail changes with
+        // the supply. A drive start also refreshes here before its command is
+        // processed, so the factor it applies comes from an idle sample.
+        // Mid-drive and the stop transition keep the current factor: the loaded
+        // rail sags, and chasing it would increase duty and sag further. Only a
+        // sample taken at least `RAIL_IDLE_SETTLE` after the motors became idle
+        // is trusted, and each sample is evaluated once even though the tick
+        // wakes this loop every 5 ms.
+        if !motors_active
+            && let Some((current_voltage, sampled_at)) = try_get_rail_sample()
+            && Some(sampled_at) != last_comp_sample
+            && sampled_at.saturating_duration_since(idle_since) >= RAIL_IDLE_SETTLE
+        {
+            last_comp_sample = Some(sampled_at);
+            let candidate = voltage_compensation(current_voltage);
+            if (candidate - applied_compensation).abs() > 0.01 {
+                // The logging wrapper warns when the rail cannot reach the
+                // target; call it only when the factor changes, so an idle low
+                // rail does not log on every sample.
+                let new_comp = calculate_voltage_compensation(current_voltage);
+                info!(
+                    "Voltage compensation updated: {} -> {} (idle sample, {}V rail)",
+                    applied_compensation, new_comp, current_voltage
+                );
+                applied_compensation = new_comp;
+                power::set_compensation(new_comp).await;
+            }
+        }
+
         let command = match select(receive_motor_command(), ticker.next()).await {
             Either::First(command) => command,
             Either::Second(()) => {
@@ -605,26 +639,7 @@ pub async fn motor_driver(
             idle_since = Instant::now();
         }
 
-        // Refresh the factor at a drive start or an idle-to-idle command, but
-        // only from a sample taken after the motors last became idle. Mid-drive
-        // commands and the stop transition keep the current factor: the loaded
-        // rail sags, and chasing it would increase duty and sag further.
-        if !was_motors_active
-            && let Some((current_voltage, sampled_at)) = try_get_rail_sample()
-            && sampled_at.saturating_duration_since(idle_since) >= RAIL_IDLE_SETTLE
-        {
-            let new_comp = calculate_voltage_compensation(current_voltage);
-            if (new_comp - voltage_compensation).abs() > 0.01 {
-                info!(
-                    "Voltage compensation updated: {} -> {} (idle sample, {}V rail)",
-                    voltage_compensation, new_comp, current_voltage
-                );
-                voltage_compensation = new_comp;
-                power::set_compensation(new_comp).await;
-            }
-        }
-
         motors_active = next_motors_active;
-        process_command(&mut outputs, &mut standby, &mut stage, voltage_compensation, command).await;
+        process_command(&mut outputs, &mut standby, &mut stage, applied_compensation, command).await;
     }
 }

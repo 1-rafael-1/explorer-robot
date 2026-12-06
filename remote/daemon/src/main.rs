@@ -8,6 +8,7 @@ use std::{process::ExitCode, sync::Arc};
 
 use clap::Parser;
 use remote_daemon::{
+    PROGRAM_NAME,
     app::Assets,
     cli::Cli,
     config::Store,
@@ -19,7 +20,7 @@ fn main() -> ExitCode {
     match start(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("remote-daemon: {error}");
+            eprintln!("{PROGRAM_NAME}: {error}");
             ExitCode::FAILURE
         }
     }

@@ -29,7 +29,7 @@ fi
 work="$(mktemp -d)"
 config="$work/bench.toml"
 stub_log="$work/bridge-stub.log"
-daemon_log="$work/remote-daemon.log"
+daemon_log="$work/explorer-robot-remote-daemon.log"
 chrome_log="$work/chrome.log"
 stub_pid=""
 daemon_pid=""
@@ -72,7 +72,7 @@ echo "building remote-daemon and bridge-stub"
 )
 
 stub_bin="$remote/target/x86_64-unknown-linux-gnu/debug/bridge-stub"
-daemon_bin="$remote/target/x86_64-unknown-linux-gnu/debug/remote-daemon"
+daemon_bin="$remote/target/x86_64-unknown-linux-gnu/debug/explorer-robot-remote-daemon"
 if [[ ! -x "$stub_bin" || ! -x "$daemon_bin" ]]; then
   echo "error: the built binaries are missing under $remote/target" >&2
   exit 1
@@ -102,7 +102,7 @@ echo "starting bridge-stub"
   >"$stub_log" 2>&1 &
 stub_pid=$!
 
-echo "starting remote-daemon"
+echo "starting explorer-robot-remote-daemon"
 (
   cd "$remote"
   exec "$daemon_bin" --assets app --serve-tests --port 0 --config "$config"
@@ -116,7 +116,7 @@ for _ in $(seq 1 200); do
     break
   fi
   if ! kill -0 "$daemon_pid" 2>/dev/null; then
-    echo "::error::remote-daemon exited before printing its URL" >&2
+    echo "::error::explorer-robot-remote-daemon exited before printing its URL" >&2
     cat "$daemon_log" >&2 || true
     exit 1
   fi
@@ -128,7 +128,7 @@ for _ in $(seq 1 200); do
   sleep 0.05
 done
 if [[ -z "$url" ]]; then
-  echo "::error::remote-daemon did not print its URL" >&2
+  echo "::error::explorer-robot-remote-daemon did not print its URL" >&2
   cat "$daemon_log" >&2 || true
   exit 1
 fi

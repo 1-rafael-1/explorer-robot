@@ -25,7 +25,7 @@ use bridge_net::identity::DeviceId;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
-use crate::app::TokenGate;
+use crate::{PROGRAM_NAME, app::TokenGate};
 
 /// The per-user application directory name (`directories`).
 const APP_DIR: &str = "explorer-remote";
@@ -321,7 +321,7 @@ impl TokenGate for Store {
     fn pair(&self, code: &str) {
         let device = self.last_device();
         if let Err(error) = self.set_token(device, code) {
-            eprintln!("remote-daemon: the pairing code could not be saved: {error}");
+            eprintln!("{PROGRAM_NAME}: the pairing code could not be saved: {error}");
         }
     }
 }
