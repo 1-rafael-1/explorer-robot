@@ -39,7 +39,7 @@ states a `version` ([ADR-0040](adr/0040-repo-and-build-layout.md)).
 | `remote/bridge-stub/` | Bench Bridge persona: the preamble server, the Discovery Beacon and scripted robot traffic | `bridge-stub` | `x86_64-unknown-linux-gnu` | [ADR-0040 amendment](adr/0040-repo-and-build-layout.md#amendment--2026-11-07-the-host-workspaces-two-bench-tool-crates) |
 | `remote/app/` | Static Remote App: vanilla ES modules and `<canvas>`, one store, no build step; `tests/` holds the static browser pages and the real-chain page | None — not a Cargo package | Browser; served by the daemon | [ADR-0038](adr/0038-remote-app-boundary-and-rendering.md), [ADR-0040](adr/0040-repo-and-build-layout.md), [ADR-0043](adr/0043-remote-app-drive-policy.md) |
 | `hardware/` | `assembly/`, `cad/`, `eda/`, plus the BOM, assembly, print and safety notes | None | No Cargo target | [ADR-0040](adr/0040-repo-and-build-layout.md) |
-| `docs/` | Docs index, this page, the component pages and the ADRs under `adr/` | None | No Cargo target | [ADR-0040](adr/0040-repo-and-build-layout.md) |
+| `docs/` | Docs index, this page, the component pages, the ADRs under `adr/` and the README images under `images/` | None | No Cargo target | [ADR-0040](adr/0040-repo-and-build-layout.md) |
 | `.github/` | CI workflows, the Remote App's browser runners and the Markdown link check | None | The three workspace jobs, the `web` browser job (static and real-chain pages) and the `docs` job | [ADR-0040](adr/0040-repo-and-build-layout.md) for the workspace jobs; the `web` and docs jobs are repo policy |
 
 `target/` is generated and is not part of the map.

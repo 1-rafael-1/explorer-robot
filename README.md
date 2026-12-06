@@ -1,13 +1,50 @@
 # explorer-robot
 
-A tracked robot with LiDAR-based autonomous navigation and sensor-driven
-obstacle avoidance, built in Rust on [Embassy](https://embassy.dev/) for the
-RP2350B. It builds on hardware experience from
-[simple-robot](https://github.com/1-rafael-1/simple-robot) and adds a 360° COIN-D6
-LiDAR, two VL53L1X rangefinders, an ICM-20948 IMU, an ST7789 TFT with a resistive
-touch panel, and a Grove Vision AI V2 camera — as much as fits on the custom PCB.
+A tracked robot that is being built to explore a room on its own, keep a map of
+it, and take drive paths from a PC. It is built around a custom RP2350B board,
+with a 360° COIN-D6 LiDAR, two VL53L1X rangefinders, an ICM-20948 IMU, an ST7789
+touch panel, an ESP32-C3 bridge for the network link, and a Grove Vision AI V2
+camera that is not yet integrated. The firmware is written in Rust on
+[Embassy](https://embassy.dev/); the PC side is a web app.
 
-![Fully assembled explorer-robot](hardware/assembly/fully_assembled.jpg)
+The chassis and PCB v0.1 exist, and the firmware runs on the board. The robot is
+not yet assembled, so the autonomous modes have not run on a complete robot. It
+builds on hardware experience from
+[simple-robot](https://github.com/1-rafael-1/simple-robot).
+
+![Chassis and running gear, printed in PLA. No electronics mounted.](docs/images/chassis.jpg)
+
+## State
+
+| Area | State |
+|---|---|
+| Hardware | Chassis V1 is a demonstrator; it needs extending before the hardware can be mounted securely, and a second iteration is planned. PCB v0.1 is assembled and brought up on the bench. The robot is not assembled; panel, LiDAR, antenna, C3 bridge, rangefinders, RGB LED and cabling are still to mount, with space reserved for the AI camera. |
+| Firmware | Board bring-up passes and the fitted components can be driven. Motor calibration measures a speed curve. The panel menu covers tests, calibration and LiDAR. LiDAR clouds stream over the Link. Coast-and-avoid is wired to the panel's LiDAR warm-up but has not run on an assembled chassis; attempt-straight-line and gap analysis are unwired. Room exploration is not implemented. The AI camera driver is not implemented. |
+| Remote | Bridge firmware and remote daemon carry the network link. The web app connects, pairs, shows telemetry and the LiDAR room scan, and sends point-and-go. Drive and exploration UI are partial; the manual phone touch pass is not done. |
+| Next | Integrate the PCB, cabling, panel, LiDAR, antenna, C3 board, rangefinders and RGB LED into the chassis, then drive in the real world, then finish the autonomous modes and room exploration. |
+
+## PCB, bench and Remote App
+
+![PCB v0.1 with connectors and wiring](docs/images/pcb-v0.1.jpg)
+
+*PCB v0.1, assembled and wired for bench bring-up.*
+
+![Bench setup with the PCB, panel, LiDAR, rangefinders and motors](docs/images/bench-bring-up.jpg)
+
+*Bench bring-up: PCB, panel, LiDAR, rangefinders, RGB LED and motors.*
+
+![Remote App showing a LiDAR room scan, robot pose and link status](docs/images/remote-app-room-scan.png)
+
+*Remote App showing a LiDAR room scan, robot pose and link status.*
+
+## Aim
+
+The target is a tracked robot that explores a room, keeps its own map and pose,
+and executes multi-stage drive paths sent from the web app. The robot owns the
+map and localisation; the web app is the display and supervision surface. Once
+the AI camera is integrated, the next extension is item search: the camera is
+loaded with a model for an object, and the robot drives until it finds the object
+or counts the instances it finds.
 
 ## Repository map
 
@@ -22,12 +59,22 @@ and the written material.
 | Bridge | `bridge/` | Its own workspace: the ESP32-C3 RISC-V firmware (`riscv32imc-unknown-none-elf`, `build-std`) that translates between the home network and the robot's UART1, and the HAL-free `bridge-core` rules | [bridge](bridge/README.md) |
 | Remote | `remote/` | Its own host workspace (`x86_64-unknown-linux-gnu`): the `remote-daemon` relay, the shared `bridge-net` network edge, the two bench stubs and the static Remote App with its headless browser suite | [remote](remote/README.md) |
 | Hardware | `hardware/` | FreeCAD chassis and running gear, KiCad schematic and PCB, BOM, print notes, assembly photos and safety notes — no Cargo target | [hardware](hardware/README.md) |
-| Documentation | `docs/`, `CONTEXT.md` | The docs index, [architecture and data flow](docs/architecture.md), the [component pages](docs/README.md#component-pages), the [ADRs](docs/adr/), and the [domain glossary](CONTEXT.md) — no Cargo target | [docs](docs/README.md) |
+| Documentation | `docs/`, `CONTEXT.md` | The docs index, [architecture and data flow](docs/architecture.md), the [component pages](docs/README.md#component-pages), the [ADRs](docs/adr/), the [domain glossary](CONTEXT.md) and the README images — no Cargo target | [docs](docs/README.md) |
 
 The robot workspace holds `link-protocol` and `link-core` under
 `robot/crates/link/`, the async drivers under `robot/crates/drivers/`, and the
 pure models under `robot/crates/models/`; see the [robot package
 README](robot/README.md) for the bucket map.
+
+## Quickstart
+
+| Part | Start here | First command |
+|---|---|---|
+| Robot | [Robot page](docs/components/robot.md) | `cargo build --workspace --release --target thumbv8m.main-none-eabihf` from the repository root |
+| Bridge | [Bridge page](docs/components/bridge.md) | `cd bridge && cargo build` |
+| Remote | [Remote page](docs/components/remote.md) | `cd remote && cargo test --workspace` |
+| Remote App | [app README](remote/app/README.md) | `.github/scripts/run_web_tests.sh` |
+| Bench | [Bench page](docs/components/bench.md) | Wire the bench first, then `cd remote && cargo run -p bridge-stub -- --help` |
 
 ## Toolchain and dependencies
 
@@ -49,43 +96,21 @@ README](robot/README.md) for the bucket map.
   updates or installers. Build from source: `probe-rs` and SWD for the robot,
   `espflash` for the Bridge, `cargo` for the Remote.
 
-## Quickstart
+## AI use
 
-| Part | Start here | First command |
-|---|---|---|
-| Robot | [Robot page](docs/components/robot.md) | `cargo build --workspace --release --target thumbv8m.main-none-eabihf` from the repository root |
-| Bridge | [Bridge page](docs/components/bridge.md) | `cd bridge && cargo build` |
-| Remote | [Remote page](docs/components/remote.md) | `cd remote && cargo test --workspace` |
-| Remote App | [app README](remote/app/README.md) | `.github/scripts/run_web_tests.sh` |
-| Bench | [Bench page](docs/components/bench.md) | Wire the bench first, then `cd remote && cargo run -p bridge-stub -- --help` |
+Almost all code is written with heavy agent assistance in the
+[Zed editor](https://zed.dev/), currently with DeepSeek V4.1 Flash. The model is
+not one of the large frontier models; it is sufficient for this work, and
+evaluating how far agentic workflows carry a project of this size is part of the
+exercise. AI is also used to draft and format documentation and to maintain the
+code and documentation graph with Graphify.
 
-## Status
+The PCB was not designed by AI. AI was used to discuss electronics questions and
+to review the schematic and PCB; the circuit and layout were made by hand. The
+CAD work was done in FreeCAD without AI assistance, review included.
 
-The robot firmware implements the drive subsystem, the COIN-D6 LiDAR perception
-path, the VL53L1X rangefinder pair with its on-demand floor-drop gate, the panel
-UI and touch input, calibration, and the Link Task that owns UART1 and the Link
-Port power. The LiDAR powers, warms and streams in Room Scan; its baseline draw
-with the remote link up is about 320 mA. The rangefinder pair is armed on demand
-by the drive gate and has a panel-only Rangefinder Test; see
-[ADR-0049](docs/adr/0049-vl53l1x-async-driver.md) for the driver and
-[ADR-0048](docs/adr/0048-vl53l0x-rangefinder-driver-and-lifecycle.md) for the
-lifecycle. See the
-[robot page](docs/components/robot.md#lidar-power-and-harness) for the power and
-harness notes. The Bridge implements the network edge: the
-Discovery Beacon, the HMAC preamble, the single-client gate, the credential
-record and Pairing Token, Setup Mode with its portal, Bridge Presence and the
-task watchdog. The Remote daemon implements discovery, the preamble, the Relay
-and the `/ws` boundary. The Remote App is a static SPA in `remote/app/` that the
-Relay serves at `/`: connection and pairing, the World Frame radar,
-point-and-go, Activity/Events, Bridge status and the phone-landscape layout. Its
-headless browser suite covers the static pages, the fake socket and the real
-Relay + Bridge Stub chain, including reload reconstruction and the Result Report
-(`run_web_tests.sh` and `run_real_chain.sh`); see the
-[Remote page](docs/components/remote.md) and the
-[app README](remote/app/README.md).
-
-Still open: a Grove Vision AI V2 driver (the PIO UART and switched 5 V branch
-are reserved), and the manual real-phone pinch pass for the app.
+Code is co-reviewed with AI and tested, including on the hardware where a change
+requires it. Documentation is co-reviewed with AI.
 
 ## Read next
 

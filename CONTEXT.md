@@ -307,7 +307,9 @@ Lock order (documented in each module): **power → calibration → perception �
 
 ## Autonomous Modes
 
-- **Coast-and-Avoid** — Drive forward until the obstacle flag signals detection. Brake, back up, random-angle turn (±45°–180° via nanorand), resume forward. The flag comes from the LiDAR's Front Sector test; the mode reads only the pre-computed boolean, and refuses to run if the LiDAR cannot be enabled. Simple, reliable.
+- **Autonomous Mode** — A drive behaviour that runs under the one Active Claim; the current set is below.
+  _Avoid_: drive mode
+- **Coast-and-Avoid** — Drive forward until the obstacle flag signals detection. Brake, back up, random-angle turn (±45°–180° via nanorand), resume forward. The flag comes from the LiDAR's Front Sector test; the mode reads only the pre-computed boolean, and refuses to run if the LiDAR cannot be enabled.
 - **Avoidance Maneuver** — **Coast-and-Avoid**'s response to an obstacle or floor drop: brake, back up a fixed distance, then turn a random angle. It is one closed-loop drive queue, not a sequence of raw motor commands.
 - **Attempt Straight Line** — User sets target distance (100–1000 cm). The LiDAR point cloud is analyzed for navigable gaps; the widest gap within the forward cone (±60°) is chosen. The robot rotates toward the gap center, drives a leg, and repeats. IMU heading used for drift correction. Completes when target distance is reached or no forward path exists. *(Deferred — UI integration pending.)*
 
