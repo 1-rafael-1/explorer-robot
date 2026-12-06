@@ -377,7 +377,7 @@ robot.
   setup remains `no_robots` until the app's copy says so.
 - Confirm the 2 s heartbeat, 5 s grace, 1 s bring-up budget and 8 s backoff cap on a real LAN and
   a real phone browser. The 3 s stall was exercised on a real LAN and is now a report-only edge
-  with a 45 s abandon cap (2026-12-05 amendment).
+  with a 60 s abandon cap (2026-12-05 amendment).
 - Give Tauri a shell that loads the daemon URL (same origin) or injects the WS endpoint; no app
   rewrite.
 - Revisit a remote-startable Procedure with parameters: the catalogue needs a parameter schema and

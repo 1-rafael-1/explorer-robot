@@ -1,9 +1,10 @@
 //! Frozen pre-bucketise aggregation oracle for the COIN-D6 `LiDAR`.
 //!
-//! This crate is **not a product**. It holds one exact copy of the retired
+//! This crate is **not a product**. It holds an adapted copy of the retired
 //! multi-revolution [`aggregate`] implementation — the composite that reduced
-//! several [`Scan`]s onto an angular grid in a single call — so the host tests
-//! and the hardware bench can keep measuring the "before" path and prove the new
+//! several [`Scan`]s onto an angular grid in a single call — reusing the live
+//! `coin-d6` types and filling the newer `Reduction::resolution_deg` field, so the
+//! host tests and the hardware bench can keep measuring the "before" path and prove the new
 //! [`coin_d6::bucketise`] + [`coin_d6::fuse`] composition is equivalent.
 //!
 //! The driver itself no longer exposes a composite entry point; the live path
@@ -55,8 +56,9 @@ impl Default for LegacyConfig {
 
 /// Reduce multiple revolutions to a single sanitized [`Reduction`].
 ///
-/// This is the retired one-call aggregation, preserved verbatim as a test/bench
-/// oracle. The input capacity `N` bounds the native scans; the output bucket
+/// This is the retired one-call aggregation, preserved as a reference (adapted to
+/// the live [`Reduction`] type) as a test/bench oracle. The input capacity `N`
+/// bounds the native scans; the output bucket
 /// count is the independent constant `BUCKETS`.
 ///
 /// Each revolution is reduced **by angle**, not by index: points are assigned to

@@ -882,6 +882,8 @@ impl Session {
                     // robot paused behind a full ring. The Session recovers in place instead.
                     stalled = true;
                     lock(relay).session_down();
+                    // Zero hints "recovering in place": no retry is scheduled; only the
+                    // stall cap or a TCP error tears the socket down.
                     Link::publish(states, LinkState::Reconnecting { retry_in_ms: 0 });
                 }
                 if silence >= config.stall_cap {

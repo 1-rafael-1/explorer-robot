@@ -935,7 +935,9 @@ async fn publish_link_state(presence: &PresenceWatch, core: &LinkCore, published
         #[cfg(feature = "bench_bridge_telemetry")]
         info!(
             "[bridge] rssi={=i8} ch={=u8} station={=u8} link_ready={=bool} uart_drop={=u32} dma_stalls={=u32} crc={=u32} resync={=u32} wdt_feeds={=u32} wdt_withheld={=u32}",
-            status.rssi_dbm.unwrap_or(0),
+            // The wire's unknown point is `RSSI_UNKNOWN_DBM` (-128 dBm); 0 dBm is a
+            // real, very strong reading and must not stand in for "unknown".
+            status.rssi_dbm.unwrap_or(link_protocol::RSSI_UNKNOWN_DBM),
             status.channel.unwrap_or(0),
             status.station.bits(),
             status.flags.contains(link_protocol::BridgeStatusFlags::LINK_READY),
