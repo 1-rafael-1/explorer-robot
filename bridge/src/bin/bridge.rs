@@ -340,6 +340,13 @@ const BRIDGE_INFO_PERIOD: Duration = Duration::from_secs(10);
 /// The main loop period.
 const LOOP_PERIOD: Duration = Duration::from_millis(500);
 
+/// The station's maximum TX power in 0.25 dBm units: 60 = 15 dBm.
+///
+/// esp-radio initialises the C3 to 20 (5 dBm). On a cheap PCB antenna that can leave the uplink
+/// far weaker than RX (beacons and RSSI look fine while TCP black-holes), so raise it before the
+/// first join. The HAL notes that values above ~65 (~16 dBm) can cause authentication failures.
+const MAX_TX_POWER_QUARTER_DBM: i8 = 60;
+
 /// The smoltcp receive-inactivity timeout: how long an authenticated client may send nothing
 /// before its socket is aborted.
 ///
@@ -777,6 +784,11 @@ async fn main(spawner: Spawner) -> ! {
             }
         }
     };
+
+    // The driver's default is 5 dBm. Raise the uplink before the first join; RX is already fine.
+    if let Err(error) = controller.set_max_tx_power(MAX_TX_POWER_QUARTER_DBM) {
+        warn!("wifi: could not raise the max TX power: {:?}", error);
+    }
 
     let Some(ap_config) = build_access_point_config(ap_ssid) else {
         warn!("ap: the setup AP configuration was rejected");

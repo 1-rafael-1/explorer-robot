@@ -419,6 +419,11 @@ closes the client: a wedged socket must not hold the single-client slot and deny
 reconnect as `busy`. The 50 s socket timeout remains the backstop. A record write blocks the
 executor briefly but is well inside the 20 s hardware timeout.
 
+The station's maximum TX power is raised to **15 dBm** (`MAX_TX_POWER_QUARTER_DBM = 60`) before
+the first join. esp-radio's default is 5 dBm; on a cheap PCB antenna that can leave the uplink far
+weaker than RX, so beacons and RSSI look fine while the data path black-holes. Values above ~16 dBm
+can cause authentication failures on some hardware.
+
 ### The stall hook (bench only)
 
 Compile in a deliberate stall with:

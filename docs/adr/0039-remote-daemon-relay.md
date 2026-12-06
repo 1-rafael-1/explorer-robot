@@ -425,3 +425,13 @@ and an SSH session need no negative flag. `--open` is the explicit opt-in that l
 browser once the URL is known; `--no-open` is removed (every in-repo caller and the unit are
 updated). The printed URL remains the terminal user's way in, and the `open` dependency is used
 only under `--open`.
+
+**Amendment (2026-12-06). The C3's TX power, not a forced re-association.** The live chain still
+black-holed for 60–70 s while `station=associated`, `wdt_feeds` climbed and the UART/CRC counters
+stayed clean. esp-radio initialises the C3 to **5 dBm** and the firmware never raised it; on a
+cheap PCB antenna that can leave the uplink far weaker than RX, so beacons and RSSI look healthy
+while TCP data stops. The Bridge now calls `set_max_tx_power(60)` (15 dBm) before the first join
+(`MAX_TX_POWER_QUARTER_DBM`). A forced station re-association on the no-write-progress close was
+evaluated and **rejected as the first lever**: it fires mid-blackout, usually rejoins the same BSS
+(the C3 hears it at −73…−81 dBm), and adds a 10–30 s outage. A BSS-differential roam stays a
+later experiment; antenna clearance and placement remain the dominant factor.
