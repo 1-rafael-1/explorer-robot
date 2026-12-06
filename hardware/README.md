@@ -31,11 +31,10 @@ Printed:
 ## Print notes
 
 The chassis and running gear are my first CAD design at this level of
-complexity. It works as I planned, but I fully expect to find reasons to change,
-add, or remove parts as I go. I've printed it in PLA on a 0.4 mm nozzle at
-variable layer height with good results — after running the motors for an hour
-straight on a riser, nothing looked worn or abraded, there was no PLA dust
-anywhere, and all the track pins were still in place.
+complexity. I expect to find reasons to change, add, or remove parts as I go. I
+printed it in PLA on a 0.4 mm nozzle at variable layer height. After running the
+motors for an hour straight on a riser, nothing looked worn or abraded, there
+was no PLA dust anywhere, and all the track pins were still in place.
 
 ## Assembly
 
@@ -51,7 +50,9 @@ anywhere, and all the track pins were still in place.
 
 ![Track pods, motors and chassis](<assembly/track_pods_and_motors_and_chassis assembly.png>)
 
-![Fully assembled explorer-robot, rear view](assembly/fully_assembled_rear.jpg)
+![Chassis and running gear, front view. No electronics mounted.](../docs/images/chassis.jpg)
+
+![Chassis and running gear, rear view. No electronics mounted.](assembly/fully_assembled_rear.jpg)
 
 ### Assembly tips
 
