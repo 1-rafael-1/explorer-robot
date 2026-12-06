@@ -14,9 +14,9 @@
 //! not advanced since the last published sample.
 
 use core::sync::atomic::{AtomicU32, Ordering};
+
 #[cfg(feature = "bench_bridge_telemetry")]
 use defmt::info;
-
 use link_core::LinkCore;
 use link_protocol::{
     ProcedureId, Stream, StreamSample,
