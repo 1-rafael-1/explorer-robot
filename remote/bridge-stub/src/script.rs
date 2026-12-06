@@ -142,6 +142,8 @@ pub struct Traffic {
     pub streams: Vec<StreamRate>,
     /// The events, sent in order, each retried until acknowledged.
     pub events: Vec<ScriptEvent>,
+    /// How long to delay the first scripted event, in milliseconds; zero sends it immediately.
+    pub event_delay_ms: u64,
     /// The event retransmission schedule; the protocol's event default.
     pub event_retry: RetryPolicy,
     /// Per-command ACK statuses; unlisted commands are acknowledged `OK`.
@@ -165,6 +167,7 @@ impl Traffic {
                 },
             ],
             events: Vec::new(),
+            event_delay_ms: 0,
             event_retry: RetryPolicy::EVENT,
             command_acks: Vec::new(),
         }

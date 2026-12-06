@@ -616,6 +616,88 @@ fn post_processing_bucketise_matches_aggregate_on_coarsening_width() {
     assert_matches_one_scan_aggregate_at::<400>(&all_none_scan(), 0.5);
 }
 
+/// The largest `f32` strictly below `value` (for the positive angles used here).
+const fn next_lower_f32(value: f32) -> f32 {
+    f32::from_bits(value.to_bits() - 1)
+}
+
+#[test]
+fn post_processing_bucketise_matches_aggregate_at_float_overlap_boundary() {
+    // At a 0.9° grid, `6 * 0.9f32` rounds *below* 5.4 while `5 * 0.9f32 + 0.9`
+    // rounds above it, so the largest f32 below 5.4 lies in BOTH bucket 5
+    // ([4.5, 5.4)) and bucket 6 ([5.3999996…, 6.3…)). The legacy oracle therefore
+    // reports this return in two buckets; `bucketise` must write it to both.
+    let bearing = next_lower_f32(5.4);
+    let scan = build_scan(&[(bearing, 123, 42)]);
+
+    let out = bucketise::<400, 400>(&scan, 0.9);
+    assert_eq!(out.points[5].distance_mm, NonZeroU16::new(123), "bucket 5");
+    assert_eq!(out.points[6].distance_mm, NonZeroU16::new(123), "bucket 6");
+    for bin in (0..out.len).filter(|&bin| bin != 5 && bin != 6) {
+        assert_eq!(out.points[bin].distance_mm, None, "unexpected return at {bin}");
+    }
+
+    assert_matches_one_scan_aggregate_at::<400>(&scan, 0.9);
+}
+
+#[test]
+fn post_processing_bucketise_matches_aggregate_at_float_gap_boundary() {
+    // At a 0.9° grid, bucket 9's upper edge rounds *below* 9.0 while bucket 10's
+    // lower edge is exactly 9.0, leaving a sliver that no bucket covers. The
+    // oracle drops a bearing there; `bucketise` must drop it too rather than
+    // forcing it into a bucket.
+    let bearing = next_lower_f32(9.0);
+    let scan = build_scan(&[(bearing, 123, 42)]);
+
+    let out = bucketise::<400, 400>(&scan, 0.9);
+    assert!(
+        out.points[..out.len].iter().all(|point| point.distance_mm.is_none()),
+        "a bearing in the float gap belongs to no bucket"
+    );
+
+    assert_matches_one_scan_aggregate_at::<400>(&scan, 0.9);
+}
+
+#[test]
+fn post_processing_bucketise_exact_edge_goes_to_the_upper_bucket() {
+    // A bearing exactly on a shared boundary belongs to the upper bucket only:
+    // `[9, 10)` excludes 10 and `[10, 11)` includes it.
+    let scan = build_scan(&[(10.0, 100, 10)]);
+
+    let out = bucketise::<400, BINS>(&scan, 1.0);
+    assert_eq!(out.points[9].distance_mm, None, "lower bucket must not claim the edge");
+    assert_eq!(out.points[10].distance_mm, NonZeroU16::new(100));
+
+    assert_matches_one_scan_aggregate_at::<BINS>(&scan, 1.0);
+}
+
+#[test]
+fn post_processing_bucketise_just_below_edge_stays_in_lower_bucket() {
+    // One f32 below the 10° edge stays in the lower bucket: 9.999999 < 10.
+    let bearing = next_lower_f32(10.0);
+    let scan = build_scan(&[(bearing, 100, 10)]);
+
+    let out = bucketise::<400, BINS>(&scan, 1.0);
+    assert_eq!(out.points[9].distance_mm, NonZeroU16::new(100));
+    assert_eq!(out.points[10].distance_mm, None);
+
+    assert_matches_one_scan_aggregate_at::<BINS>(&scan, 1.0);
+}
+
+#[test]
+fn post_processing_bucketise_coarsened_grid_collapses_several_native_samples() {
+    // Requesting 0.5° with a 400-slot output coarsens to 400 × 0.9°, so several
+    // native samples share bucket 11 ([9.9, 10.8)). The nearest valid return wins.
+    let scan = build_scan(&[(10.0, 300, 30), (10.2, 150, 15), (10.4, 220, 22), (10.6, 90, 9)]);
+
+    let out = bucketise::<400, 400>(&scan, 0.5);
+    assert_eq!(out.resolution_deg, 0.9);
+    assert_eq!(out.points[11].distance_mm, NonZeroU16::new(90));
+    assert_eq!(out.points[11].intensity, 9);
+
+    assert_matches_one_scan_aggregate_at::<400>(&scan, 0.5);
+}
+
 /// Assert that `fuse` over the bucketised `scans` equals `aggregate` over the
 /// same scans on the same grid, comparing `len`, the recorded grid and every
 /// emitted point by angle, distance and intensity.

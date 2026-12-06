@@ -911,6 +911,17 @@ impl Session {
                     Ok(count) => {
                         let stamp = u32::try_from(now_ms).unwrap_or(u32::MAX);
                         let frames = decode_frames(&mut self.conn.parser, &buffer[..count], stamp);
+                        // A recovery batch can carry reliable events alongside Bridge telemetry.
+                        // Restore the relay before dispatching it, otherwise those events are
+                        // dropped by `push_event` while `handle_event` still queues an OK ACK:
+                        // they would be lost permanently. Bridge telemetry alone leaves recovery
+                        // to the top-of-loop `else if stalled` arm, which still recovers in place.
+                        if stalled && frames.iter().any(|frame| !is_bridge_telemetry(frame)) {
+                            stalled = false;
+                            let now_ms = millis(self.started.elapsed());
+                            lock(relay).session_up(boot_id, now_ms);
+                            Link::publish(states, LinkState::Connected { boot_id });
+                        }
                         for frame in frames {
                             self.handle_frame(&frame, relay, now_ms);
                         }

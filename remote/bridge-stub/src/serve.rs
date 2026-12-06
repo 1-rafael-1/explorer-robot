@@ -389,6 +389,8 @@ struct TrafficState {
     next_info_due: u64,
     /// The event sequence, per Boot Id.
     event_seq: u16,
+    /// The earliest time the next scripted event may start, in milliseconds.
+    event_not_before: u64,
     /// The events still to send.
     events: std::vec::IntoIter<ScriptEvent>,
     /// The event in flight, with its encoded payload.
@@ -406,6 +408,7 @@ impl TrafficState {
             info_seq: 0,
             next_info_due: 0,
             event_seq: 0,
+            event_not_before: scenario.traffic.event_delay_ms,
             events: scenario.traffic.events.clone().into_iter(),
             pending: None,
             tracker: AckTracker::new(scenario.traffic.event_retry),
@@ -564,6 +567,11 @@ fn advance_events(stream: &mut TcpStream, scenario: &Scenario, state: &mut Traff
             AckOutcome::Indeterminate { .. } => state.pending = None,
             AckOutcome::Idle | AckOutcome::DiscardedOnBootChange { .. } => {}
         }
+        return;
+    }
+    if now < state.event_not_before {
+        // Hold the event back until its scripted delay elapses; the iterator is not consumed
+        // until then, so the stub behaves exactly as before when the delay is zero.
         return;
     }
     let Some(event) = state.events.next() else {

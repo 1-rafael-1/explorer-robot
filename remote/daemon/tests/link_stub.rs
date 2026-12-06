@@ -318,6 +318,76 @@ async fn a_silent_stall_keeps_the_connection_until_the_cap() {
     handle.wait().await;
 }
 
+/// A stall that recovers on a reliable event must restore the relay before dispatching the batch.
+///
+/// `session_up` runs at the top of the loop, but the first recovery read is dispatched before that.
+/// Without restoring the relay first, `Relay::push_event` drops the event while `handle_event` still
+/// ACKs it, so the event is lost permanently.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_batch_stores_its_events_before_acking() {
+    let mut scenario = Scenario::new(TOKEN);
+    scenario.traffic.streams = Vec::new();
+    scenario.traffic.events = vec![ScriptEvent::Obstacle {
+        detected: 1,
+        source: OBSTACLE_SOURCE_LIDAR,
+    }];
+    // The only frame after the initial seeding arrives well past the stall, so it starts a
+    // recovery batch on a Session the daemon has already reported as reconnecting.
+    scenario.traffic.event_delay_ms = 800;
+    let stub = start(scenario);
+    let relay = Arc::new(Mutex::new(Relay::new()));
+    let app = lock(&relay).connect_app(0);
+    let mut config = config(&stub);
+    config.stall = Duration::from_millis(150);
+    config.stall_cap = Duration::from_secs(5);
+    // Keep the app live without PINGs, so the idle robot stays silent long enough to stall.
+    config.ping_interval = Duration::from_secs(30);
+    let handle = Link::new(config, Arc::clone(&relay)).spawn();
+
+    assert!(
+        wait_connected(&handle).await,
+        "the Session did not come up: {:?}",
+        handle.state()
+    );
+    assert!(
+        wait_for(Duration::from_secs(2), || matches!(
+            handle.state(),
+            LinkState::Reconnecting { .. }
+        ))
+        .await,
+        "the silent robot did not stall: {:?}",
+        handle.state()
+    );
+
+    let mut seen_obstacle = false;
+    let stored = wait_for(Duration::from_secs(5), || {
+        let messages = lock(&relay).poll(app, TEST_NOW);
+        for message in messages {
+            match message {
+                ServerMessage::Event(entry) if entry.name == EventName::Obstacle => seen_obstacle = true,
+                ServerMessage::Snapshot(snapshot) => {
+                    seen_obstacle |= snapshot.events.iter().any(|entry| entry.name == EventName::Obstacle);
+                }
+                _ => {}
+            }
+        }
+        seen_obstacle
+    })
+    .await;
+    assert!(
+        stored,
+        "the recovery batch's event was ACKed but not stored: obstacle {seen_obstacle}"
+    );
+    assert!(
+        matches!(handle.state(), LinkState::Connected { .. }),
+        "the relay was restored with the recovery batch: {:?}",
+        handle.state()
+    );
+
+    handle.stop();
+    handle.wait().await;
+}
+
 /// `unauthorized` is surfaced and never auto-retried (ADR-0039).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unauthorized_is_surfaced_and_not_retried() {

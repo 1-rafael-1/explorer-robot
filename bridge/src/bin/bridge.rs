@@ -2899,6 +2899,11 @@ async fn write_socket_all_covered(socket: &mut TcpSocket<'_>, data: &[u8], task:
                 written += count;
                 no_progress = 0;
                 TCP_TX_BYTES.fetch_add(u32::try_from(count).unwrap_or(u32::MAX), Ordering::Relaxed);
+                // A peer that keeps permitting partial writes never reaches the timeout arm, yet a
+                // continuously replenished ring can keep the drain running past the heartbeat's
+                // max age. Beat after every successful write so partial progress still feeds the
+                // watchdog.
+                check_in(task).await;
             }
             Ok(Err(_)) => {
                 TCP_TX_ERRORS.fetch_add(1, Ordering::Relaxed);

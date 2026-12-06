@@ -31,8 +31,19 @@ storage between them.
   and own the N × B storage for the parts.
 - Bucket and fusion parameters are separate inputs: `bucketise` takes the grid resolution,
   `fuse` takes the median/mean method and the validity ratio.
-- Bucket assignment is exact by construction at boundaries: the bucket is computed once and
-  verified against its interval, adjusting by one only for float rounding.
+- Bucket assignment reproduces the legacy oracle's membership exactly. For each point the
+  approximate bucket `floor(bearing / resolution)` is computed once, then the candidate buckets
+  `approx - 1 ..= approx + 1` are tested with the same interval predicate the oracle uses:
+  `bearing >= bin * resolution && bearing < bin * resolution + resolution`, evaluated in `f32`.
+  The point's representative (nearest return, with the same tie-break) is written into *every*
+  bucket whose interval contains it.
+- The interval is inclusive on the lower edge and exclusive on the upper edge, evaluated per
+  candidate bucket rather than assuming an ideal tiling. Float rounding means adjacent buckets can
+  overlap or leave a sliver gap, so a point exactly on an overlap may populate **two** buckets and
+  a point in a gap belongs to none — both matching the legacy oracle. `fuse` reads per-bucket
+  representatives, so the same point appearing in two adjacent buckets is handled correctly.
+- Equivalence to the retired aggregate is therefore exact at float boundaries, not merely up to the
+  one-step index repair the earlier single-index assignment used.
 
 **Consequences**
 

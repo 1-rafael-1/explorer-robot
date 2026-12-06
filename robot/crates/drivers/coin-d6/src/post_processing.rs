@@ -53,10 +53,14 @@ pub fn angle_correction_deg(distance_mm: NonZeroU16) -> f32 {
 /// coarsened to `BUCKETS` buckets of width `360 / BUCKETS` when it does not fit;
 /// a non-finite or non-positive resolution falls back to `1.0°`. A point belongs
 /// to bucket `b` when its wrap-normalised bearing lies in
-/// `[b * resolution, (b + 1) * resolution)`. Each bucket keeps the nearest valid
-/// return (smallest `distance_mm`; ties broken by higher intensity, then by
-/// first-in-scan order), and an empty or all-no-return bucket is a no-return.
-/// Every emitted point's angle is its bucket's lower edge.
+/// `[b * resolution, (b + 1) * resolution)`, evaluated with the same per-bucket
+/// interval the legacy oracle uses. That interval is not guaranteed to tile
+/// `[0, 360)` exactly in float arithmetic: adjacent buckets can overlap or leave
+/// a sliver gap, so a point on an overlap is written into **both** buckets and a
+/// point in a gap is dropped — exactly as the oracle places it. Each bucket keeps
+/// the nearest valid return (smallest `distance_mm`; ties broken by higher
+/// intensity, then by first-in-scan order), and an empty or all-no-return bucket
+/// is a no-return. Every emitted point's angle is its bucket's lower edge.
 ///
 /// The output always has `len == bins` (the number of emitted buckets); points
 /// beyond `len` remain default. An empty scan therefore yields `bins` no-return
@@ -80,21 +84,34 @@ pub fn bucketise<const N: usize, const BUCKETS: usize>(scan: &Scan<N>, resolutio
     if bins != 0 {
         for point in &scan.points[..scan.len] {
             let bearing = normalise_angle(point.angle_deg);
-            let bin = bucket_index(bearing, resolution, bins);
             // A no-return in a mixed bucket is simply ignored; the bucket is a
             // no-return only when no valid sample is found.
             let Some(distance) = point.distance_mm else {
                 continue;
             };
             let distance = distance.get();
-            let slot = &mut out.points[bin];
-            let replace = slot.distance_mm.is_none_or(|current| {
-                let current = current.get();
-                distance < current || (distance == current && point.intensity > slot.intensity)
-            });
-            if replace {
-                slot.distance_mm = NonZeroU16::new(distance);
-                slot.intensity = point.intensity;
+
+            // Float rounding makes `floor(bearing / resolution)` disagree with
+            // the oracle's `bin * resolution` interval at bin edges, so test the
+            // neighbouring candidates and write into every bucket whose interval
+            // actually contains the bearing. A point on an overlap lands in two
+            // buckets, matching the legacy oracle.
+            let approx = approximate_bucket(bearing, resolution);
+            let start = approx.saturating_sub(1);
+            let end = approx.saturating_add(2).min(bins);
+            for bin in start..end {
+                if !bucket_contains(bearing, bin, resolution) {
+                    continue;
+                }
+                let slot = &mut out.points[bin];
+                let replace = slot.distance_mm.is_none_or(|current| {
+                    let current = current.get();
+                    distance < current || (distance == current && point.intensity > slot.intensity)
+                });
+                if replace {
+                    slot.distance_mm = NonZeroU16::new(distance);
+                    slot.intensity = point.intensity;
+                }
             }
         }
     }
@@ -205,27 +222,29 @@ pub(crate) fn normalise_angle(angle_deg: f32) -> f32 {
     if wrapped < 0.0 { wrapped + 360.0 } else { wrapped }
 }
 
-/// The index of the bucket whose `[lower, upper)` interval contains `bearing`.
+/// The approximate bucket of `bearing`: `floor(bearing / resolution_deg)`.
 ///
-/// The division computes the bucket in one step; the interval check then repairs
-/// the rare case where float rounding put the result one bucket off, so a point
-/// exactly on a boundary lands in the higher bucket just as the `[lower, upper)`
-/// interval test would place it. The result is clamped into `0..bins` so it can
-/// always index the emitted grid.
+/// This is only a starting point. Float rounding means the exact bucket can be
+/// one lower or one higher, so [`bucketise`] tests the neighbouring candidates
+/// with [`bucket_contains`].
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
-fn bucket_index(bearing: f32, resolution_deg: f32, bins: usize) -> usize {
-    let mut bin = libm::floorf(bearing / resolution_deg) as usize;
+fn approximate_bucket(bearing: f32, resolution_deg: f32) -> usize {
+    libm::floorf(bearing / resolution_deg) as usize
+}
+
+/// Whether bucket `bin`'s `[lower, upper)` interval contains `bearing`.
+///
+/// This mirrors the legacy oracle exactly: `lower = bin * resolution` and
+/// `upper = lower + resolution`, evaluated in `f32`, so it reproduces the
+/// oracle's boundary behaviour instead of an idealised tiling.
+#[allow(clippy::cast_precision_loss)]
+fn bucket_contains(bearing: f32, bin: usize, resolution_deg: f32) -> bool {
     let lower = bin as f32 * resolution_deg;
-    if bearing < lower {
-        bin = bin.saturating_sub(1);
-    } else if bearing >= lower + resolution_deg {
-        bin += 1;
-    }
-    bin.min(bins.saturating_sub(1))
+    bearing >= lower && bearing < lower + resolution_deg
 }
 
 /// Reduce all parts at one angular bucket to a single `(distance, intensity)`,
