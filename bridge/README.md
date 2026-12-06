@@ -410,9 +410,19 @@ and the supervisory loop (its station joins and scan sweeps legitimately exceed 
 covering it would force a much longer timeout). A slot is covered only after its task's spawn
 succeeds, so a pool exhaustion logs and does not boot-loop.
 
-The longest legitimate silence is the 5 s preamble deadline; the 3 s Beacon period and the 10 s
-socket timeout sit below the 12 s maximum age. A record write blocks the executor briefly but is
-well inside the 20 s hardware timeout.
+The longest legitimate silence is the 5 s preamble deadline; the 3 s Beacon period sits below the
+12 s maximum age. The 50 s socket timeout is a smoltcp timer, not an await. The client worker's
+stream write is the one place backpressure can block: `write_socket_all_covered` slices the write
+and beats every 2 s while the peer's window is full, so a client that stops reading (or a
+weak-radio blackout) cannot make the RWDT reset the board. After ~10 s with no byte written it
+closes the client: a wedged socket must not hold the single-client slot and deny the peer's
+reconnect as `busy`. The 50 s socket timeout remains the backstop. A record write blocks the
+executor briefly but is well inside the 20 s hardware timeout.
+
+The station's maximum TX power is raised to **15 dBm** (`MAX_TX_POWER_QUARTER_DBM = 60`) before
+the first join. esp-radio's default is 5 dBm; on a cheap PCB antenna that can leave the uplink far
+weaker than RX, so beacons and RSSI look fine while the data path black-holes. Values above ~16 dBm
+can cause authentication failures on some hardware.
 
 ### The stall hook (bench only)
 

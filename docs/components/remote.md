@@ -373,8 +373,11 @@ discovery through `/ws`. Still manual or provisional:
   844×390 and 422 px checks are layout checks, not touch tests.
 - The Firefox pass and the LAN run are manual; the headless gate is Chrome on
   loopback.
-- The Relay's timers (2 s heartbeat, 3 s stall, 5 s grace, 8 s backoff) are
-  provisional until a real LAN and a real phone exercise them.
+- The Relay's timers (2 s heartbeat, 5 s grace, 8 s backoff) are provisional until
+  a real phone exercises them. On a real LAN the 3 s stall proved too strict to
+  *tear down* on: at −78…−83 dBm the link black-holes for 10–30 s, so the daemon
+  reports `reconnecting` at 3 s but keeps the socket and recovers in place,
+  abandoning it only at `STALL_CAP` (60 s) or on a TCP error (ADR-0039).
 - The test pages ship inside the embedded folder but are unlinked from the app and
   served only with `--serve-tests`; `tests/real.html` also refuses to drive unless
   the Session names the Bridge Stub.

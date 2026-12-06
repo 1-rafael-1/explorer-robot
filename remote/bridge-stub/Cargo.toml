@@ -1,6 +1,6 @@
 [package]
 name = "bridge-stub"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 description = "The daemon's bench peer: the bridge-net preamble server side, the Discovery Beacon and scripted robot traffic."

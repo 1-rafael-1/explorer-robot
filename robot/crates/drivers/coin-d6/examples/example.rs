@@ -1,9 +1,9 @@
 //! COIN-D6 power-cycle demo.
 //!
 //! Drives the physical COIN-D6 through one full power cycle on an RP2350: power
-//! on, start, capture a single revolution, aggregate five revolutions, stop,
-//! power off, and release the driver. Summary statistics are logged over RTT via
-//! defmt rather than dumping every point.
+//! on, start, capture a single revolution, bucketise and fuse five revolutions,
+//! stop, power off, and release the driver. Summary statistics are logged over
+//! RTT via defmt rather than dumping every point.
 //!
 //! Host `cargo test` is scoped with `--tests` so this example is never built
 //! for the host; it can therefore unconditionally target the bare-metal RP2350.
@@ -25,7 +25,9 @@
 
 use core::num::NonZeroU16;
 
-use coin_d6::{AggregationConfig, CoinD6, Config, Point, Scan, WarmupConfig, WarmupOutcome, aggregate};
+use coin_d6::{
+    AggregationMethod, CoinD6, Config, Point, Reduction, Scan, WarmupConfig, WarmupOutcome, bucketise, fuse,
+};
 use defmt::{info, warn};
 use defmt_rtt as _;
 use embassy_executor::Spawner;
@@ -47,7 +49,7 @@ bind_interrupts!(struct Irqs {
 const BAUD_RATE: u32 = 230_400;
 /// Ingest buffer size; large enough for the largest possible packet.
 const INGEST_BUF_LEN: usize = 1024;
-/// Number of revolutions to aggregate into a stable scan.
+/// Number of revolutions to bucketise and fuse into a stable scan.
 const SPINS: usize = 5;
 
 /// `BufferedUart` RX ring buffer size. Large enough to absorb the RTT
@@ -204,9 +206,11 @@ async fn main(_spawner: Spawner) {
         driver.read_scan(scan).await.unwrap();
         log_spin("spin", index, scan);
     }
-    // `Scan`'s default capacity is 512; the default 0.9° grid emits 400 buckets,
-    // so a 400-bucket reduction preserves the previous shape exactly.
-    let out = aggregate::<512, 400>(&spins, &AggregationConfig::default());
+    // `Scan`'s default capacity is 512; bucketise each 0.9° Spin into 400 buckets,
+    // then fuse the five Spins with a 0.5 validity ratio. The reduction keeps the
+    // previous shape exactly.
+    let parts: [Reduction<400>; SPINS] = core::array::from_fn(|i| bucketise::<512, 400>(&spins[i], 0.9));
+    let out = fuse::<400>(&parts, AggregationMethod::Median, 0.5);
 
     // Stop the stream before the (slow) RTT logging below, so the sensor
     // isn't still streaming while the task logs the scan.

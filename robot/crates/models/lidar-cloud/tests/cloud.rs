@@ -7,7 +7,7 @@
 
 use core::num::NonZeroU16;
 
-use coin_d6::{AggregationConfig, Point, Scan, aggregate};
+use coin_d6::{Point, Scan, bucketise};
 use lidar_cloud::{
     Cloud, FRONT_SECTOR_HALF_ANGLE_DEG, FRONT_SECTOR_THRESHOLD_CM, SLOT_WIDTH_DEG, SLOTS, front_sector_obstacle,
     is_clear,
@@ -28,14 +28,11 @@ fn build_scan(points: &[(f32, u16)]) -> Scan<400> {
     scan
 }
 
-/// Reduce a synthetic scan the way the firmware publish path does — one-degree
-/// buckets covering the [`SLOTS`] grid — and map it into a cloud.
+/// Reduce a synthetic scan the way the firmware publish path does — bucketise a
+/// single Spin into one-degree buckets covering the [`SLOTS`] grid — and map it
+/// into a cloud.
 fn cloud_from_scan(scan: &Scan<400>, sequence: u64) -> Cloud {
-    let config = AggregationConfig {
-        resolution_deg: SLOT_WIDTH_DEG,
-        ..AggregationConfig::default()
-    };
-    let reduction = aggregate::<400, SLOTS>(core::slice::from_ref(scan), &config);
+    let reduction = bucketise::<400, SLOTS>(scan, SLOT_WIDTH_DEG);
     Cloud::from_reduction(&reduction, sequence)
 }
 

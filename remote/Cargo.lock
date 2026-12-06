@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "bridge-stub"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bridge-net",
  "getrandom 0.3.4",
@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "remote-daemon"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "axum",
  "bridge-net",

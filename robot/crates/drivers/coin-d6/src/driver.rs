@@ -1,9 +1,9 @@
 //! Top-level driver: owns the async UART and power pin and produces scans.
 //!
 //! [`CoinD6`] is a passive, executor-agnostic shell that wires the pure
-//! [`Decoder`](crate::Decoder) and [`aggregate`](crate::aggregate) stages to an
-//! `embedded_io_async` UART and a synchronous power `OutputPin`. The caller owns
-//! the task and awaits each future; the driver never spawns work of its own.
+//! [`Decoder`](crate::Decoder) stage to an `embedded_io_async` UART and a
+//! synchronous power `OutputPin`. The caller owns the task and awaits each
+//! future; the driver never spawns work of its own.
 //!
 //! # Buffer ownership
 //!
@@ -15,21 +15,20 @@
 //! # Timeouts
 //!
 //! The driver is executor-agnostic and has no wall clock, so it uses byte-count
-//! watchdogs rather than timers. [`CoinD6::read_scan`] and
-//! [`CoinD6::read_aggregated`] return [`Error::Timeout`] if no revolution is
-//! assembled within [`RING_START_WATCHDOG_BYTES`] bytes read since the start of
-//! the current revolution; [`CoinD6::power_on`] returns [`Error::Timeout`] if the
-//! device-info frame does not arrive within [`DEVICE_INFO_WATCHDOG_BYTES`] bytes.
-//! Callers that need a hard wall-clock bound should additionally wrap the call in
-//! their own timeout.
+//! watchdogs rather than timers. [`CoinD6::read_scan`] returns [`Error::Timeout`]
+//! if no revolution is assembled within [`RING_START_WATCHDOG_BYTES`] bytes read
+//! since the start of the current revolution; [`CoinD6::power_on`] returns
+//! [`Error::Timeout`] if the device-info frame does not arrive within
+//! [`DEVICE_INFO_WATCHDOG_BYTES`] bytes. Callers that need a hard wall-clock bound
+//! should additionally wrap the call in their own timeout.
 
 use embedded_hal::digital::OutputPin;
 use embedded_io_async::{Read, ReadExactError, Write};
 
 use crate::{
     decoder::{Decode, Decoder},
-    post_processing::{aggregate, angle_correction_deg, normalise_angle},
-    types::{AggregationConfig, Config, Error, Reduction, Scan, WarmupConfig, WarmupOutcome},
+    post_processing::{angle_correction_deg, normalise_angle},
+    types::{Config, Error, Scan, WarmupConfig, WarmupOutcome},
     warmup::Warmup,
 };
 
@@ -277,29 +276,6 @@ where
     /// [`Error::Uart`].
     pub async fn read_scan(&mut self, scan: &mut Scan) -> Result<(), Error<UART::Error, POWER::Error>> {
         self.read_revolution(scan).await
-    }
-
-    /// Capture one revolution per entry in `spins`, then reduce them into `out`.
-    ///
-    /// The number of revolutions to aggregate is `spins.len()`; the reduction's
-    /// bucket count is `out`'s own `BUCKETS`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Timeout`] if any spin fails to assemble a revolution
-    /// within the watchdog. As with [`Self::read_scan`], UART read errors are
-    /// recovered by resync and never surface as [`Error::Uart`].
-    pub async fn read_aggregated<const BUCKETS: usize>(
-        &mut self,
-        spins: &mut [Scan],
-        out: &mut Reduction<BUCKETS>,
-        config: &AggregationConfig,
-    ) -> Result<(), Error<UART::Error, POWER::Error>> {
-        for scan in spins.iter_mut() {
-            self.read_revolution(scan).await?;
-        }
-        *out = aggregate(spins, config);
-        Ok(())
     }
 
     /// Discard revolutions until the rotor reaches steady state.

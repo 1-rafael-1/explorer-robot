@@ -194,9 +194,12 @@ async fn version_json_serves_the_compiled_identity() {
     assert_static_headers(&response);
 
     let identity: BuildIdentity = must(serde_json::from_str(&response.body), "parse identity");
-    assert_eq!(identity.version.major, 0);
-    assert_eq!(identity.version.minor, 2);
-    assert_eq!(identity.version.patch, 0);
+    let major = env!("CARGO_PKG_VERSION_MAJOR").parse::<u8>().unwrap_or_default();
+    let minor = env!("CARGO_PKG_VERSION_MINOR").parse::<u8>().unwrap_or_default();
+    let patch = env!("CARGO_PKG_VERSION_PATCH").parse::<u8>().unwrap_or_default();
+    assert_eq!(identity.version.major, major);
+    assert_eq!(identity.version.minor, minor);
+    assert_eq!(identity.version.patch, patch);
     assert!(identity.build_unix > 0, "the build time is real");
     if let Some(commit) = &identity.commit {
         assert_eq!(commit.len(), 8, "the short commit is eight characters");

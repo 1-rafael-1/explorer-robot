@@ -34,8 +34,10 @@ Bridge's status line, where ``tcp_rx``, ``uart_tx``, ``uart_rx`` and ``good`` mu
 ``crc``, ``resync``, ``bad`` and ``dma_stalls`` stay zero.
 
 The frame envelope is ADR-0030: magic ``0xA5 0x5A``, a twelve-byte header and the
-``CRC-16/CCITT-FALSE`` of header bytes 0..10 plus the payload. The probe deliberately does not
-acknowledge events; the daemon does that, and the ticket-04 probe only observes.
+``CRC-16/CCITT-FALSE`` of header bytes 0..10 plus the payload. The probe speaks the current
+envelope, major 2 (``PROTOCOL_MAJOR``): a major-1 ``HELLO`` is answered ``VERSION_MISMATCH`` and
+leaves the robot streaming only its baseline. The probe deliberately does not acknowledge events;
+the daemon does that, and the ticket-04 probe only observes.
 """
 
 from __future__ import annotations
@@ -52,6 +54,11 @@ from bridge_preamble import PreambleError, load_token, perform_preamble
 
 MAGIC: Final = b"\xA5\x5A"
 HEADER_LEN: Final = 12
+
+# The envelope the probe speaks. A major mismatch is answered ``VERSION_MISMATCH`` and leaves
+# the robot streaming only its baseline, so this must track ``link-protocol``'s constants.
+PROTOCOL_MAJOR: Final = 2
+PROTOCOL_MINOR: Final = 2
 
 CLASS_STREAM: Final = 0
 CLASS_COMMAND: Final = 1
@@ -175,7 +182,7 @@ def build_frame(
 def hello_payload(epoch: int, rate_chz: int) -> bytes:
     """Build a ``HELLO`` request: versions, caps, epoch and one enabled rate per stream."""
     payload = bytearray()
-    payload += struct.pack("<BBII", 1, 0, CAPS_THROTTLE_SUPPORT, epoch)
+    payload += struct.pack("<BBII", PROTOCOL_MAJOR, PROTOCOL_MINOR, CAPS_THROTTLE_SUPPORT, epoch)
     for stream_id in STREAM_NAMES:
         payload += struct.pack("<HHB", stream_id, rate_chz, RATE_FLAG_ENABLED)
     return bytes(payload)
@@ -331,7 +338,7 @@ def describe_hello_ack(prefix: str, payload: bytes) -> str:
 def run(args: argparse.Namespace) -> int:
     """Connect, send ``HELLO``, print frames and return the process exit status."""
     hello = build_frame(
-        1,
+        PROTOCOL_MAJOR,
         CLASS_CONTROL,
         0,
         CONTROL_HELLO,

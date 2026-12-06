@@ -10,7 +10,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -75,6 +75,8 @@ pub struct Stub {
     beacon_target: SocketAddr,
     /// The shared stop signal.
     shutdown: Arc<AtomicBool>,
+    /// The number of TCP connections accepted, for tests that assert no reconnect happened.
+    accepts: Arc<AtomicUsize>,
     /// The threads to join on stop; the accept thread registers connection threads here.
     joins: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
@@ -98,11 +100,13 @@ impl Stub {
 
         let shutdown = Arc::new(AtomicBool::new(false));
         let live = Arc::new(AtomicBool::new(false));
+        let accepts = Arc::new(AtomicUsize::new(0));
         let joins: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
         let stub = Self {
             link_addr,
             beacon_target: scenario.beacon.target,
             shutdown: Arc::clone(&shutdown),
+            accepts: Arc::clone(&accepts),
             joins: Arc::clone(&joins),
         };
 
@@ -119,12 +123,14 @@ impl Stub {
         let accept_shutdown = Arc::clone(&shutdown);
         let accept_live = Arc::clone(&live);
         let accept_joins = Arc::clone(&joins);
+        let accept_accepts = Arc::clone(&accepts);
         let accept_thread = thread::spawn(move || {
             accept_connections(
                 &listener,
                 &accept_scenario,
                 &accept_live,
                 &accept_shutdown,
+                &accept_accepts,
                 &accept_joins,
             );
         });
@@ -144,6 +150,12 @@ impl Stub {
     #[must_use]
     pub const fn beacon_target(&self) -> SocketAddr {
         self.beacon_target
+    }
+
+    /// The number of TCP connections accepted so far.
+    #[must_use]
+    pub fn accepts(&self) -> usize {
+        self.accepts.load(Ordering::Relaxed)
     }
 
     /// Stops the servers and waits for their threads to exit.
@@ -171,6 +183,7 @@ fn accept_connections(
     scenario: &Arc<Scenario>,
     live: &Arc<AtomicBool>,
     shutdown: &Arc<AtomicBool>,
+    accepts: &Arc<AtomicUsize>,
     joins: &Arc<Mutex<Vec<JoinHandle<()>>>>,
 ) {
     loop {
@@ -179,6 +192,7 @@ fn accept_connections(
         }
         match listener.accept() {
             Ok((stream, _)) => {
+                accepts.fetch_add(1, Ordering::Relaxed);
                 let scenario = Arc::clone(scenario);
                 let live = Arc::clone(live);
                 let shutdown = Arc::clone(shutdown);
@@ -375,6 +389,8 @@ struct TrafficState {
     next_info_due: u64,
     /// The event sequence, per Boot Id.
     event_seq: u16,
+    /// The earliest time the next scripted event may start, in milliseconds.
+    event_not_before: u64,
     /// The events still to send.
     events: std::vec::IntoIter<ScriptEvent>,
     /// The event in flight, with its encoded payload.
@@ -392,6 +408,7 @@ impl TrafficState {
             info_seq: 0,
             next_info_due: 0,
             event_seq: 0,
+            event_not_before: scenario.traffic.event_delay_ms,
             events: scenario.traffic.events.clone().into_iter(),
             pending: None,
             tracker: AckTracker::new(scenario.traffic.event_retry),
@@ -550,6 +567,11 @@ fn advance_events(stream: &mut TcpStream, scenario: &Scenario, state: &mut Traff
             AckOutcome::Indeterminate { .. } => state.pending = None,
             AckOutcome::Idle | AckOutcome::DiscardedOnBootChange { .. } => {}
         }
+        return;
+    }
+    if now < state.event_not_before {
+        // Hold the event back until its scripted delay elapses; the iterator is not consumed
+        // until then, so the stub behaves exactly as before when the delay is zero.
         return;
     }
     let Some(event) = state.events.next() else {

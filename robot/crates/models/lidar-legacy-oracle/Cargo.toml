@@ -1,0 +1,15 @@
+[package]
+name = "lidar-legacy-oracle"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Rafael Koch <rafael.koch@gmx.net>"]
+description = "Frozen pre-bucketise aggregation oracle for the COIN-D6 LiDAR tests and bench"
+repository = "https://github.com/1-rafael-1/explorer-robot"
+
+[lints]
+workspace = true
+
+[dependencies]
+coin-d6 = { path = "../../drivers/coin-d6" }
+libm = "0.2"

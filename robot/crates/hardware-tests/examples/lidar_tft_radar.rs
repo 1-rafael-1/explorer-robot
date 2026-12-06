@@ -3,10 +3,10 @@
 //! Reads the COIN-D6 `LiDAR` over UART0 and draws a top-down radar on an ST7789
 //! TFT over SPI0: concentric white rings at 1 m intervals (out to 5 m) centred
 //! on the `LiDAR`, with one red cross per valid return placed at its angle and
-//! range. Frames are produced either by aggregating `SPINS` revolutions
-//! (`CoinD6::read_aggregated`, smoother) or from a single raw revolution
-//! (`CoinD6::read_scan`, fastest) — flip the `AGGREGATE` constant. Each frame is
-//! flushed in full and the update rate is logged in Hz.
+//! range. Frames are produced either by bucketising `SPINS` revolutions at 0.9°
+//! and fusing them (`bucketise` + `fuse`, smoother) or from a single raw
+//! revolution (`CoinD6::read_scan`, fastest) — flip the `AGGREGATE` constant.
+//! Each frame is flushed in full and the update rate is logged in Hz.
 //!
 //! Run from the repository root with:
 //!
@@ -32,7 +32,8 @@
 // Aliased: `embedded_graphics::prelude::*` also names a `Point` (a screen
 // coordinate), so the LiDAR's polar `Point` needs a distinct name here.
 use coin_d6::{
-    AggregationConfig, CoinD6, Config as LidarConfig, Point as LidarPoint, Reduction, Scan, WarmupConfig, WarmupOutcome,
+    AggregationMethod, CoinD6, Config as LidarConfig, Point as LidarPoint, Reduction, Scan, WarmupConfig,
+    WarmupOutcome, bucketise, fuse,
 };
 use defmt::info;
 use defmt_rtt as _;
@@ -276,10 +277,15 @@ async fn main(_spawner: Spawner) {
         let started = Instant::now();
 
         if AGGREGATE {
-            lidar
-                .read_aggregated(&mut spins, &mut reduced, &AggregationConfig::default())
-                .await
-                .unwrap();
+            // Read every Spin, bucketise each onto the 0.9° grid, then fuse the
+            // per-Spin reductions. The caller owns the reduction array, so no
+            // driver-owned scratch or hidden allocation is involved.
+            for spin in &mut spins {
+                lidar.read_scan(spin).await.unwrap();
+            }
+            let parts: [Reduction<FRAME_BUCKETS>; SPINS] =
+                core::array::from_fn(|i| bucketise::<512, FRAME_BUCKETS>(&spins[i], 0.9));
+            reduced = fuse::<FRAME_BUCKETS>(&parts, AggregationMethod::Median, 0.5);
         } else {
             lidar.read_scan(&mut scan).await.unwrap();
         }

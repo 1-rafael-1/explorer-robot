@@ -15,6 +15,8 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
+#[cfg(feature = "bench_bridge_telemetry")]
+use defmt::info;
 use link_core::LinkCore;
 use link_protocol::{
     ProcedureId, Stream, StreamSample,
@@ -210,6 +212,8 @@ async fn sample_cloud(core: &mut LinkCore, now_ms: u64) {
                 };
                 core.publish_stream(&StreamSample::LidarCloud(empty), 0, now_ms);
                 LAST_CLOUD_SEQUENCE.store(NO_SEQUENCE, Ordering::Relaxed);
+                #[cfg(feature = "bench_bridge_telemetry")]
+                info!("[cloud] absent; published one empty cloud");
             }
             return;
         };
@@ -228,6 +232,8 @@ async fn sample_cloud(core: &mut LinkCore, now_ms: u64) {
         let sample = LidarCloud { slots };
         core.publish_stream(&StreamSample::LidarCloud(sample), 0, now_ms);
         LAST_CLOUD_SEQUENCE.store(sequence, Ordering::Relaxed);
+        #[cfg(feature = "bench_bridge_telemetry")]
+        info!("[cloud] publish seq={=u32}", sequence);
     })
     .await;
 }

@@ -1,6 +1,6 @@
 [package]
 name = "explorer-robot"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "MIT"
 authors = ["Rafael Koch <rafael.koch@gmx.net>"]
@@ -29,6 +29,12 @@ bench_motor_measure = []
 # against scripted synthetic observations with a recording, non-motor executor.
 # Off by default; no Procedure and no panel screen. See `scripts/drive-bench-sim.sh`.
 bench_drive_sim = []
+# Bench: enable the LiDAR ~10 s after boot so the link path can be exercised without the
+# panel (Room Scan is panel-only). Off by default; the production build is unchanged.
+bench_lidar = []
+# Bench: log every accepted BRIDGE_STATUS snapshot, including the watchdog counters, so a
+# Bridge reset can be attributed from the robot's RTT. Off by default.
+bench_bridge_telemetry = []
 
 [lints]
 workspace = true

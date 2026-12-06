@@ -18,6 +18,9 @@ libm = "0.2"
 [features]
 std = []
 
+[dev-dependencies]
+lidar-legacy-oracle = { path = "../../models/lidar-legacy-oracle" }
+
 [target.'cfg(all(target_arch = "arm", target_os = "none"))'.dev-dependencies]
 embassy-rp = { version = "0.10.0", features = [
     "defmt",

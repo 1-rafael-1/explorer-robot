@@ -53,6 +53,14 @@ use crate::{
 /// The baseline Requested Rate, in centi-Hz, for an idle robot's motion and activity streams.
 pub const BASELINE_RATE_CHZ: u16 = 100;
 
+/// The Requested Rate for the 720-byte `LIDAR_CLOUD`, in centi-Hz (5 Hz).
+///
+/// The robot's default is the maximum, but on a weak 2.4 GHz link 10 Hz × 732 B (~7.3 kB/s) is
+/// enough to keep the Bridge's send buffer full and make the radar patchy. Halving the offered
+/// rate gives the radio headroom; the app draws at this rate and dims rather than greys through a
+/// short gap. Raise it when the link can carry 10 Hz.
+pub const LIDAR_RATE_CHZ: u16 = 500;
+
 /// How long `HELLO` waits for its acknowledgement before retrying (ADR-0039).
 pub const HELLO_RETRY: Duration = Duration::from_secs(1);
 
@@ -71,8 +79,19 @@ pub const PING_INTERVAL: Duration = Duration::from_secs(1);
 /// The relay tick cadence: command retries, timeouts and the app-frozen timer.
 pub const TICK_INTERVAL: Duration = Duration::from_millis(100);
 
-/// The silence after which the robot link is `reconnecting` (ADR-0039).
+/// The silence after which the robot link is reported `reconnecting` (ADR-0039).
 pub const STALL: Duration = Duration::from_secs(3);
+
+/// The hard bound on a stall before the TCP socket is abandoned and reopened.
+///
+/// A weak 2.4 GHz link can black-hole a healthy TCP session for tens of seconds without ever
+/// closing it: retransmissions stall, the peer's socket fills, and the Bridge flow-controls the
+/// robot. Reporting `reconnecting` at [`STALL`] but keeping the socket lets that session recover
+/// in place. Closing it instead leaves the Bridge holding a dead client, which it then refuses as
+/// `busy` and whose full ring keeps the robot paused. Only a silence this long (longer than any
+/// observed blackout, and longer than the Bridge's 50 s socket timeout) abandons the socket, so a
+/// genuinely dead peer is still retried.
+pub const STALL_CAP: Duration = Duration::from_secs(60);
 
 /// The TCP connect timeout.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -245,6 +264,8 @@ pub struct LinkConfig {
     pub ping_interval: Duration,
     /// The decoded-robot-frame silence that means `reconnecting`.
     pub stall: Duration,
+    /// The silence that abandons the socket and retries, even though it is still open.
+    pub stall_cap: Duration,
     /// The fractional reconnect jitter.
     pub jitter: f64,
 }
@@ -276,6 +297,7 @@ impl LinkConfig {
             tick_interval: TICK_INTERVAL,
             ping_interval: PING_INTERVAL,
             stall: STALL,
+            stall_cap: STALL_CAP,
             jitter: JITTER_FRACTION,
         }
     }
@@ -490,7 +512,7 @@ impl Link {
 
         let mut session = Session::new(conn, started, &self.config);
         session.admit(deferred, &self.relay);
-        session.run(&self.relay, &self.config, stop).await
+        session.run(&self.relay, &self.config, stop, states, boot_id).await
     }
 
     /// Publishes a state to the app adapter.
@@ -571,11 +593,12 @@ enum HelloOutcome {
     Stopped,
 }
 
-/// Encodes the v1 `HELLO`: the process epoch, no capabilities and the baseline stream rates.
+/// Encodes the `HELLO`: the process epoch, no capabilities and the baseline stream rates.
 fn hello_payload(config: &LinkConfig, out: &mut [u8]) -> Option<usize> {
     let rates = [
         RateEntry::enabled(Stream::Motion.wire_id(), BASELINE_RATE_CHZ),
         RateEntry::enabled(Stream::Activity.wire_id(), BASELINE_RATE_CHZ),
+        RateEntry::enabled(Stream::LidarCloud.wire_id(), LIDAR_RATE_CHZ),
     ];
     encode_hello(
         PROTOCOL_MAJOR,
@@ -831,9 +854,17 @@ impl Session {
         }
     }
 
-    /// Runs the Session loop until the link stalls, the peer closes or the adapter is cancelled.
-    async fn run(mut self, relay: &Mutex<Relay>, config: &LinkConfig, stop: &mut watch::Receiver<bool>) -> Attempt {
+    /// Runs the Session loop until the stall cap expires, the peer closes or the adapter is cancelled.
+    async fn run(
+        mut self,
+        relay: &Mutex<Relay>,
+        config: &LinkConfig,
+        stop: &mut watch::Receiver<bool>,
+        states: &watch::Sender<LinkState>,
+        boot_id: u32,
+    ) -> Attempt {
         let mut buffer = [0u8; READ_CHUNK];
+        let mut stalled = false;
         loop {
             if *stop.borrow() {
                 return Attempt::Stopped;
@@ -842,9 +873,30 @@ impl Session {
             let now_ms = millis(self.started.elapsed());
             self.advance_timers(relay, config, now, now_ms);
 
-            if now.duration_since(self.last_robot_frame) >= config.stall {
-                return retry();
+            let silence = now.duration_since(self.last_robot_frame);
+            if silence >= config.stall {
+                if !stalled {
+                    // A lossy radio can black-hole a healthy TCP session for many seconds without
+                    // closing it. Report the stall, but keep the socket: abandoning it here makes
+                    // the Bridge hold a dead client, refuse the reconnect as `busy`, and keep the
+                    // robot paused behind a full ring. The Session recovers in place instead.
+                    stalled = true;
+                    lock(relay).session_down();
+                    // Zero hints "recovering in place": no retry is scheduled; only the
+                    // stall cap or a TCP error tears the socket down.
+                    Link::publish(states, LinkState::Reconnecting { retry_in_ms: 0 });
+                }
+                if silence >= config.stall_cap {
+                    return retry();
+                }
+            } else if stalled {
+                // Frames flow again on the same socket; the Session was never torn down.
+                stalled = false;
+                let now_ms = millis(self.started.elapsed());
+                lock(relay).session_up(boot_id, now_ms);
+                Link::publish(states, LinkState::Connected { boot_id });
             }
+
             if self.conn.flush().await.is_err() {
                 return retry();
             }
@@ -859,6 +911,17 @@ impl Session {
                     Ok(count) => {
                         let stamp = u32::try_from(now_ms).unwrap_or(u32::MAX);
                         let frames = decode_frames(&mut self.conn.parser, &buffer[..count], stamp);
+                        // A recovery batch can carry reliable events alongside Bridge telemetry.
+                        // Restore the relay before dispatching it, otherwise those events are
+                        // dropped by `push_event` while `handle_event` still queues an OK ACK:
+                        // they would be lost permanently. Bridge telemetry alone leaves recovery
+                        // to the top-of-loop `else if stalled` arm, which still recovers in place.
+                        if stalled && frames.iter().any(|frame| !is_bridge_telemetry(frame)) {
+                            stalled = false;
+                            let now_ms = millis(self.started.elapsed());
+                            lock(relay).session_up(boot_id, now_ms);
+                            Link::publish(states, LinkState::Connected { boot_id });
+                        }
                         for frame in frames {
                             self.handle_frame(&frame, relay, now_ms);
                         }
@@ -1247,7 +1310,9 @@ mod tests {
         BridgeStream, Caps, Class, Flags as LinkFlags, Hello, MAX_PC_TO_ROBOT_FRAME, PayloadCodec, RateEntry, Stream,
     };
 
-    use super::{BASELINE_RATE_CHZ, LinkConfig, RawFrame, Session, hello_payload, is_bridge_telemetry, lock};
+    use super::{
+        BASELINE_RATE_CHZ, LIDAR_RATE_CHZ, LinkConfig, RawFrame, Session, hello_payload, is_bridge_telemetry, lock,
+    };
 
     /// Extracts a value, failing the test rather than unwrapping (the workspace denies `unwrap`).
     fn must<T>(value: Option<T>, what: &str) -> T {
@@ -1271,7 +1336,7 @@ mod tests {
         assert_eq!(hello.minor, link_protocol::PROTOCOL_MINOR);
         assert_eq!(hello.caps, Caps::from_bits(0), "v1 requests no optional capability");
         let entries: Vec<RateEntry> = hello.entries().collect();
-        assert_eq!(entries.len(), 2, "the two baseline streams are requested");
+        assert_eq!(entries.len(), 3, "the baseline streams and the cloud are requested");
         assert_eq!(
             entries.first(),
             Some(&RateEntry::enabled(Stream::Motion.wire_id(), BASELINE_RATE_CHZ))
@@ -1279,6 +1344,10 @@ mod tests {
         assert_eq!(
             entries.get(1),
             Some(&RateEntry::enabled(Stream::Activity.wire_id(), BASELINE_RATE_CHZ))
+        );
+        assert_eq!(
+            entries.get(2),
+            Some(&RateEntry::enabled(Stream::LidarCloud.wire_id(), LIDAR_RATE_CHZ))
         );
     }
 

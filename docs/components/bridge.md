@@ -433,6 +433,16 @@ Running the soak is **bench-required**.
   `record: partition bridge_data at 0x310000`.
 - **Association fails.** The startup scan logs each BSS's auth mode. This
   `esp-radio` beta cannot do WPA3 or PMF; use a WPA2 access point.
+- **The Bridge resets during a Room Scan or a long blackout.** The RWDT resets
+  after 20 s without a feed; `BRIDGE_STATUS` on the robot shows `wdt_feeds`
+  frozen while `wdt_withheld` climbs for ~20 s first, then a presence drop and a
+  reboot (`wdt_feeds` restarts near zero). A client that stops reading, or a
+  weak-radio blackout, fills the 4 KiB TCP send buffer and blocks a client
+  worker's `write`. The worker now beats every 2 s through backpressure
+  (`write_socket_all_covered`), so the watchdog is not reset. After ~10 s with no
+  byte written it closes the client, freeing the single-client slot, so the peer's
+  reconnect is not denied `busy` long after the radio recovers; the 50 s socket
+  timeout remains the backstop.
 - **The listener is unreachable.** The Bridge logs `sta: address=…` only once
   DHCP completes, and the listener binds to the station interface only.
 

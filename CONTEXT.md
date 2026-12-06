@@ -32,12 +32,21 @@
 
 ### LiDAR
 
-- **Spin** — One full 360° revolution of LiDAR returns: 400 points at the native 0.9° resolution.
-- **Snapshot** — A single-revolution capture, as returned by `read_scan`.
+- **Spin** — The physical 360° revolution of the LiDAR: 400 points at the native 0.9° resolution. It is the revolution itself, distinct from the Snapshot that carries its captured data.
+- **Snapshot** — The captured data for one Spin, as returned by `read_scan`: a single-revolution `Scan` value.
 - **Point** — One LiDAR return, `{ angle_deg, distance_mm, intensity }` (bearing in degrees, range in millimetres as an `Option` — `None` means no return — and return strength 0–255).
 - **Ring-start** — The packet flag (`T == 1`, the low bit of the `CT` byte) that delimits the start of a new spin.
-- **Validity ratio** — The minimum fraction of aggregated spins that must report a valid (`distance_mm.is_some()`) sample at an angular bucket for that bucket to be kept; otherwise the bucket is emitted as a no-return.
-- **Bin representative** — The single LiDAR return chosen to stand for all native samples that fall within one angular bucket during aggregation. It is the *nearest valid return*, so coarsening a bucket never hides a closer obstacle (not the first sample, strongest return, or a mean).
+- **Bucketise** — Reduce one Spin onto a fixed angular grid (the Cloud's 1° / 360 slots), keeping the nearest valid return per bucket. The live path's only post-processing step; it does no cross-Spin math.
+  _Avoid_: aggregate, binning
+- **Fusion** — Combine several Reductions on the same grid with a median/mean and a validity ratio. Optional and caller-composed; never used by the live path.
+  _Avoid_: aggregation
+- **Reduction** — The fixed-grid output of Bucketise or Fusion: one Bucket representative per angular bucket, carrying its effective `resolution_deg`.
+- **Validity ratio** — A **Fusion** parameter: the minimum fraction of Spins that must report a valid (`distance_mm.is_some()`) sample at an angular bucket for that bucket to be kept; otherwise the bucket is emitted as a no-return. It is not a property of the live path, which bucketises one Spin.
+- **Bin representative** — The single LiDAR return chosen to stand for the native samples that fall into one angular bucket, produced by **Bucketise**. It is the *nearest valid return*, so coarsening a bucket never hides a closer obstacle (not the first sample, strongest return, or a mean).
+- **Aggregate** — Retired. The old one-call composite that resampled and fused several Spins; replaced by caller-composed **Bucketise** then **Fusion**, and preserved only as the `lidar-legacy-oracle` test/bench oracle.
+  _Avoid_: aggregation, aggregate
+- **Stationary Fusion** — Rejected. No decision is made while the robot is stationary, and fusing Spins captured while moving smears the scene.
+- **Decision debounce** — The future false-positive mechanism: require N consecutive single-Spin frames to agree before a decision, and never fuse points while moving.
 - **Warm-up** — The post-`start` phase during which revolutions are discarded until the rotor reaches steady-state speed. Settling is proxied by the per-revolution point count stabilising near the native 400 (as opposed to plateauing below it, or exhausting a spin budget).
 - **Enabled** — The LiDAR's lifecycle state: `Off`, `Warming`, `Streaming` or `Failed`. A mode enables the sensor when it needs perception and disables it when it is done; at most one mode needs perception at a time, and the enabled sensor serves data to every reader.
 - **No Return** — A bin for which no valid range was measured. It is not an obstacle, and it must not be read as a clear angle: gap selection never treats it as navigable.
