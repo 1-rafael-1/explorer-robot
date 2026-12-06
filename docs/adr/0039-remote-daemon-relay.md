@@ -142,8 +142,12 @@ While the Session is open the daemon `PING`s at 1 Hz whenever an app is live, ho
 flight. The epoch stays fixed across reconnects, so a retried command is still recognised as a
 duplicate; a robot Boot Id change resets the robot's own dedupe and voids in-flight commands.
 
-If no decoded robot frame arrives for **3 s**, the daemon declares `reconnecting`, closes the TCP
-and retries with backoff: 500 ms, 1, 2, 4, 8 s cap, ±20% jitter, reset on `HELLO_ACK`. A `BUSY`
+If no decoded robot frame arrives for **3 s**, the daemon declares `reconnecting` but **keeps the
+TCP open**: a weak radio can black-hole a healthy session for tens of seconds without closing it,
+and abandoning it makes the Bridge hold a dead client, refuse the reconnect as `busy`, and keep the
+robot paused behind a full ring. The Session recovers in place when frames resume. Only a real TCP
+error or **60 s** of continuous silence abandons the socket, and then it retries with backoff:
+500 ms, 1, 2, 4, 8 s cap, ±20% jitter, reset on `HELLO_ACK`. A `BUSY`
 denial retries after its `retry_ms` (default 4 s); `unauthorized` is surfaced and **not**
 auto-retried (a rotated token needs the operator to re-pair); `setup_mode` does not connect at all;
 no beacon for 3 s at startup is `no_robots`. Three seconds is safe: an idle robot still sends
@@ -293,8 +297,9 @@ confirmed". Zero app connections uses the same timer and grace. Graceful shutdow
 path: conditional stop, no PING, close.
 
 **A stalled robot** is detached, not fatal. The app keeps its connection and the last snapshot
-(dimmed by age), and receives `connection{state:"reconnecting", retry_in_ms}`. The daemon closes
-and retries with backoff. A same-Boot-Id recovery sends a fresh snapshot; a Boot Id change resets
+(dimmed by age), and receives `connection{state:"reconnecting", retry_in_ms}`. The daemon keeps
+the socket until the 60 s cap so a recoverable stall resumes without a reconnect; only the cap or
+a TCP error closes and retries with backoff. A same-Boot-Id recovery sends a fresh snapshot; a Boot Id change resets
 the relay as above and moves in-flight commands to `indeterminate`. Neither direction ever waits
 on the other.
 
@@ -370,12 +375,47 @@ robot.
 - Confirm the HMAC/SHA-256 code-size cost and the C3's hardware RNG use on the Bridge.
 - Implement the `setup_mode` flag and `tcp_port = 0` in the Beacon (ADR-0037 amendment); AP-only
   setup remains `no_robots` until the app's copy says so.
-- Confirm the 2 s heartbeat, 3 s stall, 5 s grace, 1 s bring-up budget and 8 s backoff cap on a
-  real LAN and a real phone browser.
+- Confirm the 2 s heartbeat, 5 s grace, 1 s bring-up budget and 8 s backoff cap on a real LAN and
+  a real phone browser. The 3 s stall was exercised on a real LAN and is now a report-only edge
+  with a 45 s abandon cap (2026-12-05 amendment).
 - Give Tauri a shell that loads the daemon URL (same origin) or injects the WS endpoint; no app
   rewrite.
 - Revisit a remote-startable Procedure with parameters: the catalogue needs a parameter schema and
   `start_procedure` a params encoding before the daemon accepts `params`.
+
+---
+
+**Amendment (2026-12-05). A stalled link is reported, not torn down (real-LAN finding).** The 3 s
+stall was exercised on the real chain at −78…−83 dBm (robot UART clean, `dma_stalls`/`uart_drop`/
+`crc` flat, the station associated throughout). The link black-holes for 10–30 s at a time; traffic
+is tiny (~1.5 kbps, so this is not bandwidth). The original close-and-retry turned each blackout
+into a reconnect storm: the Bridge still held the dead client, denied the immediate reconnect as
+`BUSY`, and its full ring flow-controlled the robot, extending one outage to ~35 s. The daemon now
+reports `reconnecting` at the 3 s stall and **keeps the socket**, abandoning it only at
+`STALL_CAP` (60 s) or on a real TCP error. On the same network this removed every `BUSY` and cut
+recovery to ~1–2 s after the deployed Bridge's 10 s socket timeout ends a long blackout. The robot
+side is unchanged; a matching Bridge firmware patch raises that timeout to 50 s (pending flash),
+ordered below the daemon's 60 s cap so the Bridge frees the single-client slot first. That would
+let every observed blackout (≤44 s) recover in place with no reconnect.
+
+**Follow-up (same day): the Bridge's own watchdog reset under Room Scan.** The robot's RTT, with
+Bridge telemetry gated on for the bench, showed a different second failure: during the scan
+`wdt_feeds` froze while `wdt_withheld` climbed for ~20 s, then the presence line dropped and the
+Bridge rebooted (`wdt_feeds` restarted near zero). A deliberately non-reading client reproduced
+the reset deterministically. The covered client worker was blocked in `TcpSocket::write` once the
+peer's window closed, so it stopped beating. `write_socket_all_covered` now slices that write and
+beats the watchdog between slices; the 50 s socket inactivity timeout still aborts a peer that
+never returns. Firmware patch prepared; pending flash of the Bridge.
+
+**Follow-up (same day): a wedged client held the single-client slot.** With the Bridge and daemon
+patched, the live app still saw a `busy` denial and a ~48 s gap (busy at T+58 s, connected at
+T+79 s): the Bridge was holding a client whose write path had stalled until its RX inactivity
+timeout, refusing the daemon's reconnect. Two changes follow. The Bridge's
+`write_socket_all_covered` now gives up after ~10 s with no byte written and closes the client,
+freeing the slot so a reconnect is admitted as soon as the radio recovers. The daemon's `HELLO`
+now requests `LIDAR_CLOUD` at **5 Hz** (`LIDAR_RATE_CHZ`): 10 Hz × 732 B keeps a weak link's send
+buffer full and makes the radar bursty, while 5 Hz (200 ms) still fits the app's 350 ms display
+and drive gate.
 
 ---
 

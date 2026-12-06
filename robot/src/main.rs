@@ -50,6 +50,8 @@ use crate::resources::{
 
 #[cfg(feature = "bench_drive_sim")]
 mod bench_drive_sim;
+#[cfg(feature = "bench_lidar")]
+mod bench_lidar;
 #[cfg(any(feature = "bench_motor_calibrate", feature = "bench_motor_measure"))]
 mod bench_precision;
 pub mod build_identity;
@@ -536,5 +538,7 @@ fn main() -> ! {
         bench_precision::init(spawner);
         #[cfg(feature = "bench_drive_sim")]
         bench_drive_sim::init(spawner);
+        #[cfg(feature = "bench_lidar")]
+        bench_lidar::init(spawner);
     });
 }

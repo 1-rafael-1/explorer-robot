@@ -928,6 +928,24 @@ async fn publish_link_state(presence: &PresenceWatch, core: &LinkCore, published
     {
         state::link::set_bridge_status(map_bridge_status(status), now_ms).await;
         published.bridge_updates = Some(updates);
+
+        // Bench: one line per accepted 1 Hz snapshot. A Bridge reboot shows as a small
+        // `wdt_feeds` after the presence edge; a watchdog reset shows `wdt_feeds` freezing while
+        // `wdt_withheld` climbs for ~20 s first. Both are invisible on the panel today.
+        #[cfg(feature = "bench_bridge_telemetry")]
+        info!(
+            "[bridge] rssi={=i8} ch={=u8} station={=u8} link_ready={=bool} uart_drop={=u32} dma_stalls={=u32} crc={=u32} resync={=u32} wdt_feeds={=u32} wdt_withheld={=u32}",
+            status.rssi_dbm.unwrap_or(0),
+            status.channel.unwrap_or(0),
+            status.station.bits(),
+            status.flags.contains(link_protocol::BridgeStatusFlags::LINK_READY),
+            status.uart_dropped_bytes,
+            status.dma_stalls,
+            status.crc_failures,
+            status.resyncs,
+            status.wdt_feeds,
+            status.wdt_withheld,
+        );
     }
 
     // The identity repeats every 10 s and rarely changes, so its own receipt counter is the

@@ -273,6 +273,51 @@ async fn a_silent_robot_becomes_reconnecting() {
     handle.wait().await;
 }
 
+/// A stall shorter than the cap is reported but keeps the same TCP connection.
+///
+/// Abandoning a stalled-but-open socket makes the Bridge hold a dead client, refuse the reconnect
+/// as `busy`, and keep the robot paused behind a full ring. The link must recover in place; only
+/// the cap abandons it. ADR-0039's 3 s stall is provisional and this is the behaviour it needs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_stall_keeps_the_connection_until_the_cap() {
+    let mut scenario = Scenario::new(TOKEN);
+    scenario.traffic.streams = Vec::new();
+    scenario.traffic.events = Vec::new();
+    let stub = start(scenario);
+    let relay = Arc::new(Mutex::new(Relay::new()));
+    let app = lock(&relay).connect_app(0);
+    let mut config = config(&stub);
+    config.stall = Duration::from_millis(150);
+    config.stall_cap = Duration::from_secs(5);
+    let handle = Link::new(config, Arc::clone(&relay)).spawn();
+
+    assert!(
+        wait_connected(&handle).await,
+        "the Session did not come up: {:?}",
+        handle.state()
+    );
+    // With no app live, PING stops and the idle robot sends nothing, so the stall can fire.
+    lock(&relay).disconnect_app(app);
+    assert!(
+        wait_for(Duration::from_secs(2), || matches!(
+            handle.state(),
+            LinkState::Reconnecting { .. }
+        ))
+        .await,
+        "the stall was not reported: {:?}",
+        handle.state()
+    );
+
+    // Stay silent well past the stall but below the cap: the TCP is kept, not reopened.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(stub.accepts(), 1, "a recoverable stall must not reopen the socket");
+    assert!(!handle.is_finished(), "the link keeps the stalled Session open");
+    assert!(!lock(&relay).is_connected(), "the app sees the stall");
+
+    handle.stop();
+    handle.wait().await;
+}
+
 /// `unauthorized` is surfaced and never auto-retried (ADR-0039).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unauthorized_is_surfaced_and_not_retried() {

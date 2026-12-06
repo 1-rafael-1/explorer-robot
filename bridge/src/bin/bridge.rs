@@ -285,6 +285,20 @@ const CLIENT_READ_CHUNK: usize = 1024;
 /// How often the client loop drains the pump when no bytes arrive.
 const CLIENT_POLL: Duration = Duration::from_millis(10);
 
+/// The longest a stream write may block on a full transmit buffer before the worker beats again.
+///
+/// Must sit well below [`HEARTBEAT_MAX_AGE_MS`]: a full socket on a weak radio is normal, and a
+/// covered worker that blocks inside `socket.write` without beating makes the RWDT reset a Bridge
+/// whose only fault is backpressure.
+const WRITE_BEAT: Duration = Duration::from_secs(2);
+
+/// Consecutive write slices with zero bytes written before the client is dropped.
+///
+/// A wedged socket (a one-way radio stall) can otherwise hold the single-client gate until the
+/// 50 s RX timeout, denying every reconnect as `busy` long after the radio has recovered. At 2 s
+/// per slice this bounds the hold to ~10 s; the peer then reconnects into a free slot.
+const NO_PROGRESS_BEATS: u8 = 5;
+
 /// The whole preamble's budget: `bridge-net`'s pinned 5 s (ADR-0037).
 const AUTH_DEADLINE: Duration = Duration::from_millis(preamble::AUTH_DEADLINE_MS);
 
@@ -326,8 +340,15 @@ const BRIDGE_INFO_PERIOD: Duration = Duration::from_secs(10);
 /// The main loop period.
 const LOOP_PERIOD: Duration = Duration::from_millis(500);
 
-/// The smoltcp socket inactivity timeout.
-const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
+/// The smoltcp receive-inactivity timeout: how long an authenticated client may send nothing
+/// before its socket is aborted.
+///
+/// A weak 2.4 GHz link can black-hole a live session for tens of seconds. The daemon keeps the
+/// socket through such a stall and reports `reconnecting` (ADR-0039), so this must outlast every
+/// observed blackout. It must also stay **below** the daemon's 60 s cap: when the radio is truly
+/// gone, the Bridge should abort first and free the single-client gate, so the daemon's reconnect
+/// is admitted instead of denied with `busy`.
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(50);
 
 // ---------------------------------------------------------------------------------------------
 // Setup Mode constants (ADR-0036)
@@ -2313,7 +2334,7 @@ async fn serve_client(
             break;
         }
 
-        if !drain_to_socket(socket).await {
+        if !drain_to_socket(socket, task).await {
             info!("tcp: socket write failed; closing the client");
             break;
         }
@@ -2810,7 +2831,7 @@ fn identity_now() -> Identity {
     clippy::large_stack_frames,
     reason = "one robot-to-PC frame is the largest single encode buffer in the firmware"
 )]
-async fn drain_to_socket(socket: &mut TcpSocket<'_>) -> bool {
+async fn drain_to_socket(socket: &mut TcpSocket<'_>, task: CoveredTask) -> bool {
     loop {
         let mut buffer = [0u8; MAX_ROBOT_TO_PC_FRAME];
         let mut encode_failed = false;
@@ -2840,10 +2861,56 @@ async fn drain_to_socket(socket: &mut TcpSocket<'_>) -> bool {
         let Some(len) = encoded else {
             return true;
         };
-        if !write_socket_all(socket, &buffer[..len]).await {
+        if !write_socket_all_covered(socket, &buffer[..len], task).await {
             return false;
         }
     }
+}
+
+/// Writes the whole slice, beating `task` between timed slices while the peer's window is full.
+///
+/// `TcpSocket::write` is cancel-safe: it registers the send waker and copies nothing until the
+/// transmit buffer has room, so a timeout here neither loses nor duplicates bytes. On timeout the
+/// worker beats and retries; the socket's own inactivity timeout still aborts a peer that never
+/// comes back. Only the stream path uses this: a preamble write is already bounded by the auth
+/// deadline.
+async fn write_socket_all_covered(socket: &mut TcpSocket<'_>, data: &[u8], task: CoveredTask) -> bool {
+    let mut written = 0;
+    let mut no_progress = 0u8;
+    while written < data.len() {
+        match with_timeout(WRITE_BEAT, socket.write(&data[written..])).await {
+            Ok(Ok(0)) => {
+                TCP_TX_ERRORS.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+            Ok(Ok(count)) => {
+                written += count;
+                no_progress = 0;
+                TCP_TX_BYTES.fetch_add(u32::try_from(count).unwrap_or(u32::MAX), Ordering::Relaxed);
+            }
+            Ok(Err(_)) => {
+                TCP_TX_ERRORS.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+            Err(_) => {
+                // The peer's window is closed: a weak radio or a blackout. Beat and retry rather
+                // than letting the watchdog reset the Bridge.
+                check_in(task).await;
+                no_progress = no_progress.saturating_add(1);
+                if no_progress >= NO_PROGRESS_BEATS {
+                    // No byte has moved for ~10 s. Free the single-client slot: keeping a wedged
+                    // socket makes the peer's reconnect fail as `busy` long after the radio is
+                    // back. The write future is cancel-safe, so dropping it loses nothing.
+                    info!(
+                        "tcp: no write progress for {=u8} beats; closing the client",
+                        NO_PROGRESS_BEATS
+                    );
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Encodes a parsed client frame for the robot-facing UART.
