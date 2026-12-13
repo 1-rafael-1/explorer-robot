@@ -1156,7 +1156,7 @@
       "netlist": "",
       "plot": "",
       "specctra_dsn": "",
-      "step": "",
+      "step": "../../cad/assets/explorer-robot-pcb.stl",
       "vrml": ""
     },
     "page_layout_descr_file": ""
