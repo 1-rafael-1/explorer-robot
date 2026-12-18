@@ -12,7 +12,9 @@ not yet assembled, so the autonomous modes have not run on a complete robot. It
 builds on hardware experience from
 [simple-robot](https://github.com/1-rafael-1/simple-robot).
 
-![Chassis and running gear, printed in PLA. No electronics mounted.](docs/images/chassis.jpg)
+![CAD assembly of the tracked chassis with LiDAR and front panel](docs/images/assembly_view.png)
+
+*CAD assembly of the robot: tracked chassis, LiDAR and front panel.*
 
 ## State
 
