@@ -1156,7 +1156,7 @@
       "netlist": "",
       "plot": "",
       "specctra_dsn": "",
-      "step": "",
+      "step": "../../cad/SolidCraft/explorer-robot-pcb.step",
       "vrml": ""
     },
     "page_layout_descr_file": ""

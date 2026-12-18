@@ -21,8 +21,6 @@ graphify-out/
 __pycache__/
 *.pyc
 
-# FreeCAD auto-generated backup files
-**/*.FCBak
 
 # KiCAD auto-generated backup files and cache files and user local state files
 **/*.kicad_pcb-bak
