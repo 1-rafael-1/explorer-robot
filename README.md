@@ -60,7 +60,7 @@ and the written material.
 | Robot firmware | `robot/`, root `Cargo.toml` | The `explorer-robot` Embassy firmware for the RP2350B (`thumbv8m.main-none-eabihf`) and its workspace crates: the Link Protocol, `LinkCore`, the drivers and the host-testable models | [robot](robot/README.md) |
 | Bridge | `bridge/` | Its own workspace: the ESP32-C3 RISC-V firmware (`riscv32imc-unknown-none-elf`, `build-std`) that translates between the home network and the robot's UART1, and the HAL-free `bridge-core` rules | [bridge](bridge/README.md) |
 | Remote | `remote/` | Its own host workspace (`x86_64-unknown-linux-gnu`): the `remote-daemon` relay, the shared `bridge-net` network edge, the two bench stubs and the static Remote App with its headless browser suite | [remote](remote/README.md) |
-| Hardware | `hardware/` | FreeCAD chassis and running gear, KiCad schematic and PCB, BOM, print notes, assembly photos and safety notes — no Cargo target | [hardware](hardware/README.md) |
+| Hardware | `hardware/` | SolidCraft chassis and running gear, KiCad schematic and PCB, BOM, print notes, assembly photos and safety notes — no Cargo target | [hardware](hardware/README.md) |
 | Documentation | `docs/`, `CONTEXT.md` | The docs index, [architecture and data flow](docs/architecture.md), the [component pages](docs/README.md#component-pages), the [ADRs](docs/adr/), the [domain glossary](CONTEXT.md) and the README images — no Cargo target | [docs](docs/README.md) |
 
 The robot workspace holds `link-protocol` and `link-core` under
@@ -109,7 +109,7 @@ code and documentation graph with Graphify.
 
 The PCB was not designed by AI. AI was used to discuss electronics questions and
 to review the schematic and PCB; the circuit and layout were made by hand. The
-CAD work was done in FreeCAD without AI assistance, review included.
+CAD work was done in SolidCraft with AI Assistance only for converting STEP Files from my originl FreeCAD design into SolidCraft pasrametric parts so I could continue work without redoing sll.
 
 Code is co-reviewed with AI and tested, including on the hardware where a change
 requires it. Documentation is co-reviewed with AI.

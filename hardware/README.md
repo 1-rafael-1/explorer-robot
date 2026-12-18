@@ -1,6 +1,6 @@
 # Hardware
 
-This is the mechanical and electrical source for explorer-robot: the FreeCAD
+This is the mechanical and electrical source for explorer-robot: the SolidCraft
 chassis and running gear, the KiCad board, and the assembly photos. It is the
 hardware part of the repository, alongside the robot, Bridge and Remote
 workspaces; the repo map is in [architecture.md](../docs/architecture.md) and
@@ -93,7 +93,8 @@ summary.
 
 ## Source files
 
-- `cad/` — FreeCAD projects (`*.FCStd`) and the exported `print files/*.3mf`.
+- `cad/` — SolidCraft parts (`SolidCraft/*.sc`), assemblies (`*.scasm`), the
+  exported PCB STEP and the print files under `print files/`.
 - `eda/` — the KiCad project under `eda/explorer-robot/`: schematic sheets, PCB,
   footprints and 3D models.
 - `assembly/` — the assembly photos and renderings used above.
