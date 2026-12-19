@@ -41,7 +41,8 @@ The stamp is never written to flash: a power cycle keeps it, and it cannot be
 lost with or confused for calibration storage. A git-less build still starts: the
 commit reads `unknown`, the commit-unknown flag is set and the dirty flag is
 clear. The robot's own stamp is always present; the Bridge's is only present while
-a fresh `BRIDGE_INFO` is in hand.
+a fresh `BRIDGE_INFO` is in hand. Bump the robot package version in `robot/Cargo.toml`
+when `robot/` changes; see [`docs/agents/versioning.md`](../agents/versioning.md).
 
 **The Link side.** `link-core` stores the latest Bridge stamp from the
 unacknowledged `BRIDGE_INFO` control (`0x0006`) beside the Bridge Status, and
@@ -57,10 +58,10 @@ query responses specify.
 
 **The System Info pages.** `Screen::SystemInfo` is a section list — Firmware,
 Power, Calibration, Runtime, Sensors — and `Calibration` opens a nested submenu
-of Motor Cal, Motor Curve, Distance and DMP. Each detail entry is a full,
+of Motor Cal, Motor Curve, Distance, DMP and Attitude. Each detail entry is a full,
 non-scrolling page: 12 rows at an 11-pixel pitch (`INFO_PAGE_ROWS`,
 `INFO_PAGE_ROW_H`) with a 96-pixel label column. Firmware 9 rows; Power, Distance,
-DMP, Runtime and Sensors 5; Motor Cal 10; Motor Curve 11. `InfoPage` and `InfoRow`
+Runtime and Sensors 5; Attitude 3; Motor Cal 10; Motor Curve and DMP 11. `InfoPage` and `InfoRow`
 are pure builders in `touch-ui`; the rows are built on demand from the `Copy`
 `SystemInfo` snapshot and are never retained. Every unread value renders `—`
 (the ASCII font draws a hyphen on the glass).
@@ -81,9 +82,9 @@ the raw flags at boot. The leaf is read-only after startup.
 
 **The calibration summary.** `CalibrationState` retains a `CalibrationSummary`
 leaf (record format version, run id, floor, per-leg breakaways, the four powers'
-counts and corrections, the measured scale and the nine DMP bias words). It is
-built once at boot load and again when a save lands, so the UI tick copies it and
-never reads flash.
+counts and corrections, the measured scale, the nine DMP bias words, and the
+Attitude Zero record version/pitch/roll). It is built once at boot load and again
+when a save lands, so the UI tick copies it and never reads flash.
 
 See the [firmware identity bench and glass pass](../agents/firmware-identity-bench.md)
 for the manual acceptance; it is **pending/manual**, not a verified result.
