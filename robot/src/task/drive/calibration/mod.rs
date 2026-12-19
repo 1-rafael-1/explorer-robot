@@ -1,8 +1,13 @@
 //! Calibration procedures for the drive system.
 //!
-//! Holds the motor (curve), DMP compass and distance calibration
+//! Holds the motor (curve), DMP compass, Attitude Zero and distance calibration
 //! routines. Each procedure publishes its phase, percent and result
 //! to [`crate::system::state::activity`]; nothing here formats display text.
+//!
+//! The DMP compass routine and the nine-axis calibration branch are provisional
+//! and expected to change with the magnetometer/nine-axis work (ADR-0065).
+//! **Attitude Zero** is separate from DMP Compass Calibration; integration or
+//! deduplication of the shared flat-still capture is deferred.
 //!
 //! # Ownership
 //!
@@ -29,6 +34,7 @@
 //! through the drive subsystem, whose interrupt the same stop sends, so its
 //! fixed-distance leg stops mid-motion rather than at a step boundary.
 
+pub mod attitude;
 pub mod distance;
 pub mod dmp;
 pub mod motor;
@@ -51,6 +57,9 @@ pub enum CalibrationCommand {
     Motor,
     /// The DMP compass calibration, which guides the operator with the Prompt.
     DmpMag,
+    /// The Attitude Zero Calibration, which uses the Prompt's Capture/Save/Redo
+    /// actions.
+    Attitude,
     /// The distance calibration, which holds its claim through the value entry.
     Distance,
 }
@@ -75,6 +84,7 @@ pub async fn start(claim: Claim, procedure: Procedure) {
     let command = match procedure {
         Procedure::MotorCalibration => CalibrationCommand::Motor,
         Procedure::DmpCompassCalibration => CalibrationCommand::DmpMag,
+        Procedure::Attitude => CalibrationCommand::Attitude,
         Procedure::DistanceCalibration => CalibrationCommand::Distance,
         _ => {
             warn!("calibration: {} is not a calibration", procedure.label());
@@ -109,6 +119,16 @@ async fn calibration_controller(spawner: Spawner) {
             CalibrationCommand::DmpMag => dmp_calibration_task(claim).map_or_else(
                 |_| {
                     error!("calibration: dmp compass spawn failed");
+                    false
+                },
+                |token| {
+                    spawner.spawn(token);
+                    true
+                },
+            ),
+            CalibrationCommand::Attitude => attitude_calibration_task(claim).map_or_else(
+                |_| {
+                    error!("calibration: attitude spawn failed");
                     false
                 },
                 |token| {
@@ -152,6 +172,15 @@ async fn motor_calibration_task(claim: Claim) {
 #[embassy_executor::task]
 async fn dmp_calibration_task(claim: Claim) {
     dmp::run_dmp_compass_calibration(&claim).await;
+}
+
+/// Attitude Zero Calibration task.
+///
+/// The body makes the claim's terminal call itself, so the task holds nothing
+/// back after it returns.
+#[embassy_executor::task]
+async fn attitude_calibration_task(claim: Claim) {
+    attitude::run_attitude_zero_calibration(&claim).await;
 }
 
 /// Distance calibration task: the fixed-distance drive, then the value entry.

@@ -9,7 +9,7 @@ use embedded_graphics::{prelude::Point, primitives::Rectangle};
 
 use crate::{
     geometry::{back_button_rect, cancel_button_rect, link_action_rect, prompt_done_rect, prompt_redo_rect},
-    screens::Item,
+    screens::{AttitudePromptActions, Item},
 };
 
 /// An interactive region named by hit-testing.
@@ -36,6 +36,8 @@ pub enum Hit {
     LinkAction(LinkAction),
     /// One of a prompt screen's Done/Redo action buttons.
     PromptAction(PromptAction),
+    /// One of an Attitude Zero prompt's Capture/Save/Redo action buttons.
+    AttitudePromptAction(AttitudePromptAction),
 }
 
 /// A Prompt screen action offered to the operator.
@@ -86,6 +88,71 @@ pub fn prompt_action_hit(p: Point, done: bool, redo: bool) -> Option<PromptActio
         PromptAction::Done => done && prompt_done_rect().contains(p),
         PromptAction::Redo => redo && prompt_redo_rect().contains(p),
     })
+}
+
+/// An Attitude Zero prompt action offered to the operator.
+///
+/// Like [`PromptAction`], the actions are neutral: the panel reports the tap
+/// through [`crate::Ui::last_activation`] and leaves the meaning to the running
+/// Procedure. Capture and Save share the primary action slot because they are
+/// offered in different states; Redo occupies the secondary slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AttitudePromptAction {
+    /// Start the still-window capture.
+    Capture,
+    /// Persist the frozen captured result.
+    Save,
+    /// Discard the captured result or failure and return to Ready.
+    Redo,
+}
+
+impl AttitudePromptAction {
+    /// Every action, in screen order.
+    pub const ALL: [Self; 3] = [Self::Capture, Self::Save, Self::Redo];
+
+    /// The button label for this action.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Capture => "Capture",
+            Self::Save => "Save",
+            Self::Redo => "Redo",
+        }
+    }
+
+    /// The button's on-screen rectangle.
+    ///
+    /// Capture and Save occupy the prompt's primary slot; Redo occupies the
+    /// secondary slot beside it.
+    #[must_use]
+    pub const fn rect(self) -> Rectangle {
+        match self {
+            Self::Capture | Self::Save => prompt_done_rect(),
+            Self::Redo => prompt_redo_rect(),
+        }
+    }
+
+    /// Whether this action is available under `actions`.
+    #[must_use]
+    pub const fn is_available(self, actions: AttitudePromptActions) -> bool {
+        match self {
+            Self::Capture => actions.capture,
+            Self::Save => actions.save,
+            Self::Redo => actions.redo,
+        }
+    }
+}
+
+/// The Attitude Zero prompt action whose rectangle contains `p`, if available.
+///
+/// A disabled action is not hittable, so a tap on its rectangle reports nothing.
+/// The rectangles come from [`crate::geometry`], so this and the drawing pass
+/// cannot disagree about where an action is.
+#[must_use]
+pub fn attitude_prompt_action_hit(p: Point, actions: AttitudePromptActions) -> Option<AttitudePromptAction> {
+    AttitudePromptAction::ALL
+        .into_iter()
+        .find(|action| action.is_available(actions) && action.rect().contains(p))
 }
 
 /// A Bridge Control action offered on the Link screen.

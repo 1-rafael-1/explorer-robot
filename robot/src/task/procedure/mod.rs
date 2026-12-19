@@ -441,7 +441,10 @@ pub async fn dispatch(procedure: Procedure, origin: ClaimOrigin) -> StartOutcome
             testmode::start(claim, procedure).await;
             true
         }
-        Procedure::MotorCalibration | Procedure::DmpCompassCalibration | Procedure::DistanceCalibration => {
+        Procedure::MotorCalibration
+        | Procedure::DmpCompassCalibration
+        | Procedure::Attitude
+        | Procedure::DistanceCalibration => {
             drive::calibration::start(claim, procedure).await;
             true
         }
@@ -464,7 +467,7 @@ pub async fn dispatch(procedure: Procedure, origin: ClaimOrigin) -> StartOutcome
 /// in the one availability rule, rather than in a second routing table: the
 /// model's [`Procedure::is_hands_on`] set is the same rule the panel model
 /// publishes, and a Procedure left out of it is Remote-startable. The Panel's
-/// behaviour is unchanged, and still refuses only the value-entry flow.
+/// behaviour is unchanged for every listed Procedure.
 pub const fn is_startable(procedure: Procedure, origin: ClaimOrigin) -> bool {
     match origin {
         ClaimOrigin::Panel => !matches!(procedure, Procedure::AttemptStraight),

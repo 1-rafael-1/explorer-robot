@@ -393,12 +393,12 @@ fn remap_line(label: &'static str, headings: [f32; 8]) -> TextBuf {
     line
 }
 
-/// Format the Euler row, one line in degrees.
+/// Format the Euler row, one line in degrees at two decimals.
 fn euler_line(orientation: Option<Euler>) -> TextBuf {
     let mut line = TextBuf::new();
     match orientation {
         Some(euler) => line.fill(format_args!(
-            "Euler yaw={:.1} pitch={:.1} roll={:.1}",
+            "Euler yaw={:.2} pitch={:.2} roll={:.2}",
             euler.yaw, euler.pitch, euler.roll
         )),
         None => line.fill(format_args!("Euler yaw=-- pitch=-- roll=--")),

@@ -13,6 +13,14 @@
 //!
 //! This module is panel-only: nothing here reaches Activity State or the Link
 //! Protocol.
+//!
+//! # Provisional
+//!
+//! The DMP Compass Calibration surface and the nine-axis calibration branch are
+//! provisional and expected to change when the magnetometer/nine-axis work is
+//! revisited (ADR-0065). **Attitude Zero** is a separate calibration with its own
+//! model, Procedure, record and snapshot; integration or deduplication of the
+//! shared flat-still capture is deferred.
 
 use core::fmt::Write as _;
 

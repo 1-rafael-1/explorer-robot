@@ -7,6 +7,7 @@
 //! so a reordering cannot rotate the radar unnoticed; other drawing is not
 //! asserted and is validated on glass.
 
+use attitude_cal::{ATTITUDE_ZERO_FORMAT_VERSION, AttitudeZero};
 use dmp_cal::{CheckFailure, CheckOutcome, CompassStep, DMP_BIAS_FORMAT_VERSION, DmpBiasSnapshot};
 use embedded_graphics::{
     Pixel, draw_target::DrawTarget, geometry::OriginDimensions, pixelcolor::Rgb565, prelude::*, primitives::Rectangle,
@@ -20,13 +21,13 @@ use motor_cal::{
     StepMeasurement, TEST_LEGS,
 };
 use touch_ui::{
-    BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, BuildIdentity, CalibrationSummary, CorrectedCheck,
-    CorrectedMax, Correction, Direction, DistanceCalibrationSummary, DmpBiasSummary, DmpCalibrationSnapshot,
-    DmpCheckFail, DmpCheckState, DmpHint, FloorState, HeaderStatus, Hit, InfoPage, InfoSection, Item, LinkAction,
-    MotorCalibrationSummary, Procedure, PromptAction, PromptView, ProtectionState, RangeStatusName,
-    RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, ResetCause, ResetFlags, ScreenEntry,
-    SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS, TestLeg, Track,
-    UNKNOWN, Ui,
+    AttitudeZeroSummary, BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, BuildIdentity,
+    CalibrationSummary, CorrectedCheck, CorrectedMax, Correction, Direction, DistanceCalibrationSummary,
+    DmpBiasSummary, DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint, FloorState, HeaderStatus, Hit,
+    InfoPage, InfoSection, Item, LinkAction, MotorCalibrationSummary, Procedure, PromptAction, PromptView,
+    ProtectionState, RangeStatusName, RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout,
+    ResetCause, ResetFlags, ScreenEntry, SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE,
+    TAP_MIN_DURATION_MS, TestLeg, Track, UNKNOWN, Ui,
     basic_motor::{SUMMARY_POWERS, SUMMARY_TABLE_ROWS, SummaryRow},
     buffer::{TEXT_BUF_LEN, TextBuf},
     geometry::{
@@ -126,7 +127,7 @@ fn open_value_entry(flow: ValueFlow) -> Ui {
     match flow {
         ValueFlow::DistanceCalibration => {
             tap_item(&mut ui, 1);
-            tap_item(&mut ui, 2);
+            tap_item(&mut ui, 3);
         }
         ValueFlow::AttemptStraight => {
             tap_item(&mut ui, 2);
@@ -193,6 +194,7 @@ fn the_menu_tree_matches_the_robot() {
         [
             Item::Procedure(Procedure::MotorCalibration),
             Item::Procedure(Procedure::DmpCompassCalibration),
+            Item::Procedure(Procedure::Attitude),
             Item::Procedure(Procedure::DistanceCalibration),
         ]
         .as_slice()
@@ -237,6 +239,7 @@ fn the_menu_tree_matches_the_robot() {
             Item::InfoPage(InfoPage::MotorCurve),
             Item::InfoPage(InfoPage::Distance),
             Item::InfoPage(InfoPage::Dmp),
+            Item::InfoPage(InfoPage::Attitude),
         ]
         .as_slice()
     );
@@ -246,7 +249,7 @@ fn the_menu_tree_matches_the_robot() {
         labels(Screen::MainMenu),
         ["System Info", "Calibrate", "Drive Mode", "Test Mode", "Link"]
     );
-    assert_eq!(labels(Screen::Calibrate), ["Motor", "DMP Mag", "Distance"]);
+    assert_eq!(labels(Screen::Calibrate), ["Motor", "DMP Mag", "Attitude", "Distance"]);
     assert_eq!(labels(Screen::DriveMode), ["Coast & Avoid", "Attempt Straight"]);
     assert_eq!(
         labels(Screen::TestMode),
@@ -267,7 +270,7 @@ fn the_menu_tree_matches_the_robot() {
     );
     assert_eq!(
         labels(Screen::SystemInfoCalibration),
-        ["Motor Cal", "Motor Curve", "Distance", "DMP"]
+        ["Motor Cal", "Motor Curve", "Distance", "DMP", "Attitude"]
     );
 
     assert_eq!(Screen::Link.items(), []);
@@ -323,6 +326,7 @@ fn every_menu_entry_is_a_listed_item() {
             Item::ScreenEntry(ScreenEntry::Link),
             Item::Procedure(Procedure::MotorCalibration),
             Item::Procedure(Procedure::DmpCompassCalibration),
+            Item::Procedure(Procedure::Attitude),
             Item::Procedure(Procedure::DistanceCalibration),
             Item::Procedure(Procedure::CoastAndAvoid),
             Item::Procedure(Procedure::AttemptStraight),
@@ -343,6 +347,7 @@ fn every_menu_entry_is_a_listed_item() {
             Item::InfoPage(InfoPage::MotorCurve),
             Item::InfoPage(InfoPage::Distance),
             Item::InfoPage(InfoPage::Dmp),
+            Item::InfoPage(InfoPage::Attitude),
         ]
     );
 
@@ -353,8 +358,8 @@ fn every_menu_entry_is_a_listed_item() {
     assert_eq!(Item::ScreenEntry(ScreenEntry::Link).label(), "Link");
 }
 
-/// Test that the menus list twelve Procedures: the eleven the firmware runs today
-/// plus the deferred attempt-straight, and no Procedure twice.
+/// Test that the menus list thirteen Procedures: the twelve the firmware runs
+/// today plus the deferred attempt-straight, and no Procedure twice.
 #[test]
 fn the_menus_list_every_procedure_once() {
     let procedures: Vec<Procedure> = [Screen::MainMenu, Screen::Calibrate, Screen::DriveMode, Screen::TestMode]
@@ -362,7 +367,7 @@ fn the_menus_list_every_procedure_once() {
         .flat_map(|screen| screen.items().iter().copied())
         .filter_map(Item::as_procedure)
         .collect();
-    assert_eq!(procedures.len(), 12);
+    assert_eq!(procedures.len(), 13);
     for (index, procedure) in procedures.iter().enumerate() {
         assert!(!procedure.label().is_empty(), "{procedure:?} is labelled");
         assert!(!procedures[..index].contains(procedure), "{procedure:?} is listed once");
@@ -417,7 +422,7 @@ fn back_returns_from_every_submenu() {
 #[test]
 fn every_entry_names_its_own_title_and_parent() {
     // Every entry the crate ships, with the parent it states for itself.
-    let expected: [(Item, Screen); 27] = [
+    let expected: [(Item, Screen); 29] = [
         (Item::ScreenEntry(ScreenEntry::SystemInfo), Screen::MainMenu),
         (Item::Submenu(Submenu::Calibrate), Screen::MainMenu),
         (Item::Submenu(Submenu::DriveMode), Screen::MainMenu),
@@ -425,6 +430,7 @@ fn every_entry_names_its_own_title_and_parent() {
         (Item::ScreenEntry(ScreenEntry::Link), Screen::MainMenu),
         (Item::Procedure(Procedure::MotorCalibration), Screen::Calibrate),
         (Item::Procedure(Procedure::DmpCompassCalibration), Screen::Calibrate),
+        (Item::Procedure(Procedure::Attitude), Screen::Calibrate),
         (Item::Procedure(Procedure::DistanceCalibration), Screen::Calibrate),
         (Item::Procedure(Procedure::CoastAndAvoid), Screen::DriveMode),
         (Item::Procedure(Procedure::AttemptStraight), Screen::DriveMode),
@@ -445,6 +451,7 @@ fn every_entry_names_its_own_title_and_parent() {
         (Item::InfoPage(InfoPage::MotorCurve), Screen::SystemInfoCalibration),
         (Item::InfoPage(InfoPage::Distance), Screen::SystemInfoCalibration),
         (Item::InfoPage(InfoPage::Dmp), Screen::SystemInfoCalibration),
+        (Item::InfoPage(InfoPage::Attitude), Screen::SystemInfoCalibration),
     ];
 
     // The known table covers exactly the entries the list screens show.
@@ -525,6 +532,7 @@ fn interactive_procedures_match_their_producers() {
     for procedure in [
         Procedure::MotorCalibration,
         Procedure::DmpCompassCalibration,
+        Procedure::Attitude,
         Procedure::DistanceCalibration,
         Procedure::BasicMotor,
         Procedure::AttemptStraight,
@@ -647,6 +655,7 @@ fn a_procedure_supplies_its_running_views_title_and_parent() {
     for procedure in [
         Procedure::MotorCalibration,
         Procedure::DmpCompassCalibration,
+        Procedure::Attitude,
         Procedure::DistanceCalibration,
     ] {
         assert!(procedure.is_calibration(), "{procedure:?} is a calibration");
@@ -1043,6 +1052,11 @@ fn sample_calibration() -> CalibrationSummary {
             snapshot_version: Some(DMP_BIAS_FORMAT_VERSION),
             bias: Some([1, -2, 3, -4, 5, -6, 7, -8, 9]),
         },
+        attitude_zero: AttitudeZeroSummary {
+            record_version: Some(ATTITUDE_ZERO_FORMAT_VERSION),
+            pitch_deg: Some(2.5),
+            roll_deg: Some(-1.25),
+        },
     }
 }
 
@@ -1075,6 +1089,7 @@ fn sample_system_info() -> SystemInfo {
         motor_calibration: CalibrationStatus::Loaded,
         distance_calibration: CalibrationStatus::Loaded,
         dmp_calibration: CalibrationStatus::Loaded,
+        attitude_calibration: CalibrationStatus::Loaded,
         calibration: sample_calibration(),
         uptime_ms: 3_723_000,
         reset_cause: ResetCause::Watchdog,
@@ -1097,7 +1112,7 @@ fn sample_system_info() -> SystemInfo {
 }
 
 /// Every detail page the System Info tree ships.
-const fn all_info_pages() -> [InfoPage; 8] {
+const fn all_info_pages() -> [InfoPage; 9] {
     [
         InfoPage::Firmware,
         InfoPage::Power,
@@ -1105,6 +1120,7 @@ const fn all_info_pages() -> [InfoPage; 8] {
         InfoPage::MotorCurve,
         InfoPage::Distance,
         InfoPage::Dmp,
+        InfoPage::Attitude,
         InfoPage::Runtime,
         InfoPage::Sensors,
     ]
@@ -1447,6 +1463,12 @@ fn calibration_pages_show_unknown_values_without_a_summary() {
         assert_eq!(value, UNKNOWN, "DMP {label}");
     }
 
+    let attitude = info_rows(InfoPage::Attitude, &info);
+    assert_eq!(attitude[0].1, "Loaded");
+    for (label, value) in &attitude[1..] {
+        assert_eq!(value, UNKNOWN, "Attitude {label}");
+    }
+
     let curve = info_rows(InfoPage::MotorCurve, &info);
     assert_eq!(curve[10], ("Floor/scale".to_owned(), "Floor —  Scale —".to_owned()));
     for row in &curve[1..=4] {
@@ -1456,6 +1478,72 @@ fn calibration_pages_show_unknown_values_without_a_summary() {
             row.0
         );
     }
+}
+
+/// Test the Attitude page's status and stored zero in degrees at two decimals.
+#[test]
+fn attitude_page_shows_status_and_stored_zero() {
+    assert_eq!(
+        info_rows(InfoPage::Attitude, &sample_system_info()),
+        vec![
+            ("Status".to_owned(), "Loaded".to_owned()),
+            ("Pitch".to_owned(), "2.50 deg".to_owned()),
+            ("Roll".to_owned(), "-1.25 deg".to_owned()),
+        ]
+    );
+}
+
+/// Test that the Attitude page names Missing and Unknown and renders the
+/// existing unknown marker for an unread zero.
+#[test]
+fn attitude_page_shows_missing_and_unknown_values() {
+    let missing = SystemInfo {
+        attitude_calibration: CalibrationStatus::Missing,
+        calibration: CalibrationSummary::empty(),
+        ..sample_system_info()
+    };
+    assert_eq!(
+        info_rows(InfoPage::Attitude, &missing),
+        vec![
+            ("Status".to_owned(), "Missing".to_owned()),
+            ("Pitch".to_owned(), UNKNOWN.to_owned()),
+            ("Roll".to_owned(), UNKNOWN.to_owned()),
+        ]
+    );
+
+    let unknown = SystemInfo::new();
+    assert_eq!(
+        info_rows(InfoPage::Attitude, &unknown),
+        vec![
+            ("Status".to_owned(), "Unknown".to_owned()),
+            ("Pitch".to_owned(), UNKNOWN.to_owned()),
+            ("Roll".to_owned(), UNKNOWN.to_owned()),
+        ]
+    );
+}
+
+/// Test that Calibration lists Attitude and its page returns to the calibration
+/// submenu, which in turn returns to System Info.
+#[test]
+fn attitude_page_opens_and_back_returns_to_calibration_submenu() {
+    let mut ui = Ui::new();
+    tap_item(&mut ui, 0);
+    tap_item(&mut ui, 2);
+    assert_eq!(ui.screen(), Screen::SystemInfoCalibration);
+
+    let attitude_index = Screen::SystemInfoCalibration
+        .items()
+        .iter()
+        .position(|item| *item == Item::InfoPage(InfoPage::Attitude))
+        .expect("the calibration submenu lists Attitude");
+    tap_item(&mut ui, attitude_index);
+    assert_eq!(ui.screen(), Screen::InfoPage(InfoPage::Attitude));
+    assert_eq!(ui.title(), "Attitude");
+    tap(&mut ui, back_button_rect().center());
+    assert_eq!(ui.screen(), Screen::SystemInfoCalibration);
+
+    tap(&mut ui, back_button_rect().center());
+    assert_eq!(ui.screen(), Screen::SystemInfo);
 }
 
 /// The ten Power Steps of the mapping test's sweep, in percent.
@@ -1521,6 +1609,7 @@ fn calibration_summary_maps_a_symmetric_record() {
 
     assert_eq!(summary.dmp.snapshot_version, None);
     assert_eq!(summary.dmp.bias, None);
+    assert_eq!(summary.attitude_zero, CalibrationSummary::empty().attitude_zero);
 }
 
 /// Test that a measured scale fills the motor and distance parts, including the
@@ -1602,6 +1691,55 @@ fn calibration_summary_maps_dmp_words_and_version() {
     assert_eq!(cleared.dmp.bias, None);
 }
 
+/// Test the Attitude Zero part's version and stored tilt, and that an Attitude
+/// Zero-only update preserves the other calibration parts.
+#[test]
+fn calibration_summary_maps_attitude_zero_and_preserves_other_parts() {
+    let zero = AttitudeZero::from_tilt(2.5, -1.25);
+    let motor = symmetric_record(false);
+    let snapshot = DmpBiasSnapshot::new([1, 2, 3], [4, 5, 6], [7, 8, 9]);
+    let applied = CalibrationSummary::empty()
+        .with_motor_record(Some(&motor))
+        .with_dmp_snapshot(Some(&snapshot));
+
+    let saved = applied.with_attitude_zero(Some(&zero));
+    assert_eq!(saved.attitude_zero.record_version, Some(ATTITUDE_ZERO_FORMAT_VERSION));
+    assert_eq!(saved.attitude_zero.pitch_deg, Some(zero.pitch_deg()));
+    assert_eq!(saved.attitude_zero.roll_deg, Some(zero.roll_deg()));
+    assert!((saved.attitude_zero.pitch_deg.unwrap_or_default() - 2.5).abs() < 1e-4);
+    assert!((saved.attitude_zero.roll_deg.unwrap_or_default() + 1.25).abs() < 1e-4);
+    assert_eq!(saved.motor, applied.motor, "the motor part is preserved");
+    assert_eq!(saved.distance, applied.distance, "the distance part is preserved");
+    assert_eq!(saved.dmp, applied.dmp, "the DMP part is preserved");
+
+    let cleared = saved.with_attitude_zero(None);
+    assert_eq!(cleared.attitude_zero, CalibrationSummary::empty().attitude_zero);
+    assert_eq!(cleared.motor, saved.motor);
+    assert_eq!(cleared.distance, saved.distance);
+    assert_eq!(cleared.dmp, saved.dmp);
+}
+
+/// Test that motor, distance and DMP updates preserve the Attitude Zero part.
+#[test]
+fn other_calibration_updates_preserve_the_attitude_zero_part() {
+    let zero = AttitudeZero::from_tilt(1.5, -2.0);
+    let applied = CalibrationSummary::empty().with_attitude_zero(Some(&zero));
+    let expected = applied.attitude_zero;
+
+    let after_motor = applied.with_motor_record(Some(&symmetric_record(true)));
+    assert_eq!(after_motor.attitude_zero, expected);
+
+    let after_distance = applied.with_distance_record(Some(&symmetric_record(true)));
+    assert_eq!(after_distance.attitude_zero, expected);
+
+    let snapshot = DmpBiasSnapshot::new([1, 2, 3], [4, 5, 6], [7, 8, 9]);
+    let after_dmp = applied.with_dmp_snapshot(Some(&snapshot));
+    assert_eq!(after_dmp.attitude_zero, expected);
+
+    let cleared_dmp = after_dmp.with_dmp_snapshot(None);
+    assert_eq!(cleared_dmp.attitude_zero, expected);
+}
+
 /// Test that a neutral snapshot invents no measurement: every row is the
 /// unknown marker or a status label, and only the fixed Motor Curve table
 /// headers carry the tabulated powers.
@@ -1659,12 +1797,18 @@ fn calibration_section_opens_a_nested_menu() {
     assert_eq!(ui.title(), "Calibration");
     assert_eq!(
         labels(Screen::SystemInfoCalibration),
-        ["Motor Cal", "Motor Curve", "Distance", "DMP"]
+        ["Motor Cal", "Motor Curve", "Distance", "DMP", "Attitude"]
     );
 
     tap_item(&mut ui, 0);
     assert_eq!(ui.screen(), Screen::InfoPage(InfoPage::MotorCal));
     assert_eq!(ui.title(), "Motor Cal");
+    tap(&mut ui, back_button_rect().center());
+    assert_eq!(ui.screen(), Screen::SystemInfoCalibration);
+
+    tap_item(&mut ui, 4);
+    assert_eq!(ui.screen(), Screen::InfoPage(InfoPage::Attitude));
+    assert_eq!(ui.title(), "Attitude");
     tap(&mut ui, back_button_rect().center());
     assert_eq!(ui.screen(), Screen::SystemInfoCalibration);
 
@@ -2599,7 +2743,7 @@ fn the_six_axis_readout_has_five_rows_in_order() {
 
     let rows = readout.rows();
     let expected = [
-        "Euler yaw=12.3 pitch=-45.6 roll=78.9",
+        "Euler yaw=12.30 pitch=-45.60 roll=78.90",
         "Accel x=0.01 y=-0.02 z=1.00 g",
         "Gyro raw x=1.2 y=-3.4 z=5.6 dps",
         "Gyro cal x=-1.2 y=3.4 z=-5.6 dps",
@@ -4333,7 +4477,7 @@ fn the_nine_axis_readout_has_twelve_rows_in_order() {
 
     let rows = readout.rows();
     let expected = [
-        "Euler yaw=12.3 pitch=-45.6 roll=78.9",
+        "Euler yaw=12.30 pitch=-45.60 roll=78.90",
         "Accel x=0.01 y=-0.02 z=1.00 g",
         "Gyro raw x=1.2 y=-3.4 z=5.6 dps",
         "Gyro cal x=-1.2 y=3.4 z=-5.6 dps",
@@ -4527,7 +4671,7 @@ fn an_unavailable_magnetometer_falls_back_to_six_axis() {
     assert_eq!(readout.row_count(), 12);
 
     let rows = readout.rows();
-    assert_eq!(rows[0].as_str(), "Euler yaw=12.3 pitch=-45.6 roll=78.9");
+    assert_eq!(rows[0].as_str(), "Euler yaw=12.30 pitch=-45.60 roll=78.90");
     assert_eq!(rows[1].as_str(), "Accel x=-- y=-- z=-- g");
     assert_eq!(rows[2].as_str(), "Gyro raw x=-- y=-- z=-- dps");
     assert_eq!(rows[3].as_str(), "Gyro cal x=-- y=-- z=-- dps");
@@ -4554,9 +4698,10 @@ fn the_nine_axis_last_row_fits_inside_the_status_panel() {
 }
 
 /// Every Procedure the crate models.
-const ALL_PROCEDURES: [Procedure; 12] = [
+const ALL_PROCEDURES: [Procedure; 13] = [
     Procedure::MotorCalibration,
     Procedure::DmpCompassCalibration,
+    Procedure::Attitude,
     Procedure::DistanceCalibration,
     Procedure::CoastAndAvoid,
     Procedure::AttemptStraight,
@@ -4599,12 +4744,14 @@ fn the_dmp_compass_calibration_is_hands_on_and_listed_on_calibrate() {
     assert_eq!(Screen::Prompt.items(), []);
     assert_eq!(Screen::Prompt.title(), "Prompt");
 
-    // Calibrate lists Motor, DMP Mag and Distance; DMP Mag is listed nowhere else.
+    // Calibrate lists Motor, DMP Mag, Attitude and Distance; DMP Mag is listed
+    // nowhere else.
     assert_eq!(
         Screen::Calibrate.items(),
         [
             Item::Procedure(Procedure::MotorCalibration),
             Item::Procedure(Procedure::DmpCompassCalibration),
+            Item::Procedure(Procedure::Attitude),
             Item::Procedure(Procedure::DistanceCalibration),
         ]
         .as_slice()
@@ -4808,6 +4955,7 @@ fn the_hands_on_set_mirrors_the_firmware_availability_rule() {
     let hands_on = [
         Procedure::MotorCalibration,
         Procedure::DmpCompassCalibration,
+        Procedure::Attitude,
         Procedure::DistanceCalibration,
         Procedure::BasicMotor,
         Procedure::RangefinderTest,

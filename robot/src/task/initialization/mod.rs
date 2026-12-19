@@ -63,6 +63,16 @@ pub async fn handle_initialize() {
     ))
     .await;
 
+    // Request the Attitude Zero record from flash. Its response publishes the
+    // applied rotation and settles `attitude_cal_status`: Loaded, or NotAvailable
+    // for a missing/corrupt record (the identity correction). Missing Attitude
+    // Zero counts as a settled query and never blocks boot or any operation.
+    info!("Requesting attitude zero from flash");
+    flash_storage::send_flash_command(flash_storage::FlashCommand::GetData(
+        flash_storage::CalibrationKind::AttitudeZero,
+    ))
+    .await;
+
     // Note: initialization completes when calibration data arrives via events.
 }
 
@@ -89,6 +99,7 @@ pub async fn handle_calibration_data_loaded(kind: CalibrationKind, data: Option<
             });
             load_dmp_calibration(words).await;
         }
+        CalibrationKind::AttitudeZero => load_attitude_zero_calibration(data),
     }
 
     check_initialization_complete().await;
@@ -144,7 +155,24 @@ async fn report_motor_calibration(data: Option<CalibrationDataKind>) {
     }
 }
 
-/// Report the Distance Calibration scale the flash task already published.
+/// Report the Attitude Zero the flash task already loaded and published.
+///
+/// A missing, corrupt, truncated or wrong-version record arrives as `None`; the
+/// flash task has already published the identity correction, `NotAvailable` and
+/// a cleared summary, so this only names the boot outcome. The query still
+/// counts as settled, so boot and test-mode gates proceed promptly.
+fn load_attitude_zero_calibration(data: Option<CalibrationDataKind>) {
+    match data {
+        Some(CalibrationDataKind::AttitudeZero { pitch_deg, roll_deg }) => {
+            info!("Attitude zero loaded: pitch={} roll={}", pitch_deg, roll_deg);
+        }
+        _ => {
+            warn!("No valid attitude zero found — identity correction in force");
+        }
+    }
+}
+
+/// Report the distance calibration scale the flash task already published.
 ///
 /// The scale lives in the one Motor Calibration record, so the flash task read it
 /// with the record and published it to the calibration leaf. This function only
@@ -168,6 +196,7 @@ async fn check_initialization_complete() {
             info!("  Motor calibration: {:?}", state.motor_cal_status);
             info!("  Distance calibration: {:?}", state.distance_cal_status);
             info!("  DMP calibration: {:?}", state.dmp_cal_status);
+            info!("  Attitude zero: {:?}", state.attitude_cal_status);
             true
         } else {
             false

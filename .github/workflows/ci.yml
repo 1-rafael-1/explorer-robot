@@ -78,6 +78,9 @@ jobs:
       - name: Test dmp-cal (host)
         run: cargo test -p dmp-cal --features std --target x86_64-unknown-linux-gnu --tests
 
+      - name: Test attitude-cal (host)
+        run: cargo test -p attitude-cal --features std --target x86_64-unknown-linux-gnu --tests
+
       - name: Test touch-ui (host)
         run: cargo test -p touch-ui --features std --target x86_64-unknown-linux-gnu --tests
 

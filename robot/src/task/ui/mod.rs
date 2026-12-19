@@ -39,23 +39,26 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channe
 use embassy_time::{Duration, Instant, Ticker, Timer};
 use link_state::LinkPhase;
 use touch_ui::{
-    BasicMotorReadout, BasicMotorSummary, DRAG_RENDER_MS, DmpCalibrationSnapshot, Hit, ImuReadout, ImuReadoutKind,
-    Item, Procedure, PromptAction, RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, Readout,
-    ResetCause, ResetFlags, Screen, ScreenEntry, SensorState, StatusView, SystemInfo, TICK_MS, Ui, ValueFlow,
+    AttitudeCalibrationSnapshot, AttitudePromptAction, BasicMotorReadout, BasicMotorSummary, DRAG_RENDER_MS,
+    DmpCalibrationSnapshot, Hit, ImuReadout, ImuReadoutKind, Item, Procedure, PromptAction, PromptView,
+    RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, Readout, ResetCause, ResetFlags, Screen,
+    ScreenEntry, SensorState, StatusView, SystemInfo, TICK_MS, Ui, ValueFlow,
 };
 
 use crate::{
     resources::PanelResources,
     system::state::{
         activity::{self, Activity, Snapshot, Stage},
-        boot, calibration, dmp_cal, imu_test, link, motor_readout, perception, power, rangefinder as rangefinder_state,
-        rangefinder_test,
+        attitude_cal as attitude_cal_state, boot, calibration, dmp_cal, imu_test, link, motor_readout, perception,
+        power, rangefinder as rangefinder_state, rangefinder_test,
     },
     task::{
         autonomous_mode::{attempt_straight_line, coast_obstacle_avoid},
         drive::{
             InterruptKind,
-            calibration::{self as drive_calibration, distance::DistanceDecision, dmp as dmp_runner},
+            calibration::{
+                self as drive_calibration, attitude as attitude_runner, distance::DistanceDecision, dmp as dmp_runner,
+            },
         },
         io::panel::Panel,
         procedure::{self, Claim, ClaimKind, ClaimOrigin, ScreenKind, StartOutcome, StopOutcome},
@@ -518,6 +521,7 @@ async fn handle_activation(ui: &mut Ui, screen_before: Screen, value_before: i32
         (Screen::Status, Some(Hit::Back)) => activity::clear().await,
         (Screen::Status | Screen::Prompt, Some(Hit::Stop)) => stop_running(),
         (Screen::Prompt, Some(Hit::PromptAction(action))) => send_prompt_action(action),
+        (Screen::Prompt, Some(Hit::AttitudePromptAction(action))) => send_attitude_prompt_action(action),
         (Screen::Link, Some(Hit::LinkAction(action))) => request_link_action(action).await,
         _ => {}
     }
@@ -530,6 +534,15 @@ async fn handle_activation(ui: &mut Ui, screen_before: Screen, value_before: i32
 /// the queued action has no receiver.
 fn send_prompt_action(action: PromptAction) {
     dmp_runner::send_action(action.into());
+}
+
+/// Deliver an Attitude Zero Prompt action to the Attitude Zero runner.
+///
+/// The model reports the tap without acting on it; the runner owns what
+/// `Capture`, `Save` and `Redo` mean. A tap that arrives after the runner
+/// finished is harmless: the queued action has no receiver.
+fn send_attitude_prompt_action(action: AttitudePromptAction) {
+    attitude_runner::send_action(action.into());
 }
 
 /// Ask the Link Task to send one Bridge Control request.
@@ -565,6 +578,31 @@ async fn request_link_action(action: touch_ui::LinkAction) {
 /// re-test the DMP variant here.
 const fn is_prompt_procedure(procedure: Procedure) -> bool {
     matches!(procedure.destination(), Screen::Prompt)
+}
+
+/// The neutral Prompt frame a just-started Prompt Procedure opens with.
+///
+/// Only the two Prompt Procedures reach this: the Attitude Zero Calibration
+/// shows its Ready frame, and the DMP Compass Calibration shows its first
+/// Compass Step until the runner publishes the live snapshot.
+fn starting_prompt(procedure: Procedure) -> PromptView {
+    if matches!(procedure, Procedure::Attitude) {
+        AttitudeCalibrationSnapshot::starting().prompt_view()
+    } else {
+        DmpCalibrationSnapshot::starting().prompt_view()
+    }
+}
+
+/// The latest panel-only Prompt frame for a running Prompt Procedure, if any.
+///
+async fn current_prompt_view(procedure: Procedure) -> Option<PromptView> {
+    match procedure {
+        Procedure::Attitude => attitude_cal_state::snapshot()
+            .await
+            .map(|snapshot| snapshot.prompt_view()),
+        Procedure::DmpCompassCalibration => dmp_cal::snapshot().await.map(|snapshot| snapshot.prompt_view()),
+        _ => None,
+    }
 }
 
 /// Act on the menu entry the model activated.
@@ -603,9 +641,9 @@ async fn start_procedure(ui: &mut Ui, procedure: Procedure) {
         StartOutcome::Started(_) => {
             if is_prompt_procedure(procedure) {
                 // The runner fills in the live snapshot on its first tick; until
-                // then the Prompt shows the first Compass Step's instruction with
-                // placeholder values.
-                ui.show_prompt(DmpCalibrationSnapshot::starting().prompt_view());
+                // then the Prompt shows its starting frame with placeholder
+                // values.
+                ui.show_prompt(starting_prompt(procedure));
             } else {
                 let snapshot = activity::snapshot().await;
                 ui.show_status(status_view(&snapshot, None));
@@ -707,10 +745,9 @@ async fn hold_or_leave_calibration(ui: &mut Ui, generation: u32) {
     match snapshot.activity {
         Activity::Procedure(procedure) if procedure.is_calibration() => {
             if is_prompt_procedure(procedure) {
-                // This slice ends the movement ceremony with an explicit "not
-                // saved" result, so hold both terminal stages on the Result
-                // Report until the operator's Back dismisses it. Ticket 04 keeps
-                // the same contract for a saved or failed snapshot.
+                // A Prompt calibration holds both terminal stages on the Result
+                // Report until the operator's Back dismisses it; the Activity detail
+                // carries the saved/failed outcome.
                 ui.show_status(status_view(&snapshot, None));
             } else if matches!(procedure, Procedure::MotorCalibration)
                 && matches!(snapshot.stage, Stage::Complete | Stage::Failed)
@@ -911,14 +948,17 @@ async fn refresh_screens(ui: &mut Ui, last_activity: &mut Activity) -> bool {
 
 /// Open the screen a newly started Activity is followed onto.
 ///
-/// A DMP compass calibration guides the operator with the Prompt; every other
-/// Procedure and a Manual Drive use the shared running screen.
+/// A DMP compass or Attitude Zero calibration guides the operator with the
+/// Prompt; every other Procedure and a Manual Drive use the shared running
+/// screen.
 async fn follow_activity(ui: &mut Ui, snapshot: &Snapshot) -> bool {
-    if snapshot.procedure().is_some_and(is_prompt_procedure) {
-        let view = dmp_cal::snapshot()
+    if let Some(procedure) = snapshot.procedure()
+        && is_prompt_procedure(procedure)
+    {
+        let view = current_prompt_view(procedure)
             .await
-            .unwrap_or_else(DmpCalibrationSnapshot::starting);
-        return ui.show_prompt(view.prompt_view());
+            .unwrap_or_else(|| starting_prompt(procedure));
+        return ui.show_prompt(view);
     }
     ui.show_status(status_view(snapshot, None))
 }
@@ -978,16 +1018,21 @@ async fn refresh_running_screen(ui: &mut Ui, snapshot: &Snapshot) -> bool {
         return false;
     }
 
-    // A DMP compass calibration's live step, heading, accuracy and hint travel in
-    // the panel-only snapshot; the Prompt is refreshed from it on the same tick.
+    // A Prompt calibration's live status travels in its panel-only snapshot:
+    // the DMP compass calibration publishes its step, heading and hint, and the
+    // Attitude Zero Calibration publishes its live/captured Raw values and
+    // failure reason. The Prompt is refreshed from it on the same tick.
     if ui.screen() == Screen::Prompt {
-        if !snapshot.procedure().is_some_and(is_prompt_procedure) {
-            return false;
-        }
-        let Some(prompt) = dmp_cal::snapshot().await else {
+        let Some(procedure) = snapshot.procedure() else {
             return false;
         };
-        return ui.set_prompt(prompt.prompt_view());
+        if !is_prompt_procedure(procedure) {
+            return false;
+        }
+        let Some(prompt) = current_prompt_view(procedure).await else {
+            return false;
+        };
+        return ui.set_prompt(prompt);
     }
 
     if ui.screen() != Screen::Status {
@@ -1039,6 +1084,7 @@ async fn read_system_info() -> SystemInfo {
             state.calibration_summary,
         )
     };
+    let attitude = calibration::get_attitude_cal_status().await;
 
     let now_ms = Instant::now().as_millis();
     let sample_age_ms = battery.rail_sampled_at.map(|sampled_at| {
@@ -1071,6 +1117,7 @@ async fn read_system_info() -> SystemInfo {
         motor_calibration: calibration::ui_status(motor),
         distance_calibration: calibration::ui_status(distance),
         dmp_calibration: calibration::ui_status(dmp),
+        attitude_calibration: calibration::ui_status(attitude),
         calibration: calibration_summary,
         uptime_ms,
         reset_cause: ResetCause::from_flags(ResetFlags {

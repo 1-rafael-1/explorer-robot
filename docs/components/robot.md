@@ -184,6 +184,7 @@ cargo test -p coin-d6 --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p touch-async --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p lidar-cloud --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p touch-ui --features std --target x86_64-unknown-linux-gnu --tests
+cargo test -p attitude-cal --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p dmp-cal --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p motor-cal --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p motor-inrush-guard --features std --target x86_64-unknown-linux-gnu --tests

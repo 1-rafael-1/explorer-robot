@@ -197,9 +197,9 @@ impl Submenu {
 
 /// A unit of work the Panel can start.
 ///
-/// Twelve are modelled and all twelve are listed: motor, DMP compass and
-/// distance calibration; coast-and-avoid; the seven test modes beside the
-/// deferred attempt-straight.
+/// Thirteen are modelled: motor, DMP compass, Attitude Zero and distance
+/// calibration; coast-and-avoid; the seven test modes beside the deferred
+/// attempt-straight. Every one is listed on its submenu today.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Procedure {
     /// Calibrate: motor calibration, opening the running screen.
@@ -209,6 +209,14 @@ pub enum Procedure {
     /// The firmware Procedure guides the operator through the Compass Steps and
     /// publishes the panel-only [`crate::DmpCalibrationSnapshot`].
     DmpCompassCalibration,
+    /// Calibrate: Attitude Zero Calibration, opening the Prompt screen.
+    ///
+    /// The calibration's vocabulary title is **Attitude Zero Calibration**; its
+    /// short menu and header label is `Attitude` (ADR-0013). The Procedure is
+    /// hands-on and holds the one Active Claim; the firmware publishes the
+    /// panel-only [`crate::AttitudeCalibrationSnapshot`]. It is listed on the
+    /// Calibrate submenu.
+    Attitude,
     /// Calibrate: the distance-calibration value screen, after its drive step.
     DistanceCalibration,
     /// Drive Mode: coast-and-avoid, opening the running screen.
@@ -238,6 +246,7 @@ impl Procedure {
         match self {
             Self::MotorCalibration => "Motor",
             Self::DmpCompassCalibration => "DMP Mag",
+            Self::Attitude => "Attitude",
             Self::DistanceCalibration => "Distance",
             Self::CoastAndAvoid => "Coast & Avoid",
             Self::AttemptStraight => "Attempt Straight",
@@ -251,19 +260,32 @@ impl Procedure {
         }
     }
 
+    /// The human-facing title for this Procedure's running screen.
+    ///
+    /// The menu keeps the short [`Self::label`], while the Procedure's own header
+    /// uses the full calibration title where it differs (Attitude Zero
+    /// Calibration). Every other Procedure uses its label.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Attitude => "Attitude Zero Calibration",
+            _ => self.label(),
+        }
+    }
+
     /// The screen this Procedure opens.
     ///
     /// Distance calibration finishes its drive step before its value-entry screen
     /// opens, and the deferred attempt-straight is only a value screen. The DMP
-    /// compass calibration is guided prompt by prompt, so it opens
-    /// [`Screen::Prompt`]; every other Procedure opens the running
-    /// [`Screen::Status`].
+    /// compass calibration and the Attitude Zero Calibration are guided prompt by
+    /// prompt, so they open [`Screen::Prompt`]; every other Procedure opens the
+    /// running [`Screen::Status`].
     #[must_use]
     pub const fn destination(self) -> Screen {
         match self {
             Self::DistanceCalibration => Screen::ValueEntry(ValueFlow::DistanceCalibration),
             Self::AttemptStraight => Screen::ValueEntry(ValueFlow::AttemptStraight),
-            Self::DmpCompassCalibration => Screen::Prompt,
+            Self::DmpCompassCalibration | Self::Attitude => Screen::Prompt,
             Self::MotorCalibration
             | Self::CoastAndAvoid
             | Self::BasicMotor
@@ -285,7 +307,9 @@ impl Procedure {
     #[must_use]
     pub const fn parent(self) -> Option<Screen> {
         match self {
-            Self::MotorCalibration | Self::DmpCompassCalibration | Self::DistanceCalibration => Some(Screen::Calibrate),
+            Self::MotorCalibration | Self::DmpCompassCalibration | Self::Attitude | Self::DistanceCalibration => {
+                Some(Screen::Calibrate)
+            }
             Self::CoastAndAvoid | Self::AttemptStraight => Some(Screen::DriveMode),
             Self::BasicMotor | Self::Turns | Self::StraightDrive | Self::ArcDrive | Self::Imu6Axis | Self::Imu9Axis => {
                 Some(Screen::TestMode)
@@ -313,7 +337,7 @@ impl Procedure {
     pub const fn is_calibration(self) -> bool {
         matches!(
             self,
-            Self::MotorCalibration | Self::DmpCompassCalibration | Self::DistanceCalibration
+            Self::MotorCalibration | Self::DmpCompassCalibration | Self::Attitude | Self::DistanceCalibration
         )
     }
 
@@ -323,14 +347,16 @@ impl Procedure {
     /// This is the firmware's one availability rule
     /// (`procedure::is_startable(_, ClaimOrigin::Remote)`), which reads this set
     /// rather than keeping a second copy: motor, DMP compass and distance
-    /// calibration, the basic-motor test, the Rangefinder Test and
-    /// attempt-straight. A Procedure left out of this set is Remote-startable.
+    /// calibration, the Attitude Zero Calibration, the basic-motor test, the
+    /// Rangefinder Test and attempt-straight. A Procedure left out of this set is
+    /// Remote-startable.
     #[must_use]
     pub const fn is_hands_on(self) -> bool {
         matches!(
             self,
             Self::MotorCalibration
                 | Self::DmpCompassCalibration
+                | Self::Attitude
                 | Self::DistanceCalibration
                 | Self::BasicMotor
                 | Self::RangefinderTest
@@ -410,11 +436,12 @@ const MAIN_MENU_ITEMS: [Item; 5] = [
 
 /// The Calibrate submenu's entries, in display order.
 ///
-/// `DMP Mag` is the only magnetometer calibration. `Distance` keeps its place
-/// at the end.
-const CALIBRATE_ITEMS: [Item; 3] = [
+/// `DMP Mag` is the only magnetometer calibration. `Attitude` is the Attitude
+/// Zero Calibration and `Distance` keeps its place at the end.
+const CALIBRATE_ITEMS: [Item; 4] = [
     Item::Procedure(Procedure::MotorCalibration),
     Item::Procedure(Procedure::DmpCompassCalibration),
+    Item::Procedure(Procedure::Attitude),
     Item::Procedure(Procedure::DistanceCalibration),
 ];
 
@@ -449,11 +476,12 @@ const INFO_SECTION_ITEMS: [Item; 5] = [
 ];
 
 /// The System Info calibration submenu's entries, in display order.
-const INFO_CALIBRATION_ITEMS: [Item; 4] = [
+const INFO_CALIBRATION_ITEMS: [Item; 5] = [
     Item::InfoPage(InfoPage::MotorCal),
     Item::InfoPage(InfoPage::MotorCurve),
     Item::InfoPage(InfoPage::Distance),
     Item::InfoPage(InfoPage::Dmp),
+    Item::InfoPage(InfoPage::Attitude),
 ];
 
 /// Which menu screen the UI is showing.
@@ -474,8 +502,8 @@ pub enum Screen {
     SystemInfo,
     /// The System Info calibration submenu.
     ///
-    /// It lists Motor Cal, Motor Curve, Distance and DMP; each opens a detail
-    /// page whose Back returns here.
+    /// It lists Motor Cal, Motor Curve, Distance, DMP and Attitude; each opens a
+    /// detail page whose Back returns here.
     SystemInfoCalibration,
     /// A full, non-scrolling System Info detail page.
     InfoPage(InfoPage),
@@ -732,7 +760,7 @@ impl StatusView {
     #[must_use]
     pub const fn for_procedure(procedure: Procedure, body: &'static str) -> Self {
         Self {
-            title: procedure.label(),
+            title: procedure.title(),
             body,
             text_body: None,
             readout: None,
@@ -804,6 +832,21 @@ impl StatusView {
     }
 }
 
+/// The Attitude Zero prompt action availability.
+///
+/// `Capture` and `Save` share the prompt's primary action slot and never coexist:
+/// Ready offers Capture, Captured offers Save and Redo, and a failure or rejection
+/// offers Redo. A disabled action is neither drawn nor hittable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttitudePromptActions {
+    /// Whether the Capture action is available.
+    pub capture: bool,
+    /// Whether the Save action is available.
+    pub save: bool,
+    /// Whether the Redo action is available.
+    pub redo: bool,
+}
+
 /// The neutral content of a guided prompt screen.
 ///
 /// A DMP Compass Calibration maps its current Compass Step or Compass Check onto
@@ -813,6 +856,10 @@ impl StatusView {
 /// fixed-capacity [`TextBuf`] (so the model never allocates and stays `Copy`), the
 /// optional percent progress, the availability of the Done and Redo actions, and
 /// the screen Stop returns to. The header always offers Stop.
+///
+/// An Attitude Zero Calibration uses the same surface with its own Capture, Save
+/// and Redo action set ([`Self::with_attitude_actions`]); its Done/Redo flags stay
+/// disabled so the two action sets cannot overlap.
 ///
 /// The status line is deliberately one line: the fixed-capacity buffer and the
 /// single-line layout are the established pattern, so instructions stay short and
@@ -833,6 +880,8 @@ pub struct PromptView {
     /// Whether the Redo action is available. It is offered only on the final
     /// Compass Checks, and a disabled Redo is neither drawn nor hittable.
     pub redo: bool,
+    /// The Attitude Zero action set, or `None` when this is a Done/Redo prompt.
+    attitude: Option<AttitudePromptActions>,
     /// The screen the header Stop returns to.
     pub parent: Screen,
 }
@@ -849,6 +898,7 @@ impl PromptView {
             progress: None,
             done: true,
             redo: false,
+            attitude: None,
             parent,
         }
     }
@@ -861,7 +911,7 @@ impl PromptView {
     /// parent is rooted at the Main Menu.
     #[must_use]
     pub const fn for_procedure(procedure: Procedure, instruction: &'static str) -> Self {
-        Self::new(procedure.label(), instruction, procedure.landing_screen())
+        Self::new(procedure.title(), instruction, procedure.landing_screen())
     }
 
     /// Give the prompt its runtime-formatted status line.
@@ -889,5 +939,26 @@ impl PromptView {
     #[must_use]
     pub const fn with_redo(self) -> Self {
         Self { redo: true, ..self }
+    }
+
+    /// Replace the Done/Redo action set with the Attitude Zero action set.
+    ///
+    /// A prompt with attitude actions never offers Done or Redo through the DMP
+    /// action set: its header still offers Stop and its own Capture, Save and
+    /// Redo actions are hit-tested and drawn from `actions`.
+    #[must_use]
+    pub const fn with_attitude_actions(self, actions: AttitudePromptActions) -> Self {
+        Self {
+            done: false,
+            redo: false,
+            attitude: Some(actions),
+            ..self
+        }
+    }
+
+    /// The Attitude Zero action availability, or `None` for a Done/Redo prompt.
+    #[must_use]
+    pub const fn attitude_actions(&self) -> Option<AttitudePromptActions> {
+        self.attitude
     }
 }

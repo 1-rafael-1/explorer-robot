@@ -24,6 +24,14 @@
 //! readings stop, and the panel-only snapshot is cleared. A Stop or a terminal
 //! failure restores the last saved DMP Bias Snapshot to the DMP when flash holds
 //! one, and never writes flash.
+//!
+//! # Provisional
+//!
+//! This DMP Compass Calibration and the nine-axis calibration branch are
+//! provisional and expected to change when the magnetometer/nine-axis work is
+//! revisited (ADR-0065). **Attitude Zero** is a separate calibration with its
+//! own Procedure, record and rotation; integration or deduplication of the two
+//! flat-still captures is deferred.
 
 use defmt::{info, warn};
 use dmp_cal::{

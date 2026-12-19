@@ -10,6 +10,13 @@
 //!
 //! The screen still reads its phase from the activity state. ICM-20948
 //! communicates over SPI.
+//!
+//! # Provisional
+//!
+//! The nine-axis calibration/test branch is provisional and expected to change
+//! when the magnetometer/nine-axis work is revisited (ADR-0065). **Attitude
+//! Zero** is separate from this branch; integration or deduplication of the
+//! shared flat-still capture is deferred.
 
 use defmt::{debug, error};
 use embassy_executor::Spawner;

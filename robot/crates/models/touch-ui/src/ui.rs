@@ -20,7 +20,7 @@ use crate::{
         cancel_button_rect, list_top, max_scroll_for, menu_item_rect, nudge_minus_rect, nudge_plus_rect,
         save_button_rect, slider_touch_rect, slider_value,
     },
-    hit::{HeaderAction, Hit, link_action_hit, prompt_action_hit},
+    hit::{HeaderAction, Hit, attitude_prompt_action_hit, link_action_hit, prompt_action_hit},
     palette, radar,
     screens::{Item, PromptView, Screen, StatusView, ValueFlow},
     sensor::SensorState,
@@ -454,10 +454,13 @@ impl Ui {
         if self.screen == Screen::Link {
             return link_action_hit(p).map(Hit::LinkAction);
         }
-        // A prompt screen's Done/Redo actions come after the header Stop, so a
-        // tap can never be confused with the header action. A disabled action is
-        // not hittable.
+        // A prompt screen's actions come after the header Stop, so a tap can
+        // never be confused with the header action. A disabled action is not
+        // hittable. Attitude Zero uses its own Capture/Save/Redo action set.
         if self.screen == Screen::Prompt {
+            if let Some(actions) = self.prompt.attitude_actions() {
+                return attitude_prompt_action_hit(p, actions).map(Hit::AttitudePromptAction);
+            }
             return prompt_action_hit(p, self.prompt.done, self.prompt.redo).map(Hit::PromptAction);
         }
         // Items scrolled above the list top must not be reachable through the
@@ -690,7 +693,7 @@ impl Ui {
             // A Link action and a prompt action are reported to the firmware
             // through last_activation; the model itself changes nothing on the
             // tap.
-            Hit::Slider | Hit::LinkAction(_) | Hit::PromptAction(_) => false,
+            Hit::Slider | Hit::LinkAction(_) | Hit::PromptAction(_) | Hit::AttitudePromptAction(_) => false,
         }
     }
 
