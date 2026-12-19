@@ -82,8 +82,7 @@ cycle) and extends ADR-0056 (the corrected verification uses the pair curve).
   implemented and HIL-tested on 2026-11-22: it reduced the in-boot maximum to
   1.3–1.5 %, but the refined table measured 3.8–6.6 % after a fresh boot, worse
   than the base curve's 1.6–2.9 %. The static refinement overfits one thermal
-  state and was reverted; the evidence is in
-  `.scratch/motor-calibration/issues/10-corrected-command-refinement.md`.
+  state and was reverted.
 - The test still uses one measurement engine (`run_sweep` with a `SweepMode`) and
   the `motor-cal` verification model, so the test and the bench cannot drift
   apart.

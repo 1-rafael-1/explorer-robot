@@ -35,6 +35,8 @@
 //!   maps onto and the two-column formatting the panel draws.
 //! - [`dmp_cal`] holds the neutral DMP Compass Calibration snapshot the firmware
 //!   maps onto, its status line, and the Prompt view it builds.
+//! - [`attitude_cal`] holds the neutral Attitude Zero Calibration snapshot the
+//!   firmware maps onto, its status line, and the Prompt view it builds.
 //! - [`sensor`] holds the neutral sensor lifecycle state the Room Scan caption
 //!   shows.
 //! - [`radar`] holds the Room Scan radar widget, fed by a neutral 360-slot
@@ -64,6 +66,7 @@
     clippy::cast_precision_loss
 )]
 
+pub mod attitude_cal;
 pub mod basic_motor;
 pub mod buffer;
 pub mod calibration;
@@ -81,21 +84,24 @@ pub mod system_info;
 pub mod ui;
 pub mod widgets;
 
+pub use attitude_cal::{AttitudeCalibrationSnapshot, AttitudeCalibrationState, AttitudeFailure};
 pub use basic_motor::{
     BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, CorrectedCheck, CorrectedMax, Correction,
     Direction, StepIndex, SummaryRow, SummaryStatus, TestLeg, Track,
 };
 pub use calibration::{
-    CALIBRATION_LEGS, CALIBRATION_POINTS, CalibrationSummary, DistanceCalibrationSummary, DmpBiasSummary,
-    MotorCalibrationSummary,
+    AttitudeZeroSummary, CALIBRATION_LEGS, CALIBRATION_POINTS, CalibrationSummary, DistanceCalibrationSummary,
+    DmpBiasSummary, MotorCalibrationSummary,
 };
 pub use dmp_cal::{DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint};
 pub use embedded_graphics;
-pub use hit::{HeaderAction, Hit, LinkAction, PromptAction};
+pub use hit::{AttitudePromptAction, HeaderAction, Hit, LinkAction, PromptAction};
 pub use imu::{Euler, ImuHealth, ImuReadout, ImuReadoutKind, MagDiagnostics, Vector3};
 pub use info_page::{InfoPage, InfoRow, InfoRows, InfoSection, UNKNOWN};
 pub use rangefinder::{FloorState, ProtectionState, RangeStatusName, RangefinderTestReadout, SensorReadout};
-pub use screens::{Item, Procedure, PromptView, Readout, Screen, ScreenEntry, StatusView, Submenu, ValueFlow};
+pub use screens::{
+    AttitudePromptActions, Item, Procedure, PromptView, Readout, Screen, ScreenEntry, StatusView, Submenu, ValueFlow,
+};
 pub use sensor::SensorState;
 pub use system_info::{
     BuildIdentity, CalibrationStatus, RangefinderPairSummary, RangefinderSensorSummary, ResetCause, ResetFlags,

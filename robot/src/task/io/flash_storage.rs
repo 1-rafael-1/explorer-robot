@@ -2,13 +2,15 @@
 //!
 //! This module provides a task that manages storing and retrieving calibration data
 //! to/from flash memory using the `sequential-storage` crate. It handles motor
-//! calibration, distance calibration, and the DMP Bias Snapshot.
+//! calibration, distance calibration, the DMP Bias Snapshot, and the Attitude
+//! Zero.
 //!
 //! The data is stored in the `FLASH_STORAGE` section of flash memory defined in
 //! `memory.x` (last 8 KB = 2 sectors of 4 KB each).
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use attitude_cal::{ATTITUDE_ZERO_ENCODED_LEN, AttitudeZero};
 use defmt::{debug, error, info, warn};
 use dmp_cal::{DMP_BIAS_ENCODED_LEN, DmpBiasSnapshot};
 use embassy_futures::select::{Either, select};
@@ -68,6 +70,25 @@ static MOTOR_CURVE_SAVE_SEQ: AtomicU32 = AtomicU32::new(0);
 /// not change the leaf behind the caller's back.
 static MOTOR_CURVE_SAVE_ACTIVE: AtomicU32 = AtomicU32::new(0);
 
+/// Reply slot for one in-flight Attitude Zero save.
+///
+/// Capacity one and one writer match the Motor Calibration reply: a late answer
+/// to a timed-out request is dropped, and the next save drains it before
+/// dispatching its own command. Each reply carries the save's sequence number so
+/// a stale answer can never be mistaken for the current request.
+static ATTITUDE_ZERO_SAVE_REPLY: Channel<CriticalSectionRawMutex, (u32, Result<(), &'static str>), 1> = Channel::new();
+
+/// The sequence number of the most recent Attitude Zero save.
+static ATTITUDE_ZERO_SAVE_SEQ: AtomicU32 = AtomicU32::new(0);
+
+/// The sequence of the Attitude Zero save whose caller is still waiting, or `0`
+/// for none.
+///
+/// The flash task publishes the applied rotation and summary only when this
+/// still matches the command's sequence, so a save that completed after its
+/// caller timed out does not change the leaf behind the caller's back.
+static ATTITUDE_ZERO_SAVE_ACTIVE: AtomicU32 = AtomicU32::new(0);
+
 /// How long [`save_dmp_bias`] waits for the flash task before reporting failure.
 ///
 /// A save erases and rewrites up to one 4 KB sector, which is well under this;
@@ -80,6 +101,13 @@ const DMP_BIAS_SAVE_TIMEOUT_MS: u64 = 5_000;
 /// The record is one atomic `store_item` over the same 4 KB sector, so the bound
 /// and its reasoning match the DMP bias save.
 const MOTOR_CURVE_SAVE_TIMEOUT_MS: u64 = 5_000;
+
+/// How long [`save_attitude_zero`] waits for the flash task before reporting
+/// failure.
+///
+/// The record is one atomic `store_item` over the same 4 KB sector, so the bound
+/// and its reasoning match the DMP bias save.
+const ATTITUDE_ZERO_SAVE_TIMEOUT_MS: u64 = 5_000;
 
 /// The last durable DMP Bias Snapshot, managed by the `flash_storage` task only.
 ///
@@ -203,6 +231,75 @@ pub async fn save_motor_curve(record: MotorCalibrationRecord) -> Result<(), Moto
     }
 }
 
+/// Save an Attitude Zero correction and report what flash did with it.
+///
+/// [`send_flash_command`] only enqueues the write, so a caller that returns on
+/// the enqueue reports success before persistence has happened. This waits for
+/// the task's answer, matching it to this save's sequence number: `Ok(())` once
+/// `store_item` succeeded, and an error when the write failed, the command could
+/// not be enqueued, or the task did not answer within
+/// [`ATTITUDE_ZERO_SAVE_TIMEOUT_MS`].
+///
+/// A timeout is deliberately ambiguous: the task never published the rotation, so
+/// the applied correction is unchanged, but the write may still complete after
+/// the deadline, so a reboot may load it. Only
+/// [`AttitudeZeroSaveError::QueueFull`] and
+/// [`AttitudeZeroSaveError::WriteFailed`] prove nothing was written.
+///
+/// The write is one atomic `store_item` once dispatched: it cannot be
+/// interrupted, so a caller that wants to honour a Stop must check for it before
+/// calling this.
+///
+/// # Errors
+///
+/// Returns [`AttitudeZeroSaveError::WriteFailed`] when the task reports a failed
+/// write, [`AttitudeZeroSaveError::QueueFull`] when the command could not be
+/// enqueued, or [`AttitudeZeroSaveError::TimedOut`] when the deadline passes
+/// first.
+pub async fn save_attitude_zero(zero: AttitudeZero) -> Result<(), AttitudeZeroSaveError> {
+    // Allocate a sequence no earlier reply can carry, avoiding zero (the "none"
+    // sentinel for the active slot).
+    let seq = ATTITUDE_ZERO_SAVE_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    let seq = if seq == 0 {
+        ATTITUDE_ZERO_SAVE_SEQ.store(1, Ordering::Relaxed);
+        1
+    } else {
+        seq
+    };
+    ATTITUDE_ZERO_SAVE_ACTIVE.store(seq, Ordering::Relaxed);
+
+    // A late answer to an earlier request must not be mistaken for this one.
+    while ATTITUDE_ZERO_SAVE_REPLY.try_receive().is_ok() {}
+
+    if FLASH_COMMAND_CHANNEL
+        .try_send(FlashCommand::SaveAttitudeZero(AttitudeZeroPayload(zero), seq))
+        .is_err()
+    {
+        ATTITUDE_ZERO_SAVE_ACTIVE.store(0, Ordering::Relaxed);
+        warn!("Attitude zero save dropped — flash command queue full");
+        return Err(AttitudeZeroSaveError::QueueFull);
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(ATTITUDE_ZERO_SAVE_TIMEOUT_MS);
+    loop {
+        match select(ATTITUDE_ZERO_SAVE_REPLY.receive(), Timer::at(deadline)).await {
+            Either::First((reply_seq, result)) => {
+                if reply_seq != seq {
+                    // A stale answer: discard it and keep waiting for ours.
+                    continue;
+                }
+                ATTITUDE_ZERO_SAVE_ACTIVE.store(0, Ordering::Relaxed);
+                return result.map_err(|_| AttitudeZeroSaveError::WriteFailed);
+            }
+            Either::Second(()) => {
+                ATTITUDE_ZERO_SAVE_ACTIVE.store(0, Ordering::Relaxed);
+                warn!("Attitude zero save timed out after {}ms", ATTITUDE_ZERO_SAVE_TIMEOUT_MS);
+                return Err(AttitudeZeroSaveError::TimedOut);
+            }
+        }
+    }
+}
+
 /// Why [`save_motor_curve`] did not confirm the write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
 pub enum MotorCurveSaveError {
@@ -216,6 +313,29 @@ pub enum MotorCurveSaveError {
 
 impl MotorCurveSaveError {
     /// A short, operator-facing reason for the log and Result Report footer.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::QueueFull => "flash command queue full",
+            Self::WriteFailed => "flash write failed",
+            Self::TimedOut => "save timed out",
+        }
+    }
+}
+
+/// Why [`save_attitude_zero`] did not confirm the write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
+pub enum AttitudeZeroSaveError {
+    /// The command could not be enqueued: the flash command queue was full.
+    QueueFull,
+    /// The flash task reported that `store_item` failed.
+    WriteFailed,
+    /// The task did not answer before [`ATTITUDE_ZERO_SAVE_TIMEOUT_MS`].
+    TimedOut,
+}
+
+impl AttitudeZeroSaveError {
+    /// A short, operator-facing reason for the log and Result Report.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -242,6 +362,11 @@ pub enum CalibrationKind {
     Distance,
     /// DMP Bias Snapshot.
     DmpBias,
+    /// Attitude Zero record.
+    ///
+    /// Internal boot-load kind only: it is never mapped to a wire calibration
+    /// kind, and the Remote does not see the Attitude Zero boot load.
+    AttitudeZero,
 }
 
 /// Calibration data variants.
@@ -260,6 +385,14 @@ pub enum CalibrationDataKind {
     Distance(f32),
     /// DMP Bias Snapshot (nine raw bias words).
     DmpBias(DmpBiasWords),
+    /// A valid Attitude Zero record was loaded, carrying its stored pitch and
+    /// roll in degrees for the boot report.
+    AttitudeZero {
+        /// The stored zero's pitch, in degrees.
+        pitch_deg: f32,
+        /// The stored zero's roll, in degrees.
+        roll_deg: f32,
+    },
 }
 
 /// Identity of the Motor Calibration Curve record that was loaded.
@@ -302,6 +435,15 @@ pub enum FlashCommand {
     /// and a fresh robot gets a scale-only record (no curve).
     SaveDistanceScale(DistanceScale),
 
+    /// Save an Attitude Zero correction and publish it as the applied rotation.
+    ///
+    /// The Attitude Zero Procedure is the only writer; the storage plumbing lives
+    /// here so the record and key are versioned and checksummed in one place.
+    /// `u32` is the save's sequence: the task publishes the rotation, status and
+    /// summary only while that sequence is still the active one, and answers
+    /// [`save_attitude_zero`] with `Ok(())` only after `store_item` succeeded.
+    SaveAttitudeZero(AttitudeZeroPayload, u32),
+
     /// Request calibration data (responds via event).
     GetData(CalibrationKind),
 }
@@ -313,6 +455,7 @@ impl FlashCommand {
             Self::SaveDmpBias(_) => "SaveDmpBias",
             Self::SaveMotorCurve(..) => "SaveMotorCurve",
             Self::SaveDistanceScale(_) => "SaveDistanceScale",
+            Self::SaveAttitudeZero(..) => "SaveAttitudeZero",
             Self::GetData(_) => "GetData",
         }
     }
@@ -377,6 +520,8 @@ enum StorageKey {
     DmpBias = 3,
     /// The versioned, checksummed Motor Calibration Curve record.
     MotorCurve = 4,
+    /// The versioned, checksummed Attitude Zero record.
+    AttitudeZero = 5,
 }
 
 impl Key for StorageKey {
@@ -401,6 +546,7 @@ impl Key for StorageKey {
             2 => Ok((Self::ImuFlags, 1)),
             3 => Ok((Self::DmpBias, 1)),
             4 => Ok((Self::MotorCurve, 1)),
+            5 => Ok((Self::AttitudeZero, 1)),
             _ => Err(SerializationError::InvalidFormat),
         }
     }
@@ -436,6 +582,46 @@ impl Value<'_> for MotorCalibrationPayload {
     {
         let record = MotorCalibrationRecord::decode(buffer).map_err(|_| SerializationError::InvalidFormat)?;
         Ok((Self(record), RECORD_ENCODED_LEN))
+    }
+}
+
+// ── Value impl for the Attitude Zero record ──────────────────────────────────────
+
+/// An Attitude Zero correction as it crosses the task boundary and is stored in
+/// flash.
+///
+/// The firmware-local newtype exists because `sequential-storage`'s `Value`
+/// trait is foreign to both `attitude-cal` and this crate (the orphan rule).
+/// Encoding and validation stay in the model: [`Value::serialize_into`]
+/// delegates to [`AttitudeZero::encode`] and [`Value::deserialize_from`] to
+/// [`AttitudeZero::decode`], so the stored bytes are the versioned, checksummed
+/// payload rather than a firmware-specific layout.
+#[derive(Debug, Clone, Copy)]
+pub struct AttitudeZeroPayload(
+    /// The correction to store or the correction that was loaded.
+    pub AttitudeZero,
+);
+
+impl Value<'_> for AttitudeZeroPayload {
+    fn serialize_into(&self, buffer: &mut [u8]) -> Result<usize, SerializationError> {
+        if buffer.len() < ATTITUDE_ZERO_ENCODED_LEN {
+            return Err(SerializationError::BufferTooSmall);
+        }
+        let encoded = self.0.encode();
+        buffer[..ATTITUDE_ZERO_ENCODED_LEN].copy_from_slice(&encoded);
+        Ok(ATTITUDE_ZERO_ENCODED_LEN)
+    }
+
+    fn deserialize_from(buffer: &[u8]) -> Result<(Self, usize), SerializationError>
+    where
+        Self: Sized,
+    {
+        if buffer.len() < ATTITUDE_ZERO_ENCODED_LEN {
+            return Err(SerializationError::BufferTooSmall);
+        }
+        let zero = AttitudeZero::decode(&buffer[..ATTITUDE_ZERO_ENCODED_LEN])
+            .map_err(|_| SerializationError::InvalidFormat)?;
+        Ok((Self(zero), ATTITUDE_ZERO_ENCODED_LEN))
     }
 }
 
@@ -518,6 +704,12 @@ async fn publish_dmp_summary(words: Option<DmpBiasWords>) {
     let snapshot = words.map(DmpBiasSnapshot::from);
     let current = calibration::get_calibration_summary().await;
     calibration::set_calibration_summary(current.with_dmp_snapshot(snapshot.as_ref())).await;
+}
+
+/// Publish the Attitude Zero summary part for `zero`, or clear it.
+async fn publish_attitude_zero_summary(zero: Option<&AttitudeZero>) {
+    let current = calibration::get_calibration_summary().await;
+    calibration::set_calibration_summary(current.with_attitude_zero(zero)).await;
 }
 
 // ── Flash storage task ──────────────────────────────────────────────────────────
@@ -682,6 +874,47 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                         }
                     }
                 }
+                CalibrationKind::AttitudeZero => {
+                    info!("Loading attitude zero from flash...");
+                    match storage
+                        .fetch_item::<AttitudeZeroPayload>(&mut data_buffer, &StorageKey::AttitudeZero)
+                        .await
+                    {
+                        Ok(Some(payload)) => {
+                            let zero = payload.0;
+                            info!(
+                                "Attitude zero loaded: pitch={} roll={}",
+                                zero.pitch_deg(),
+                                zero.roll_deg()
+                            );
+                            calibration::set_attitude_zero(Some(&zero)).await;
+                            publish_attitude_zero_summary(Some(&zero)).await;
+                            raise_event(Events::CalibrationDataLoaded(
+                                CalibrationKind::AttitudeZero,
+                                Some(CalibrationDataKind::AttitudeZero {
+                                    pitch_deg: zero.pitch_deg(),
+                                    roll_deg: zero.roll_deg(),
+                                }),
+                            ))
+                            .await;
+                        }
+                        Ok(None) => {
+                            warn!("No attitude zero record found in flash — attitude zero missing");
+                            calibration::set_attitude_zero(None).await;
+                            publish_attitude_zero_summary(None).await;
+                            raise_event(Events::CalibrationDataLoaded(CalibrationKind::AttitudeZero, None)).await;
+                        }
+                        Err(e) => {
+                            warn!(
+                                "Attitude zero record rejected (corrupt, truncated or wrong version): {}",
+                                defmt::Debug2Format(&e)
+                            );
+                            calibration::set_attitude_zero(None).await;
+                            publish_attitude_zero_summary(None).await;
+                            raise_event(Events::CalibrationDataLoaded(CalibrationKind::AttitudeZero, None)).await;
+                        }
+                    }
+                }
             },
 
             FlashCommand::SaveDmpBias(words) => {
@@ -796,6 +1029,45 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                     }
                     Err(e) => {
                         error!("Failed to save distance calibration: {}", defmt::Debug2Format(&e));
+                    }
+                }
+            }
+
+            FlashCommand::SaveAttitudeZero(payload, seq) => {
+                info!("Saving attitude zero to flash...");
+
+                match storage
+                    .store_item(&mut data_buffer, &StorageKey::AttitudeZero, &payload)
+                    .await
+                {
+                    Ok(()) => {
+                        // Publish only once flash holds the record and the caller is
+                        // still waiting, so a failed or timed-out save leaves the
+                        // previous applied rotation and summary in force. The reply
+                        // below is the save confirmation.
+                        if ATTITUDE_ZERO_SAVE_ACTIVE.load(Ordering::Relaxed) == seq {
+                            calibration::set_attitude_zero(Some(&payload.0)).await;
+                            publish_attitude_zero_summary(Some(&payload.0)).await;
+                            info!("Attitude zero saved successfully");
+                        } else {
+                            info!("Attitude zero saved to flash but the caller is gone; applied rotation unchanged");
+                        }
+                        if ATTITUDE_ZERO_SAVE_REPLY.try_send((seq, Ok(()))).is_err() {
+                            warn!("Attitude zero save result dropped — no waiter");
+                        }
+                    }
+                    Err(e) => {
+                        error!("Failed to save attitude zero: {}", defmt::Debug2Format(&e));
+                        // Do not publish: the previous Attitude Zero is still the
+                        // durable one. A full reply slot drops the answer rather
+                        // than wedging the task; the caller reports its bounded
+                        // timeout.
+                        if ATTITUDE_ZERO_SAVE_REPLY
+                            .try_send((seq, Err("flash write failed")))
+                            .is_err()
+                        {
+                            warn!("Attitude zero save result dropped — no waiter");
+                        }
                     }
                 }
             }

@@ -1,9 +1,8 @@
 //! Host-side integration tests for the `motor-cal` Motor Calibration Curve.
 //!
 //! Every assertion is made through the crate's public API. The expected values
-//! are worked examples from `.scratch/motor-calibration/precision-diagnosis.md`
-//! and `.scratch/motor-calibration/spec.md` — literal commands and corrections —
-//! never a re-run of the derivation the crate does.
+//! are worked examples from the Motor Calibration contract — literal commands
+//! and corrections — never a re-run of the derivation the crate does.
 
 use motor_cal::{
     CurveCommand, CurveError, Direction, EncoderSample, InvalidReason, LegPoint, MEASUREMENT_WINDOW_MS,

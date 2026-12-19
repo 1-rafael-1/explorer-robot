@@ -328,8 +328,7 @@ can show a low-power knee residual near 3 %. A static corrected-command
 refinement was tried and HIL-tested on 2026-11-22: it reached 1.3–1.5 % in the
 calibration boot but measured 3.8–6.6 % after a fresh boot, so it was reverted.
 The base curve is the more robust static estimate; the cross-boot floor needs
-closed-loop trim. Evidence:
-`.scratch/motor-calibration/issues/10-corrected-command-refinement.md`.
+closed-loop trim.
 
 A `Corr max` of `--` means the corrected pass produced no usable gated point, or
 one of the two repeats for a gated point did not show sustained motion; the log
@@ -495,6 +494,6 @@ and stay. Before committing other changes:
   `Corr max` footer (or the `bench-precision:` regression) for the corrected
   residual; the `Raw spread` line includes forward-versus-reverse.
 - A `Corr max` near 3 % at forward 30 % is the known low-duty knee, not a
-  measurement fault; see `.scratch/motor-calibration/issues/10-corrected-command-refinement.md`.
+  measurement fault; the corrected-command refinement was tried and reverted.
 - An old version 3 calibration record is rejected. The boot log then reports no
   motor calibration; run Motor Calibration again to write a v4 record.

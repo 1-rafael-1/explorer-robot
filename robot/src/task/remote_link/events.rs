@@ -64,8 +64,8 @@ pub enum LinkedEvent {
     },
     /// Boot-time calibration data finished loading.
     CalibrationLoaded {
-        /// Which calibration data the Event concerns.
-        kind: FlashCalibrationKind,
+        /// Which wire calibration data the Event concerns.
+        kind: WireCalibrationKind,
         /// Whether the data was present.
         loaded: bool,
     },
@@ -155,10 +155,15 @@ pub fn publish(event: LinkedEvent) {
 const fn map_event(event: &Events) -> Option<LinkedEvent> {
     match event {
         Events::Initialize | Events::ObstacleAvoidanceAttempted | Events::BatteryMeasured { .. } => None,
-        Events::CalibrationDataLoaded(kind, data) => Some(LinkedEvent::CalibrationLoaded {
-            kind: *kind,
-            loaded: data.is_some(),
-        }),
+        Events::CalibrationDataLoaded(kind, data) => match wire_calibration_kind(*kind) {
+            Some(kind) => Some(LinkedEvent::CalibrationLoaded {
+                kind,
+                loaded: data.is_some(),
+            }),
+            // Attitude Zero is panel-only: its boot load is never forwarded as a
+            // wire calibration kind, so the Link vocabulary stays unchanged.
+            None => None,
+        },
         Events::ObstacleDetected {
             source: ObstacleSource::Lidar,
             detected,
@@ -221,7 +226,7 @@ fn event_message(event: LinkedEvent) -> EventMessage<'static> {
             detail,
         }),
         LinkedEvent::CalibrationLoaded { kind, loaded } => EventMessage::CalibrationLoaded(CalibrationLoaded {
-            kind: wire_calibration_kind(kind),
+            kind,
             status: if loaded {
                 CalibrationLoadStatus::Loaded
             } else {
@@ -274,16 +279,18 @@ const fn completion_stage(stage: Stage) -> ActivityStage {
     }
 }
 
-/// The wire calibration kind for a firmware calibration kind.
+/// The wire calibration kind for a firmware calibration kind, if any.
 ///
 /// The DMP Bias Snapshot has no wire kind of its own: the Link Protocol layout
 /// is unchanged, so it is reported under the `ImuFlags` kind, which carries the
-/// DMP snapshot's presence.
+/// DMP snapshot's presence. The Attitude Zero boot load is panel-only and has no
+/// wire kind, so it is deliberately kept off the wire.
 #[must_use]
-const fn wire_calibration_kind(kind: FlashCalibrationKind) -> WireCalibrationKind {
+const fn wire_calibration_kind(kind: FlashCalibrationKind) -> Option<WireCalibrationKind> {
     match kind {
-        FlashCalibrationKind::Motor => WireCalibrationKind::Motor,
-        FlashCalibrationKind::DmpBias => WireCalibrationKind::ImuFlags,
-        FlashCalibrationKind::Distance => WireCalibrationKind::Distance,
+        FlashCalibrationKind::Motor => Some(WireCalibrationKind::Motor),
+        FlashCalibrationKind::DmpBias => Some(WireCalibrationKind::ImuFlags),
+        FlashCalibrationKind::Distance => Some(WireCalibrationKind::Distance),
+        FlashCalibrationKind::AttitudeZero => None,
     }
 }

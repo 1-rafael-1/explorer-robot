@@ -31,6 +31,8 @@
 //! 7) `DMP_CAL_STATE` — independent leaf; never taken while another state mutex is held
 //! 8) `MOTOR_READOUT_STATE` — independent leaf; never taken while another state
 //!    mutex is held
+//! 9) `ATTITUDE_CAL_STATE` — independent leaf; never taken while another state
+//!    mutex is held
 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
 use touch_ui::{Procedure, buffer::TextBuf};

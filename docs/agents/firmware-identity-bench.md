@@ -7,8 +7,8 @@ is the manual pass for the parts with no host harness: the compiled stamps, the
 10 s `BRIDGE_INFO` radio cadence, the Bridge reset, the old-Bridge minor bump,
 the panel glass and the real phone.
 
-The spec is `.scratch/firmware-identity/spec.md`; the ticket is
-`.scratch/firmware-identity/issues/11-bench-and-glass-pass.md`.
+The build-identity decisions are in [ADR-0062](../adr/0062-build-identity-at-compile-time.md)
+and [ADR-0063](../adr/0063-identity-on-the-wire.md).
 
 ## What the feature promises
 

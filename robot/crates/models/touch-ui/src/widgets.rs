@@ -31,7 +31,7 @@ use crate::{
         rangefinder_footer_rect, readout_area, readout_rect, readout_row_rect, room_scan_caption_rect,
         save_button_rect, scroll_track_rect, slider_thumb_rect, slider_track_rect,
     },
-    hit::{HeaderAction, Hit, LinkAction, PromptAction},
+    hit::{AttitudePromptAction, HeaderAction, Hit, LinkAction, PromptAction},
     imu::ImuReadout,
     info_page::InfoPage,
     palette::{ACCENT, BG, BUTTON_BG, BUTTON_BORDER, LABEL_FONT, MUTED, READOUT_FONT, SMALL_FONT, TEXT, TITLE_FONT},
@@ -393,8 +393,9 @@ where
 /// Draw a guided prompt screen.
 ///
 /// The status panel carries the instruction and the dynamic status line, an
-/// optional progress bar, and the available Done/Redo actions. The header
-/// carries the dynamic title and the Stop button.
+/// optional progress bar, and the available actions. A DMP Compass Calibration
+/// shows Done/Redo; an Attitude Zero Calibration shows Capture/Save/Redo. The
+/// header carries the dynamic title and the Stop button.
 ///
 /// A disabled action is not drawn, so a movement step shows only Done while the
 /// final Compass Checks show Done and Redo. Both text lines are wrapped to two
@@ -439,20 +440,35 @@ where
         }
     }
 
-    for action in PromptAction::ALL {
-        let available = match action {
-            PromptAction::Done => view.done,
-            PromptAction::Redo => view.redo,
-        };
-        if available {
-            draw_button(
-                d,
-                action.rect(),
-                action.label(),
-                LABEL_FONT,
-                pressed == Some(Hit::PromptAction(action)),
-                true,
-            )?;
+    if let Some(actions) = view.attitude_actions() {
+        for action in AttitudePromptAction::ALL {
+            if action.is_available(actions) {
+                draw_button(
+                    d,
+                    action.rect(),
+                    action.label(),
+                    LABEL_FONT,
+                    pressed == Some(Hit::AttitudePromptAction(action)),
+                    true,
+                )?;
+            }
+        }
+    } else {
+        for action in PromptAction::ALL {
+            let available = match action {
+                PromptAction::Done => view.done,
+                PromptAction::Redo => view.redo,
+            };
+            if available {
+                draw_button(
+                    d,
+                    action.rect(),
+                    action.label(),
+                    LABEL_FONT,
+                    pressed == Some(Hit::PromptAction(action)),
+                    true,
+                )?;
+            }
         }
     }
     Ok(())

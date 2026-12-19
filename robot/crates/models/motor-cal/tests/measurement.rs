@@ -1,9 +1,8 @@
 //! Host-side integration tests for the `motor-cal` measurement engine.
 //!
 //! Every assertion is made through the crate's public API. The expected values
-//! come from the measurement contract in `.scratch/motor-calibration/spec.md` and
-//! from worked encoder timelines, never from re-deriving the result the way the
-//! engine does.
+//! come from the measurement contract and from worked encoder timelines, never
+//! from re-deriving the result the way the engine does.
 
 use motor_cal::{
     EncoderSample, InvalidReason, MEASUREMENT_WINDOW_MS, Measurement, MeasurementEngine, Phase, PointResult,

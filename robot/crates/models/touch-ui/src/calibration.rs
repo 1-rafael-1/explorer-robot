@@ -8,10 +8,11 @@
 //! host-testable without a robot.
 //!
 //! The motor and distance parts come from the one **Motor Calibration record**;
-//! the DMP part comes from the **DMP Bias Snapshot**. Each part has its own
-//! updater so a boot query or a save can replace one part without disturbing the
-//! other.
+//! the DMP part comes from the **DMP Bias Snapshot**; the Attitude Zero part
+//! comes from the **Attitude Zero** record. Each part has its own updater so a
+//! boot query or a save can replace one part without disturbing the others.
 
+use attitude_cal::AttitudeZero;
 use dmp_cal::DmpBiasSnapshot;
 use motor_cal::{
     MotorCalibrationRecord, POWER_STEPS, RECORD_FORMAT_VERSION, SPROCKET_CIRCUMFERENCE_CM, StepMeasurement,
@@ -105,9 +106,29 @@ impl DmpBiasSummary {
     };
 }
 
+/// The applied **Attitude Zero** values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttitudeZeroSummary {
+    /// The record format version, or `None` when no Attitude Zero is loaded.
+    pub record_version: Option<u8>,
+    /// The stored zero's pitch, in degrees, or `None` when no zero is loaded.
+    pub pitch_deg: Option<f32>,
+    /// The stored zero's roll, in degrees, or `None` when no zero is loaded.
+    pub roll_deg: Option<f32>,
+}
+
+impl AttitudeZeroSummary {
+    /// An Attitude Zero part with no record loaded.
+    const EMPTY: Self = Self {
+        record_version: None,
+        pitch_deg: None,
+        roll_deg: None,
+    };
+}
+
 /// The applied calibration the calibration pages show.
 ///
-/// It is a compact, [`Copy`] snapshot of the three calibration domains. Every
+/// It is a compact, [`Copy`] snapshot of the four calibration domains. Every
 /// value is `None` until a record or snapshot is loaded, so a page renders `—`
 /// rather than inventing a calibration.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -118,6 +139,8 @@ pub struct CalibrationSummary {
     pub distance: DistanceCalibrationSummary,
     /// The applied DMP Bias Snapshot values.
     pub dmp: DmpBiasSummary,
+    /// The applied Attitude Zero values.
+    pub attitude_zero: AttitudeZeroSummary,
 }
 
 impl CalibrationSummary {
@@ -128,20 +151,22 @@ impl CalibrationSummary {
             motor: MotorCalibrationSummary::EMPTY,
             distance: DistanceCalibrationSummary::EMPTY,
             dmp: DmpBiasSummary::EMPTY,
+            attitude_zero: AttitudeZeroSummary::EMPTY,
         }
     }
 
     /// Build the motor and distance parts from a decoded record.
     ///
-    /// The DMP part is left empty; call [`with_dmp_snapshot`](Self::with_dmp_snapshot)
-    /// to add it.
+    /// The DMP and Attitude Zero parts are left empty; call
+    /// [`with_dmp_snapshot`](Self::with_dmp_snapshot) and
+    /// [`with_attitude_zero`](Self::with_attitude_zero) to add them.
     #[must_use]
     pub fn from_record(record: &MotorCalibrationRecord) -> Self {
         Self::empty().with_motor_record(Some(record))
     }
 
     /// Replace the motor and distance parts from `record`, or clear them when it
-    /// is `None`, preserving the DMP part.
+    /// is `None`, preserving the DMP and Attitude Zero parts.
     ///
     /// The record is the one applied calibration unit: its scale, measurements
     /// and curve travel together, so both parts are replaced in one step.
@@ -158,7 +183,7 @@ impl CalibrationSummary {
     }
 
     /// Replace only the distance part from `record`, or clear it when it is
-    /// `None`, preserving the applied motor part.
+    /// `None`, preserving the applied motor, DMP and Attitude Zero parts.
     ///
     /// A Distance read or save applies the record's scale without touching the
     /// motor curve, so only the distance rows may change. Replacing the motor part
@@ -170,10 +195,18 @@ impl CalibrationSummary {
     }
 
     /// Replace the DMP part from `snapshot`, or clear it when it is `None`,
-    /// preserving the motor and distance parts.
+    /// preserving the motor, distance and Attitude Zero parts.
     #[must_use]
     pub fn with_dmp_snapshot(mut self, snapshot: Option<&DmpBiasSnapshot>) -> Self {
         self.dmp = snapshot.map_or(DmpBiasSummary::EMPTY, dmp_summary);
+        self
+    }
+
+    /// Replace the Attitude Zero part from `zero`, or clear it when it is
+    /// `None`, preserving the motor, distance and DMP parts.
+    #[must_use]
+    pub fn with_attitude_zero(mut self, zero: Option<&AttitudeZero>) -> Self {
+        self.attitude_zero = zero.map_or(AttitudeZeroSummary::EMPTY, attitude_zero_summary);
         self
     }
 }
@@ -226,6 +259,15 @@ fn distance_summary(record: &MotorCalibrationRecord) -> DistanceCalibrationSumma
         },
         measured,
         record_version: Some(RECORD_FORMAT_VERSION),
+    }
+}
+
+/// Build the Attitude Zero part from an applied correction.
+fn attitude_zero_summary(zero: &AttitudeZero) -> AttitudeZeroSummary {
+    AttitudeZeroSummary {
+        record_version: Some(zero.version()),
+        pitch_deg: Some(zero.pitch_deg()),
+        roll_deg: Some(zero.roll_deg()),
     }
 }
 

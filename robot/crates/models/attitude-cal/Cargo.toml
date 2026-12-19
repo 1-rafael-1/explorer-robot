@@ -1,0 +1,30 @@
+[package]
+name = "attitude-cal"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Rafael Koch <rafael.koch@gmx.net>"]
+description = "HAL-free Attitude Zero model: proper rotation correction, still-window capture, total-tilt validation, and the versioned checksummed record"
+repository = "https://github.com/1-rafael-1/explorer-robot"
+
+[lints]
+workspace = true
+
+[dependencies]
+libm = "0.2"
+
+[features]
+# Host test harness only; the crate itself is always `no_std`.
+std = []
+
+[[test]]
+name = "rotation"
+required-features = ["std"]
+
+[[test]]
+name = "capture"
+required-features = ["std"]
+
+[[test]]
+name = "record"
+required-features = ["std"]

@@ -109,6 +109,10 @@ pub(super) const fn procedure_id(procedure: Procedure) -> ProcedureId {
     match procedure {
         Procedure::MotorCalibration => ProcedureId::MOTOR_CALIBRATION,
         Procedure::DmpCompassCalibration => ProcedureId::DMP_COMPASS_CALIBRATION,
+        // Attitude Zero Calibration is panel-only and has no wire id; it is not
+        // in `PROCEDURES`, so neither the Catalogue nor a Remote command reaches
+        // this arm.
+        Procedure::Attitude => ProcedureId::IDLE,
         Procedure::DistanceCalibration => ProcedureId::DISTANCE_CALIBRATION,
         Procedure::CoastAndAvoid => ProcedureId::COAST_AND_AVOID,
         Procedure::AttemptStraight => ProcedureId::ATTEMPT_STRAIGHT,

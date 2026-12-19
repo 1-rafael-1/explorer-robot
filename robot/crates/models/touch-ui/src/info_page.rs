@@ -98,6 +98,8 @@ pub enum InfoPage {
     Distance,
     /// The DMP bias snapshot.
     Dmp,
+    /// The Attitude Zero calibration.
+    Attitude,
     /// Uptime and reset cause.
     Runtime,
     /// The sensor states.
@@ -115,6 +117,7 @@ impl InfoPage {
             Self::MotorCurve => "Motor Curve",
             Self::Distance => "Distance",
             Self::Dmp => "DMP",
+            Self::Attitude => "Attitude",
             Self::Runtime => "Runtime",
             Self::Sensors => "Sensors",
         }
@@ -122,12 +125,14 @@ impl InfoPage {
 
     /// The screen Back returns to.
     ///
-    /// The four calibration pages return to the calibration submenu; every other
+    /// The five calibration pages return to the calibration submenu; every other
     /// page returns to the section menu.
     #[must_use]
     pub const fn parent(self) -> Screen {
         match self {
-            Self::MotorCal | Self::MotorCurve | Self::Distance | Self::Dmp => Screen::SystemInfoCalibration,
+            Self::MotorCal | Self::MotorCurve | Self::Distance | Self::Dmp | Self::Attitude => {
+                Screen::SystemInfoCalibration
+            }
             Self::Firmware | Self::Power | Self::Runtime | Self::Sensors => Screen::SystemInfo,
         }
     }
@@ -137,6 +142,7 @@ impl InfoPage {
         match self {
             Self::Firmware => 9,
             Self::Power | Self::Distance | Self::Runtime | Self::Sensors => 5,
+            Self::Attitude => 3,
             Self::MotorCal => 10,
             // The Motor Curve table has eleven rows. The DMP page also needs eleven:
             // status and snapshot version plus nine bias words, one per row, because
@@ -160,6 +166,7 @@ impl InfoPage {
             Self::MotorCurve => motor_curve_row(info, index),
             Self::Distance => distance_row(info, index),
             Self::Dmp => dmp_row(info, index),
+            Self::Attitude => attitude_row(info, index),
             Self::Runtime => runtime_row(info, index),
             Self::Sensors => sensors_row(info, index),
         }
@@ -341,6 +348,20 @@ fn dmp_row(info: &SystemInfo, index: usize) -> InfoRow {
     }
 }
 
+/// Build the Attitude page's row `index`.
+///
+/// The stored zero is shown as its pitch and roll in degrees at two decimals;
+/// an unread or missing value reads the unknown marker.
+fn attitude_row(info: &SystemInfo, index: usize) -> InfoRow {
+    let attitude = &info.calibration.attitude_zero;
+    match index {
+        0 => info_row("Status", status_text(info.attitude_calibration)),
+        1 => info_row("Pitch", degrees_text(attitude.pitch_deg)),
+        2 => info_row("Roll", degrees_text(attitude.roll_deg)),
+        _ => placeholder_row(),
+    }
+}
+
 /// The nine bias-word row labels, in snapshot order.
 const DMP_WORD_LABELS: [&str; 9] = [
     "Gyro X",
@@ -471,6 +492,11 @@ fn scale_text(counts_per_cm: Option<f32>) -> TextBuf {
 /// Format an optional value to one decimal, or the unknown marker.
 fn decimal_text(value: Option<f32>) -> TextBuf {
     value.map_or_else(unknown, |value| text(format_args!("{value:.1}")))
+}
+
+/// Format an optional angle to two decimals in degrees, or the unknown marker.
+fn degrees_text(degrees: Option<f32>) -> TextBuf {
+    degrees.map_or_else(unknown, |degrees| text(format_args!("{degrees:.2} deg")))
 }
 
 /// Format an optional count to the nearest whole number, or the unknown marker.

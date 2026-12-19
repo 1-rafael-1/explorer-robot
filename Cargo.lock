@@ -85,6 +85,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "840ad5d907de7448d88a3f22b4a7b5d326c6eb3deeb9f94cfaaec7354a80b305"
 
 [[package]]
+name = "attitude-cal"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -736,9 +743,10 @@ checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 
 [[package]]
 name = "explorer-robot"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "assign-resources",
+ "attitude-cal",
  "build-support",
  "claim-slot",
  "coin-d6",
@@ -1970,6 +1978,7 @@ dependencies = [
 name = "touch-ui"
 version = "0.1.0"
 dependencies = [
+ "attitude-cal",
  "dmp-cal",
  "embedded-graphics",
  "libm",

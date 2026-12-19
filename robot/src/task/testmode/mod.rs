@@ -80,6 +80,7 @@ pub async fn start(claim: Claim, procedure: Procedure) {
         Procedure::RangefinderTest => TestCommand::Rangefinder,
         Procedure::MotorCalibration
         | Procedure::DmpCompassCalibration
+        | Procedure::Attitude
         | Procedure::DistanceCalibration
         | Procedure::CoastAndAvoid
         | Procedure::AttemptStraight => {

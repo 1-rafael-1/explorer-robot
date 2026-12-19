@@ -1,14 +1,15 @@
 //! Calibration state module.
 //!
 //! Holds calibration status flags, the applied Motor Calibration Curve and the
-//! encoder scale that came with it, and exposes helpers for initialization
-//! checks.
+//! encoder scale that came with it, the applied Attitude Zero rotation, and
+//! exposes helpers for initialization checks.
 //!
 //! The curve and the encoder scale are stored here once and read by both the
 //! motor driver (when it resolves `SetTracks`) and the drive path (when it turns
-//! a distance into counts). There is no second copy of "what is applied". Both
-//! values are `Copy`, so an accessor returns them by value and the lock is never
-//! held across another state access.
+//! a distance into counts). There is no second copy of "what is applied". The
+//! Attitude Zero rotation is stored here once and read by the IMU orientation
+//! conversion on every DMP packet. All values are `Copy`, so an accessor returns
+//! them by value and the lock is never held across another state access.
 //!
 //! Lock order (when multiple state mutexes are needed):
 //! 1) power state mutex (use power module accessors)
@@ -20,6 +21,7 @@
 //!
 //! Every accessor here takes only `CALIBRATION_STATE`.
 
+use attitude_cal::AttitudeZero;
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
 use motor_cal::{Curve, DistanceScale};
 use touch_ui::CalibrationSummary;
@@ -31,9 +33,11 @@ pub static CALIBRATION_STATE: Mutex<CriticalSectionRawMutex, CalibrationState> =
     motor_cal_status: CalibrationStatus::NotLoaded,
     distance_cal_status: CalibrationStatus::NotLoaded,
     dmp_cal_status: CalibrationStatus::NotLoaded,
+    attitude_cal_status: CalibrationStatus::NotLoaded,
     motor_curve: None,
     distance_scale: None,
     motor_run_id: 0,
+    attitude_zero: AttitudeZero::identity(),
     calibration_summary: CalibrationSummary::empty(),
 });
 
@@ -49,6 +53,12 @@ pub struct CalibrationState {
     /// found in flash; `NotAvailable` covers an absent, corrupt or rejected
     /// snapshot.
     pub dmp_cal_status: CalibrationStatus,
+    /// Attitude Zero calibration status.
+    ///
+    /// `NotLoaded` means the boot query has not run yet; `NotAvailable` covers
+    /// an absent, corrupt or rejected record. A missing or not-yet-loaded zero is
+    /// always the identity correction.
+    pub attitude_cal_status: CalibrationStatus,
     /// The loaded Motor Calibration Curve.
     ///
     /// `None` is the identity curve: `SetTracks` passes the requested magnitude
@@ -73,21 +83,33 @@ pub struct CalibrationState {
     /// durable record. The save confirmation itself is the flash task's reply, not
     /// this id.
     pub motor_run_id: u32,
+    /// The applied Attitude Zero correction.
+    ///
+    /// It is the identity rotation before a valid zero is loaded and whenever a
+    /// zero is missing, corrupt or rejected, so a missing calibration never
+    /// blocks or distorts orientation.
+    pub attitude_zero: AttitudeZero,
     /// The compact calibration summary the System Info pages read.
     ///
     /// It is published at boot load and on a successful save, so the UI tick
     /// copies a retained leaf rather than reading flash. The motor and distance
-    /// parts come from the applied Motor Calibration record; the DMP part comes
-    /// from the DMP Bias Snapshot.
+    /// parts come from the applied Motor Calibration record, the DMP part from
+    /// the DMP Bias Snapshot, and the Attitude Zero part from the Attitude Zero
+    /// record.
     pub calibration_summary: CalibrationSummary,
 }
 
 impl CalibrationState {
     /// Checks if system initialization is complete.
+    ///
+    /// Each query must have settled: `NotLoaded` still means Unknown and waits,
+    /// while `Loaded` and `NotAvailable` both count as complete. A Missing
+    /// Attitude Zero therefore never gates boot or a test-mode gate.
     pub fn is_initialized(&self) -> bool {
         self.motor_cal_status != CalibrationStatus::NotLoaded
             && self.distance_cal_status != CalibrationStatus::NotLoaded
             && self.dmp_cal_status != CalibrationStatus::NotLoaded
+            && self.attitude_cal_status != CalibrationStatus::NotLoaded
     }
 }
 
@@ -194,6 +216,39 @@ pub async fn set_dmp_cal_status(status: CalibrationStatus) {
 /// operator is working from a saved calibration.
 pub async fn get_dmp_cal_status() -> CalibrationStatus {
     CALIBRATION_STATE.lock().await.dmp_cal_status
+}
+
+/// Publish the applied Attitude Zero rotation, or retire it when `zero` is
+/// `None`.
+///
+/// Passing `None` retires the applied correction (a missing, corrupt,
+/// wrong-version or truncated record) and reports `NotAvailable`, leaving the
+/// identity rotation in force. A `Some(zero)` reports `Loaded`.
+pub async fn set_attitude_zero(zero: Option<&AttitudeZero>) {
+    let mut state = CALIBRATION_STATE.lock().await;
+    state.attitude_zero = zero.copied().unwrap_or_else(AttitudeZero::identity);
+    state.attitude_cal_status = if zero.is_some() {
+        CalibrationStatus::Loaded
+    } else {
+        CalibrationStatus::NotAvailable
+    };
+}
+
+/// Read the applied Attitude Zero correction.
+///
+/// A missing or not-yet-loaded calibration is the identity rotation, so the IMU
+/// orientation conversion can always apply the returned value. The returned
+/// value is a copy, so no lock outlives this call.
+pub async fn get_attitude_zero() -> AttitudeZero {
+    CALIBRATION_STATE.lock().await.attitude_zero
+}
+
+/// Read the Attitude Zero calibration status.
+///
+/// The boot flow and the System Info calibration pages read this without
+/// touching flash.
+pub async fn get_attitude_cal_status() -> CalibrationStatus {
+    CALIBRATION_STATE.lock().await.attitude_cal_status
 }
 
 /// Checks if system initialization is complete (async helper).

@@ -11,6 +11,7 @@ repository = "https://github.com/1-rafael-1/explorer-robot"
 workspace = true
 
 [dependencies]
+attitude-cal = { path = "../attitude-cal" }
 dmp-cal = { path = "../dmp-cal" }
 embedded-graphics = { version = "0.8.1", default-features = false }
 libm = "0.2"
@@ -22,6 +23,10 @@ std = []
 
 [[test]]
 name = "ui"
+required-features = ["std"]
+
+[[test]]
+name = "attitude_cal"
 required-features = ["std"]
 
 [[test]]

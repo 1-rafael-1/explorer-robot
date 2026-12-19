@@ -21,6 +21,14 @@
 //! yaw to a magnetic Compass Heading exists. Call sites must not apply another
 //! offset. The result is magnetic north, not true north: no declination is
 //! applied anywhere in this crate.
+//!
+//! # Provisional
+//!
+//! This model and the nine-axis calibration branch it serves are provisional and
+//! expected to change when the magnetometer/nine-axis work is revisited
+//! (ADR-0065). **Attitude Zero** is deliberately separate and lives in the
+//! `attitude-cal` crate; integration or deduplication of the shared flat-still
+//! capture is deferred.
 
 #![no_std]
 #![warn(missing_docs)]

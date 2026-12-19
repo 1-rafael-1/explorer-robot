@@ -4,6 +4,29 @@ A **graphify** knowledge graph of this repository lives in `graphify-out/`. It i
 derived cache for navigation and impact analysis — the code and the docs are the source
 of truth. Do not commit `graphify-out/`; it is generated, large and changes wholesale.
 
+## Required workflow
+
+1. **Choose the right lookup.** Before any exploration, planning, design/grilling pass,
+   writing a spec or ticket, reviewing or answering architecture/impact questions, run
+   `scripts/graphify-update.sh check`. It is free and only says whether the graph is
+   current — it is not a query. If it reports stale and the update key is available,
+   run `scripts/graphify-update.sh update` (writes only the gitignored `graphify-out/`
+   cache, not source/docs — allowed even in a read-only task; or `full` for a first
+   build) and continue. If the refresh
+   fails or the key is unavailable, say the graph is stale and fall back to source.
+   Then make your lookup choice explicit and include that one-line choice in your
+   report:
+   - **Structure/impact question** (how pieces fit together, callers, consumers,
+     dependents, paths between concepts, or a plan/review crossing seams): name at
+     least one graph query you ran (`explain`, `path`, `affected`) and verify every
+     lead in source. Grep-only is not sufficient for these questions.
+   - **Literal/known-surface lookup** (a literal string, an exhaustive occurrence
+     list, a known path, or a tiny known surface): grep/direct reads are right — say
+     that is the reason. Using them there is correct, not a workaround.
+2. **Refresh after changes.** After any change to code, docs, ADRs or the glossary,
+   run `scripts/graphify-update.sh update` before the final commit. If the key is
+   unavailable, run `check` and report the graph as stale. Never commit the graph.
+
 ## What is in it
 
 - `graph.json` — nodes and edges for code and docs (≈10 MB).
@@ -35,14 +58,25 @@ on this corpus); `label` also needs the key, while `check` is free.
 
 ## Known pitfalls
 
+- **File-listing tools may hide the graph.** `graphify-out/` is gitignored, and some
+  agent file-listing tools respect `.gitignore` and report the directory as empty.
+  Do not conclude the graph is missing from a listing — run
+  `scripts/graphify-update.sh check` in the terminal and query with `graphify`.
 - **DeepSeek caps one response at 16 384 tokens.** A token budget that packs too many
 docs into one chunk truncates a large file instead of splitting it: at `--token-budget
 20000`, `CONTEXT.md` came back 157 nodes instead of 190 and the shrink guard refused to
 overwrite. The script uses **6000** and works; override with `GRAPHIFY_TOKEN_BUDGET` only
 if you re-test.
 - **Never reach for `--allow-partial` first.** It overwrites a complete graph with the
-truncated one, deleting the missing concept nodes. Only use it after comparing the node
-counts and confirming the loss is genuinely stale content.
+truncated one, deleting the missing concept nodes. Only use it after comparing the
+node counts and confirming the loss is genuinely stale content or renamed IDs. The
+script then accepts `GRAPHIFY_ALLOW_PARTIAL=1` (and `GRAPHIFY_ALLOW_DEDUP_SHRINK=1`
+if the dedup guard fires).
+- **Changed docs can share one chunk.** When two changed docs are packed together,
+the semantic pass can omit nodes for one of them (`docs/agents/graphify.md` once
+fell from 42 to 17 nodes alongside `AGENTS.md`). Try a lower
+`GRAPHIFY_TOKEN_BUDGET` (e.g. 1000) to separate them before concluding the
+extraction is broken.
 - **Never run `graphify update` directly.** It re-extracts code only, drops the
 docs/ADRs from the semantic graph and re-clusters with hub names. The script has
 no code-only mode; use `update`. If `.graphify_build.json` says `"code_only":
@@ -64,11 +98,12 @@ stale, so run `update` once after cloning or restoring a graph.
   models on this key are reasoning models; with thinking on, the reasoning tokens truncate
   the JSON response and graphify silently drops docs.
 
-## When to update
+## Refresh commands
 
-| Change | Command |
+| Situation | Command |
 | --- | --- |
-| Any code and/or docs change | `update` |
+| Start of a task: is the graph current? | `check` |
+| Any code and/or docs change (or a stale graph) | `update` |
 | New corpus, changed clustering, first build | `full` |
 | Community names only | `label` |
 

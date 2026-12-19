@@ -35,6 +35,12 @@
 //! compass bias snapshot is read, applied and cleared through the bias commands so
 //! the DMP Compass Calibration can persist and restore it.
 //!
+//! **Provisional:** the DMP Compass Calibration and nine-axis calibration branch
+//! are expected to change when the magnetometer/nine-axis work is revisited
+//! (ADR-0065). **Attitude Zero** is separate: its proper-rotation correction is
+//! applied at this orientation seam, and integration/deduplication of the shared
+//! flat-still capture is deferred.
+//!
 //! # Orientation reference frame
 //!
 //! Euler angles are derived directly from the DMP quaternion. In `Axis9` mode yaw is
@@ -53,6 +59,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use attitude_cal::AttitudeZero;
 use defmt::{info, warn};
 use dmp_cal::DmpBiasSnapshot;
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDevice as SpiDev;
@@ -67,7 +74,7 @@ use icm20948::{
 };
 use nalgebra::Vector3;
 
-use crate::task::drive;
+use crate::{system::state::calibration, task::drive};
 
 // ── Type aliases ─────────────────────────────────────────────────────────────
 
@@ -220,7 +227,8 @@ const IMU_DEBUG_LOG_INTERVAL_MS: u64 = 1_000;
 /// Complete IMU measurement data raised as an event.
 #[derive(Debug, Clone, Copy)]
 pub struct ImuMeasurement {
-    /// Sensor orientation derived from the DMP quaternion.
+    /// Sensor orientation derived from the DMP quaternion with the applied
+    /// Attitude Zero correction.
     pub orientation: Orientation,
     /// Timestamp of this measurement in milliseconds since boot.
     pub timestamp_ms: u64,
@@ -318,6 +326,7 @@ static MAG_AVAILABLE: AtomicBool = AtomicBool::new(false);
 /// Latest IMU readings snapshot — one mutex, one accessor.
 static LATEST_READINGS: Mutex<CriticalSectionRawMutex, ImuReadings> = Mutex::new(ImuReadings {
     orientation: None,
+    uncorrected_orientation: None,
     calibrated_gyro: None,
     calibrated_mag: None,
     raw_accel: None,
@@ -350,8 +359,17 @@ pub struct Reading<T> {
 /// can tell live readings from values the driver stopped updating.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ImuReadings {
-    /// DMP-derived orientation.
+    /// Corrected DMP-derived orientation.
+    ///
+    /// This is the Uncorrected Orientation with the loaded Attitude Zero applied
+    /// once per DMP packet. Every normal consumer reads this field.
     pub orientation: Option<Reading<Orientation>>,
+    /// The Uncorrected Orientation before the Attitude Zero correction.
+    ///
+    /// Only the Attitude Zero Calibration Procedure reads this, so a
+    /// re-calibration always measures raw DMP data rather than composing the
+    /// previous correction into the new measurement.
+    pub uncorrected_orientation: Option<Reading<Orientation>>,
     /// DMP-calibrated gyroscope (deg/s, internal bias subtracted).
     pub calibrated_gyro: Option<Reading<Vector3<f32>>>,
     /// DMP-calibrated magnetometer (µT, the DMP's compass bias applied).
@@ -379,6 +397,7 @@ impl ImuReadings {
         let now_ms = Instant::now().as_millis();
         Self {
             orientation: fresh_reading(self.orientation, now_ms, max_age_ms),
+            uncorrected_orientation: fresh_reading(self.uncorrected_orientation, now_ms, max_age_ms),
             calibrated_gyro: fresh_reading(self.calibrated_gyro, now_ms, max_age_ms),
             calibrated_mag: fresh_reading(self.calibrated_mag, now_ms, max_age_ms),
             raw_accel: fresh_reading(self.raw_accel, now_ms, max_age_ms),
@@ -552,6 +571,17 @@ fn dmp_quat_to_orientation(quat: &icm20948::dmp::Quaternion) -> Orientation {
     }
 }
 
+/// Apply `zero` to a firmware orientation through the pure model seam.
+fn apply_attitude_zero_correction(orientation: Orientation, zero: &AttitudeZero) -> Orientation {
+    let uncorrected = attitude_cal::Orientation::new(orientation.yaw, orientation.pitch, orientation.roll);
+    let corrected = attitude_cal::apply_attitude_zero(uncorrected, zero);
+    Orientation {
+        yaw: corrected.yaw_deg,
+        pitch: corrected.pitch_deg,
+        roll: corrected.roll_deg,
+    }
+}
+
 /// True when `quat` is close to identity (`w = ±1`, `x = y = z = 0`).
 fn is_identity_quaternion(quat: &icm20948::dmp::Quaternion) -> bool {
     quat.w.abs() >= 1.0 - IMU_IDENTITY_EPSILON
@@ -560,8 +590,21 @@ fn is_identity_quaternion(quat: &icm20948::dmp::Quaternion) -> bool {
         && quat.z.abs() <= IMU_IDENTITY_EPSILON
 }
 
+/// The corrected and Uncorrected Orientations derived from one DMP packet.
+#[derive(Debug, Clone, Copy)]
+struct PacketOrientations {
+    /// The orientation with the loaded Attitude Zero applied.
+    corrected: Orientation,
+    /// The orientation before the Attitude Zero correction.
+    uncorrected: Orientation,
+}
+
 /// Update the shared `LATEST_READINGS` from a DMP packet acquired at `at_ms`.
-async fn update_statics_from_dmp(packet: &icm20948::dmp::DmpData, orientation: Option<Orientation>, at_ms: u64) {
+async fn update_statics_from_dmp(
+    packet: &icm20948::dmp::DmpData,
+    orientations: Option<PacketOrientations>,
+    at_ms: u64,
+) {
     // ── Precompute all scaled vectors outside the critical section ──────────
     let raw_accel_opt: Option<Vector3<f32>> = packet.raw_accel.map(|(ax, ay, az)| {
         Vector3::new(
@@ -614,8 +657,15 @@ async fn update_statics_from_dmp(packet: &icm20948::dmp::DmpData, orientation: O
     // ── Commit the snapshot under one lock ────────────────────────────────
     let mut readings = LATEST_READINGS.lock().await;
 
-    if let Some(o) = orientation {
-        readings.orientation = Some(Reading { value: o, at_ms });
+    if let Some(orientations) = orientations {
+        readings.orientation = Some(Reading {
+            value: orientations.corrected,
+            at_ms,
+        });
+        readings.uncorrected_orientation = Some(Reading {
+            value: orientations.uncorrected,
+            at_ms,
+        });
     }
     if let Some(v) = raw_accel_opt {
         readings.raw_accel = Some(Reading { value: v, at_ms });
@@ -1010,10 +1060,21 @@ async fn run_imu_command_loop(sensor: &mut ImuSensor<'_>) {
                                             // orientation feedback.
                                             update_statics_from_dmp(&packet, None, Instant::now().as_millis()).await;
                                         } else {
-                                            let orientation = dmp_quat_to_orientation(quat);
+                                            let uncorrected_orientation = dmp_quat_to_orientation(quat);
+                                            let zero = calibration::get_attitude_zero().await;
+                                            let orientation =
+                                                apply_attitude_zero_correction(uncorrected_orientation, &zero);
                                             let timestamp_ms = Instant::now().as_millis();
 
-                                            update_statics_from_dmp(&packet, Some(orientation), timestamp_ms).await;
+                                            update_statics_from_dmp(
+                                                &packet,
+                                                Some(PacketOrientations {
+                                                    corrected: orientation,
+                                                    uncorrected: uncorrected_orientation,
+                                                }),
+                                                timestamp_ms,
+                                            )
+                                            .await;
 
                                             let measurement = ImuMeasurement {
                                                 orientation,

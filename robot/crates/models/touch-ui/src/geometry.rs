@@ -423,11 +423,14 @@ pub const fn prompt_progress_rect() -> Rectangle {
     )
 }
 
-/// The on-screen rectangle of prompt action button `index` (Done is 0, Redo is
-/// 1), centered as a pair in a row above the panel's bottom edge.
+/// The on-screen rectangle of prompt action button `index` (the primary slot is
+/// 0, the secondary slot is 1), centered as a pair in a row above the panel's
+/// bottom edge.
 ///
-/// The row never moves with progress, so the two actions stay where the operator
-/// learned them.
+/// Done and Redo occupy slots 0 and 1 on a DMP Compass Calibration prompt;
+/// Capture/Save (never together) occupy slot 0 and Redo slot 1 on an Attitude
+/// Zero prompt. The row never moves with progress, so the actions stay where the
+/// operator learned them.
 #[must_use]
 pub const fn prompt_action_rect(index: usize) -> Rectangle {
     let panel = panel_rect();
@@ -440,7 +443,8 @@ pub const fn prompt_action_rect(index: usize) -> Rectangle {
     )
 }
 
-/// The on-screen rectangle of the prompt's Done button.
+/// The on-screen rectangle of the prompt's Done button (also the primary slot
+/// for Capture and Save).
 #[must_use]
 pub const fn prompt_done_rect() -> Rectangle {
     prompt_action_rect(0)
