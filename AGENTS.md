@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Local markdown — issues live as files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+Local markdown — specs and tickets live as files under `.scratch/<feature>/`. When implementing, read the spec and ticket, check off acceptance criteria only after verification, set `Status: resolved` when complete, and append a dated comment. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
@@ -14,11 +14,26 @@ Single-context — `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agents
 
 ### Code graph
 
-A graphify knowledge graph is generated into `graphify-out/` (gitignored). See
-`docs/agents/graphify.md` for what it contains, when to refresh it and how to query it;
-refresh with `scripts/graphify-update.sh check|update|full`. Every build includes
-docs, ADRs and code; there is no code-only mode. Treat the code as the source of
-truth.
+Query `graphify-out/` before exploring, planning, writing specs/tickets, reviewing or
+answering architecture/impact questions — use the `graphify` skill (`explain`, `path`,
+`affected`) and verify every lead in source. After any code, docs, ADR or glossary
+change, refresh it with `scripts/graphify-update.sh update` before the final commit; if
+the key is unavailable, run `check` and report staleness. Never commit `graphify-out/`.
+Every build includes docs, ADRs and code; there is no code-only mode. Full workflow:
+`docs/agents/graphify.md`.
+
+### Versioning
+
+A change to a deployed package bumps its manual package version in the same feature
+before the final commit: `robot/Cargo.toml` for `robot/`, `bridge/Cargo.toml` for
+`bridge/`, and `remote/daemon/Cargo.toml` for `remote/`. A wire change also bumps
+`link-protocol` under its own wire rule. Details: `docs/agents/versioning.md`.
+
+### Validation
+
+Before completing, run the repository gates relevant to the change from
+`docs/components/robot.md` (robot), `bridge/` and `remote/`, and run the full host
+suite once at the end. The CI workflow is the command parity reference.
 
 ### Motor bench
 

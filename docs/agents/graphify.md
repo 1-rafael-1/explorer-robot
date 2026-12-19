@@ -4,6 +4,19 @@ A **graphify** knowledge graph of this repository lives in `graphify-out/`. It i
 derived cache for navigation and impact analysis — the code and the docs are the source
 of truth. Do not commit `graphify-out/`; it is generated, large and changes wholesale.
 
+## Required workflow
+
+1. **Start with the graph.** Before exploring, planning, writing a spec or ticket,
+   reviewing or answering architecture/impact questions, run
+   `scripts/graphify-update.sh check`. If the graph is current, query it (`explain`,
+   `path`, `affected`) and verify every lead in source. If it is missing or stale and
+   the update key is available, run `scripts/graphify-update.sh update` (or `full` for
+   a first build) before querying. If the key is unavailable, say the graph is stale
+   and continue from source.
+2. **Refresh after changes.** After any change to code, docs, ADRs or the glossary,
+   run `scripts/graphify-update.sh update` before the final commit. If the key is
+   unavailable, run `check` and report the graph as stale. Never commit the graph.
+
 ## What is in it
 
 - `graph.json` — nodes and edges for code and docs (≈10 MB).
@@ -64,11 +77,12 @@ stale, so run `update` once after cloning or restoring a graph.
   models on this key are reasoning models; with thinking on, the reasoning tokens truncate
   the JSON response and graphify silently drops docs.
 
-## When to update
+## Refresh commands
 
-| Change | Command |
+| Situation | Command |
 | --- | --- |
-| Any code and/or docs change | `update` |
+| Start of a task: is the graph current? | `check` |
+| Any code and/or docs change (or a stale graph) | `update` |
 | New corpus, changed clustering, first build | `full` |
 | Community names only | `label` |
 

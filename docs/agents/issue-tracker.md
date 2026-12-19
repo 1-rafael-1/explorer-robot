@@ -10,6 +10,17 @@ Issues and specs for this repo live as markdown files in `.scratch/`.
 - Triage state is recorded as a `Status:` line near the top of each issue file (see `triage-labels.md` for the role strings)
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
 
+## When implementing tickets
+
+- Read the spec and the ticket in full before starting the slice.
+- Check off an acceptance criterion (`- [ ]` -> `- [x]`) only once it is actually
+  satisfied and validated.
+- Set `Status: resolved` only when every criterion is checked and validation has passed;
+  append a dated note under `## Comments` with what changed, validation, and deviations.
+- Leave `ready-for-human` tickets open until the human records the manual observations.
+- Follow the workflow in `AGENTS.md` for the graph, versioning and validation gates
+  before the final commit.
+
 ## When a skill says "publish to the issue tracker"
 
 Create a new file under `.scratch/<feature-slug>/` (creating the directory if needed).
