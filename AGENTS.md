@@ -19,8 +19,9 @@ answering architecture/impact questions — use the `graphify` skill (`explain`,
 `affected`) and verify every lead in source. After any code, docs, ADR or glossary
 change, refresh it with `scripts/graphify-update.sh update` before the final commit; if
 the key is unavailable, run `check` and report staleness. Never commit `graphify-out/`.
-Every build includes docs, ADRs and code; there is no code-only mode. Full workflow:
-`docs/agents/graphify.md`.
+Every build includes docs, ADRs and code; there is no code-only mode. File-listing tools
+may hide the gitignored `graphify-out/` directory as empty — verify with
+`scripts/graphify-update.sh check` in the terminal. Full workflow: `docs/agents/graphify.md`.
 
 ### Versioning
 

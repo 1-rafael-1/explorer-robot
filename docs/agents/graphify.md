@@ -48,6 +48,10 @@ on this corpus); `label` also needs the key, while `check` is free.
 
 ## Known pitfalls
 
+- **File-listing tools may hide the graph.** `graphify-out/` is gitignored, and some
+  agent file-listing tools respect `.gitignore` and report the directory as empty.
+  Do not conclude the graph is missing from a listing — run
+  `scripts/graphify-update.sh check` in the terminal and query with `graphify`.
 - **DeepSeek caps one response at 16 384 tokens.** A token budget that packs too many
 docs into one chunk truncates a large file instead of splitting it: at `--token-budget
 20000`, `CONTEXT.md` came back 157 nodes instead of 190 and the shrink guard refused to
