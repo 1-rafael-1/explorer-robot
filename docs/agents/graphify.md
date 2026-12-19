@@ -6,13 +6,23 @@ of truth. Do not commit `graphify-out/`; it is generated, large and changes whol
 
 ## Required workflow
 
-1. **Start with the graph.** Before exploring, planning, writing a spec or ticket,
-   reviewing or answering architecture/impact questions, run
-   `scripts/graphify-update.sh check`. If the graph is current, query it (`explain`,
-   `path`, `affected`) and verify every lead in source. If it is missing or stale and
-   the update key is available, run `scripts/graphify-update.sh update` (or `full` for
-   a first build) before querying. If the key is unavailable, say the graph is stale
-   and continue from source.
+1. **Choose the right lookup.** Before any exploration, planning, design/grilling pass,
+   writing a spec or ticket, reviewing or answering architecture/impact questions, run
+   `scripts/graphify-update.sh check`. It is free and only says whether the graph is
+   current — it is not a query. If it reports stale and the update key is available,
+   run `scripts/graphify-update.sh update` (writes only the gitignored `graphify-out/`
+   cache, not source/docs — allowed even in a read-only task; or `full` for a first
+   build) and continue. If the refresh
+   fails or the key is unavailable, say the graph is stale and fall back to source.
+   Then make your lookup choice explicit and include that one-line choice in your
+   report:
+   - **Structure/impact question** (how pieces fit together, callers, consumers,
+     dependents, paths between concepts, or a plan/review crossing seams): name at
+     least one graph query you ran (`explain`, `path`, `affected`) and verify every
+     lead in source. Grep-only is not sufficient for these questions.
+   - **Literal/known-surface lookup** (a literal string, an exhaustive occurrence
+     list, a known path, or a tiny known surface): grep/direct reads are right — say
+     that is the reason. Using them there is correct, not a workaround.
 2. **Refresh after changes.** After any change to code, docs, ADRs or the glossary,
    run `scripts/graphify-update.sh update` before the final commit. If the key is
    unavailable, run `check` and report the graph as stale. Never commit the graph.
@@ -58,8 +68,15 @@ docs into one chunk truncates a large file instead of splitting it: at `--token-
 overwrite. The script uses **6000** and works; override with `GRAPHIFY_TOKEN_BUDGET` only
 if you re-test.
 - **Never reach for `--allow-partial` first.** It overwrites a complete graph with the
-truncated one, deleting the missing concept nodes. Only use it after comparing the node
-counts and confirming the loss is genuinely stale content.
+truncated one, deleting the missing concept nodes. Only use it after comparing the
+node counts and confirming the loss is genuinely stale content or renamed IDs. The
+script then accepts `GRAPHIFY_ALLOW_PARTIAL=1` (and `GRAPHIFY_ALLOW_DEDUP_SHRINK=1`
+if the dedup guard fires).
+- **Changed docs can share one chunk.** When two changed docs are packed together,
+the semantic pass can omit nodes for one of them (`docs/agents/graphify.md` once
+fell from 42 to 17 nodes alongside `AGENTS.md`). Try a lower
+`GRAPHIFY_TOKEN_BUDGET` (e.g. 1000) to separate them before concluding the
+extraction is broken.
 - **Never run `graphify update` directly.** It re-extracts code only, drops the
 docs/ADRs from the semantic graph and re-clusters with hub names. The script has
 no code-only mode; use `update`. If `.graphify_build.json` says `"code_only":

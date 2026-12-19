@@ -25,6 +25,17 @@ CORPUS_MARKER="$OUT/.graphify_corpus"
 # makes graphify slice it and finish. Do not raise this without re-testing.
 TOKEN_BUDGET="${GRAPHIFY_TOKEN_BUDGET:-6000}"
 
+# Opt-in overrides for the semantic-shrink guards. Only set these after
+# inspecting the missing node IDs and confirming the loss is renames or stale
+# content (see docs/agents/graphify.md), never on the first failure.
+EXTRACT_FLAGS=(--backend deepseek --token-budget "$TOKEN_BUDGET")
+if [[ "${GRAPHIFY_ALLOW_PARTIAL:-0}" == "1" ]]; then
+    EXTRACT_FLAGS+=(--allow-partial)
+fi
+if [[ "${GRAPHIFY_ALLOW_DEDUP_SHRINK:-0}" == "1" ]]; then
+    EXTRACT_FLAGS+=(--allow-dedup-shrink)
+fi
+
 export PATH="$HOME/.local/bin:$PATH"
 export GRAPHIFY_DISABLE_THINKING=1
 
@@ -169,7 +180,7 @@ code() {
 
 update() {
     load_key
-    graphify extract "$ROOT" --backend deepseek --token-budget "$TOKEN_BUDGET"
+    graphify extract "$ROOT" "${EXTRACT_FLAGS[@]}"
     graphify label "$ROOT" --backend deepseek --batch-size 50 --missing-only
     graphify export html --node-limit 12000
     record_corpus
@@ -184,7 +195,7 @@ docs() {
 
 full() {
     load_key
-    graphify extract "$ROOT" --backend deepseek --token-budget "$TOKEN_BUDGET" --force
+    graphify extract "$ROOT" --force "${EXTRACT_FLAGS[@]}"
     graphify label "$ROOT" --backend deepseek --batch-size 50
     graphify export html --node-limit 12000
     record_corpus
