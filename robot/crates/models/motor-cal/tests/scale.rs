@@ -1,7 +1,7 @@
 //! Host-side integration tests for the `motor-cal` Distance Calibration scale.
 //!
 //! Every assertion is made through the crate's public API. The expected values
-//! are worked examples from `.scratch/motor-calibration/spec.md` and the ADR —
+//! are worked examples from the Distance Calibration contract and the ADR —
 //! literal counts per centimetre and counts per revolution — never a re-run of
 //! the arithmetic the crate does.
 

@@ -243,7 +243,8 @@ jobs:
           CHROME: ${{ steps.chrome.outputs.chrome-path }}
         run: .github/scripts/run_real_chain.sh
 
-  # The live docs: every relative link and image in tracked Markdown must resolve.
+  # The live docs: every relative link and image in tracked Markdown must resolve,
+  # and persistent files must not cite concrete `.scratch/` paths.
   docs:
     runs-on: ubuntu-latest
 
@@ -252,3 +253,6 @@ jobs:
 
       - name: Check Markdown links
         run: python3 .github/scripts/check_links.py
+
+      - name: Check for concrete .scratch references
+        run: python3 .github/scripts/check_scratch_refs.py

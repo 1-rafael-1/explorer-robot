@@ -1,9 +1,8 @@
 //! Host-side integration tests for the Attitude Zero proper rotation.
 //!
 //! Every assertion is made through the crate's public API. Expected results are
-//! worked examples from the rotation contract in
-//! `.scratch/attitude-zero-calibration/spec.md`, never a re-implementation of
-//! the crate's conversion.
+//! worked examples from the rotation contract, never a re-implementation of the
+//! crate's conversion.
 
 use attitude_cal::{AttitudeZero, MAX_TOTAL_TILT_DEG, Orientation, SanityError, apply_attitude_zero};
 

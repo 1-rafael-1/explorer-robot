@@ -43,6 +43,5 @@ If a figure should be permanent documentation, commit it deliberately outside
 
 ## Related
 
-- The motor application and its acceptance bar: ADR-0060 and the local feature
-  notes under `.scratch/motor-current-spikes/`.
+- The motor application and its acceptance bar: ADR-0060.
 - The motor HIL recipe and log parsing: [`docs/agents/motor-bench.md`](../../docs/agents/motor-bench.md).

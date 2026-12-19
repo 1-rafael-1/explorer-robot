@@ -44,5 +44,5 @@ stay unaware of it. The pure model is a new `motor-inrush-guard` crate.
 - The driver gains a 5 ms tick and a pure, unit-tested state machine; the safety paths
   (`BrakeAll`, `CoastAll`, floor drop, Stop) reset the guard and are never shaped.
 
-The interface, the acceptance bar, the test list and the file map are in
-`.scratch/motor-current-spikes/spec.md`.
+The interface, the acceptance bar and the tests are defined by the
+`motor-inrush-guard` crate and its host tests.

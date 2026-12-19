@@ -1,9 +1,9 @@
 //! Host-side integration tests for the Motor Inrush Guard.
 //!
 //! Every assertion is made through the crate's public API. The expected values
-//! come from the shaping contract in `.scratch/motor-current-spikes/spec.md`: a
-//! 4 per-mille/ms upward slew, immediate decreases and zero, and a 120 ms
-//! reversal brake hold, all driven by caller-supplied elapsed milliseconds.
+//! come from the shaping contract: a 4 per-mille/ms upward slew, immediate
+//! decreases and zero, and a 120 ms reversal brake hold, all driven by
+//! caller-supplied elapsed milliseconds.
 //!
 //! Shaping assertions read the **Shaped Track Output** through
 //! [`MotorInrushGuard::outputs`]; the requested target is read through

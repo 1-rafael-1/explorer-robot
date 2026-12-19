@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Local markdown — specs and tickets live as files under `.scratch/<feature>/`. When implementing, read the spec and ticket, check off acceptance criteria only after verification, set `Status: resolved` when complete, and append a dated comment. See `docs/agents/issue-tracker.md`.
+Local markdown — specs and tickets live as files under `.scratch/<feature>/`. When implementing, read the spec and ticket, check off acceptance criteria only after verification, set `Status: resolved` when complete, and append a dated comment. Never cite concrete `.scratch/` paths in persistent files; CI rejects them. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
