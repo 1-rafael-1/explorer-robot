@@ -119,7 +119,7 @@ async fn straight_drive_test_task(claim: Claim) {
     }
 }
 
-/// Run the straight-line distance test, returning its outcome.
+/// Run Straight Drive, returning its outcome.
 async fn run_straight_drive_test(claim: &Claim) -> StraightDriveOutcome {
     if !calibration::is_initialized().await {
         raise_event(Events::Initialize).await;

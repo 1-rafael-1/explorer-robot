@@ -479,7 +479,12 @@ impl DistanceState {
         let now_ms = obs.now_ms;
 
         match self.read_encoder(now_ms, obs.encoder) {
-            EncoderRead::Failed(fault) => return self.fail(fault, now_ms),
+            EncoderRead::Failed(fault) => {
+                // Fold the terminal observation's yaw in so failure telemetry
+                // records the controller's newest heading.
+                self.drain_imu(obs.yaw);
+                return self.fail(fault, now_ms);
+            }
             EncoderRead::NoUpdate => {
                 let deadline_ms = now_ms.saturating_add(CONTROL_INTERVAL_MS);
                 self.phase = Phase::Control { deadline_ms };
@@ -493,6 +498,9 @@ impl DistanceState {
             Mode::Target => {
                 let remaining = (self.target_inner_revs - self.inner_progress()).max(0.0);
                 if remaining <= TOLERANCE_REVS {
+                    // The terminal observation's yaw is the controller's final
+                    // heading even though no further correction is commanded.
+                    self.drain_imu(obs.yaw);
                     let telemetry = self.make_telemetry(now_ms);
                     self.pending_outcome = Some(DriveOutcome::Completed { telemetry });
                     self.phase = Phase::Stopping;

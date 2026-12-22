@@ -1026,8 +1026,8 @@ fn a_drive_without_yaw_runs_open_loop() {
 
 #[test]
 fn a_straight_completion_carries_reference_and_final_yaw() {
-    // 19.01 cm is one revolution. The drive starts at 170° and its last drained
-    // sample before completion is −179°, 11° away across the ±180° seam.
+    // 19.01 cm is one revolution. The drive starts at 170° and reaches a
+    // completion tick that carries a fresh yaw sample.
     let mut intent = Intent::new(straight(19.01, FORWARD, 60), START_MS);
     assert_eq!(
         start(&mut intent, 170.0),
@@ -1046,8 +1046,8 @@ fn a_straight_completion_carries_reference_and_final_yaw() {
         IntentAction::SetTracks { left: 68, right: 52 }
     );
 
-    // The completion tick checks the encoders before draining the IMU, so the
-    // final yaw is the controller's last recorded sample, −179°.
+    // The completion tick folds in its own yaw sample, so the final yaw is
+    // 0° rather than the previously drained −179°.
     assert_eq!(
         step(&mut intent, 1_060, enc(289, 289, 1_060), yaw(0.0, 1_060)),
         IntentAction::SetTracks { left: 0, right: 0 }
@@ -1063,7 +1063,7 @@ fn a_straight_completion_carries_reference_and_final_yaw() {
         (0.9942, 0.9942),
         (189, 189),
         (1.0, 1.0),
-        (Some(170.0), Some(-179.0)),
+        (Some(170.0), Some(0.0)),
         60,
     );
 }
