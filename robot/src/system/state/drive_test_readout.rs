@@ -1,10 +1,10 @@
 //! Panel-only drive test readout leaf.
 //!
 //! Holds the neutral live and finished readout models a drive test Procedure
-//! publishes. Straight Drive uses it now, and Turns Test reuses the same leaf
-//! and the same live/finished pairing later. It is deliberately not part of
-//! Activity State: the `ACTIVITY` stream and the Link Protocol are unchanged,
-//! so the per-leg distances and headings never reach the wire.
+//! publishes. Straight Drive and Turns Test share the leaf and the same
+//! live/finished pairing. It is deliberately not part of Activity State: the
+//! `ACTIVITY` stream and the Link Protocol are unchanged, so the per-leg
+//! distances, per-turn errors and headings never reach the wire.
 //!
 //! The task owns the readout's rules and maps completion telemetry into typed
 //! [`touch_ui`] values; the touch UI formats the rows and is the only thing that
@@ -21,13 +21,15 @@
 //! full order.
 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
-use touch_ui::{StraightDriveReadout, StraightDriveSummary};
+use touch_ui::{StraightDriveReadout, StraightDriveSummary, TurnsTestReadout, TurnsTestSummary};
 
 /// The live panel readout a drive test Procedure publishes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveTestReadout {
     /// Straight Drive's live phase and progress.
     StraightDrive(StraightDriveReadout),
+    /// Turns Test's live 90° step and progress.
+    TurnsTest(TurnsTestReadout),
 }
 
 /// The finished Result Report a drive test Procedure publishes.
@@ -35,6 +37,8 @@ pub enum DriveTestReadout {
 pub enum DriveTestSummary {
     /// Straight Drive's held Result Report.
     StraightDrive(StraightDriveSummary),
+    /// Turns Test's held Result Report.
+    TurnsTest(TurnsTestSummary),
 }
 
 /// The panel-only drive test values a Procedure publishes.

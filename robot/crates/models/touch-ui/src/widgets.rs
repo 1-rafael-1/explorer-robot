@@ -45,6 +45,9 @@ use crate::{
         StraightDriveSummary,
     },
     system_info::SystemInfo,
+    turns_test::{
+        LIVE_ROWS as TURNS_TEST_LIVE_ROWS, REPORT_ROWS as TURNS_TEST_REPORT_ROWS, TurnsTestReadout, TurnsTestSummary,
+    },
     ui::HeaderStatus,
 };
 
@@ -371,6 +374,8 @@ where
             Readout::BasicMotorSummary(summary) => draw_basic_motor_summary(d, summary)?,
             Readout::StraightDrive(readout) => draw_straight_drive_readout(d, readout)?,
             Readout::StraightDriveSummary(summary) => draw_straight_drive_summary(d, summary)?,
+            Readout::TurnsTest(readout) => draw_turns_test_readout(d, readout)?,
+            Readout::TurnsTestSummary(summary) => draw_turns_test_summary(d, summary)?,
         }
     } else {
         // With a bar, the body sits in the space above it so the two cannot overlap.
@@ -675,6 +680,64 @@ where
         draw_readout_line(
             &mut clipped,
             readout_row_rect(index, STRAIGHT_DRIVE_REPORT_ROWS),
+            line.as_str(),
+            style,
+        )?;
+    }
+    Ok(())
+}
+
+/// Draw the live Turns Test readout's step and progress rows above the progress
+/// bar.
+///
+/// The rows come from the readout model, so labels, step numbers and the percent
+/// stay in one place. Drawing is clipped to the band above the bar.
+///
+/// # Errors
+///
+/// Returns the draw target's error if the text fails to draw.
+pub fn draw_turns_test_readout<D>(d: &mut D, readout: &TurnsTestReadout) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    let area = progress_readout_area();
+    let mut clipped = d.clipped(&area);
+    let style = MonoTextStyle::new(SMALL_FONT, TEXT);
+
+    for index in 0..TURNS_TEST_LIVE_ROWS {
+        let line = readout.row(index);
+        draw_readout_line(
+            &mut clipped,
+            progress_readout_row_rect(index, TURNS_TEST_LIVE_ROWS),
+            line.as_str(),
+            style,
+        )?;
+    }
+    Ok(())
+}
+
+/// Draw the Turns Test Result Report's full-width rows in the readout area.
+///
+/// The rows come from the summary model, so the block sums, final heading and
+/// placeholders stay in one place. Drawing is clipped to the readout area, so a
+/// hostile over-long value cannot paint over the panel border.
+///
+/// # Errors
+///
+/// Returns the draw target's error if the text fails to draw.
+pub fn draw_turns_test_summary<D>(d: &mut D, summary: &TurnsTestSummary) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    let area = readout_area();
+    let mut clipped = d.clipped(&area);
+    let style = MonoTextStyle::new(SMALL_FONT, TEXT);
+
+    for index in 0..TURNS_TEST_REPORT_ROWS {
+        let line = summary.row(index);
+        draw_readout_line(
+            &mut clipped,
+            readout_row_rect(index, TURNS_TEST_REPORT_ROWS),
             line.as_str(),
             style,
         )?;

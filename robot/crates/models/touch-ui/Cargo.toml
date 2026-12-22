@@ -36,3 +36,7 @@ required-features = ["std"]
 [[test]]
 name = "straight_drive"
 required-features = ["std"]
+
+[[test]]
+name = "turns_test"
+required-features = ["std"]

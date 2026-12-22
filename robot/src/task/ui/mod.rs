@@ -42,8 +42,8 @@ use touch_ui::{
     AttitudeCalibrationSnapshot, AttitudePromptAction, BasicMotorReadout, BasicMotorSummary, DRAG_RENDER_MS,
     DmpCalibrationSnapshot, Hit, ImuReadout, ImuReadoutKind, Item, Procedure, PromptAction, PromptView,
     RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, Readout, ResetCause, ResetFlags, Screen,
-    ScreenEntry, SensorState, StatusView, StraightDriveReadout, StraightDriveSummary, SystemInfo, TICK_MS, Ui,
-    ValueFlow,
+    ScreenEntry, SensorState, StatusView, StraightDriveReadout, StraightDriveSummary, SystemInfo, TICK_MS,
+    TurnsTestReadout, TurnsTestSummary, Ui, ValueFlow,
 };
 
 use crate::{
@@ -865,6 +865,16 @@ fn status_view(snapshot: &Snapshot, readout: Option<Readout>) -> StatusView {
                 view.with_readout(readout.unwrap_or(Readout::StraightDrive(StraightDriveReadout::waiting())))
             }
         },
+        // Turns Test holds its basic Result Report the same way: a failure keeps
+        // its reason, a completed run draws the block sums and final heading, and
+        // the live readout names the current 90° step while running.
+        Some(Procedure::Turns) => match snapshot.stage {
+            Stage::Failed => view,
+            Stage::Complete => {
+                view.with_readout(readout.unwrap_or(Readout::TurnsTestSummary(TurnsTestSummary::empty())))
+            }
+            Stage::Running => view.with_readout(readout.unwrap_or(Readout::TurnsTest(TurnsTestReadout::waiting()))),
+        },
         // A Motor Calibration shows its phases and progress while it runs, then
         // the same two tables as the test, with a saved/not-saved footer. It
         // attaches the summary only when the task published one, so a low-rail
@@ -1007,19 +1017,35 @@ async fn procedure_readout(snapshot: &Snapshot) -> Option<Readout> {
         }
         Some(Procedure::BasicMotor) => motor_readout::snapshot().await.map(Readout::BasicMotor),
         Some(Procedure::StraightDrive) if snapshot.stage == Stage::Complete => {
-            drive_test_readout::summary().await.map(|summary| match summary {
-                drive_test_readout::DriveTestSummary::StraightDrive(summary) => Readout::StraightDriveSummary(summary),
+            drive_test_readout::summary().await.and_then(|summary| match summary {
+                drive_test_readout::DriveTestSummary::StraightDrive(summary) => {
+                    Some(Readout::StraightDriveSummary(summary))
+                }
+                drive_test_readout::DriveTestSummary::TurnsTest(_) => None,
             })
         }
         Some(Procedure::StraightDrive) if snapshot.stage == Stage::Running => {
-            drive_test_readout::live().await.map(|readout| match readout {
-                drive_test_readout::DriveTestReadout::StraightDrive(readout) => Readout::StraightDrive(readout),
+            drive_test_readout::live().await.and_then(|readout| match readout {
+                drive_test_readout::DriveTestReadout::StraightDrive(readout) => Some(Readout::StraightDrive(readout)),
+                drive_test_readout::DriveTestReadout::TurnsTest(_) => None,
+            })
+        }
+        Some(Procedure::Turns) if snapshot.stage == Stage::Complete => {
+            drive_test_readout::summary().await.and_then(|summary| match summary {
+                drive_test_readout::DriveTestSummary::TurnsTest(summary) => Some(Readout::TurnsTestSummary(summary)),
+                drive_test_readout::DriveTestSummary::StraightDrive(_) => None,
+            })
+        }
+        Some(Procedure::Turns) if snapshot.stage == Stage::Running => {
+            drive_test_readout::live().await.and_then(|readout| match readout {
+                drive_test_readout::DriveTestReadout::TurnsTest(readout) => Some(Readout::TurnsTest(readout)),
+                drive_test_readout::DriveTestReadout::StraightDrive(_) => None,
             })
         }
         Some(Procedure::MotorCalibration) if snapshot.stage != Stage::Running => {
             motor_readout::summary().await.map(Readout::BasicMotorSummary)
         }
-        Some(Procedure::StraightDrive | Procedure::MotorCalibration) => None,
+        Some(Procedure::Turns | Procedure::StraightDrive | Procedure::MotorCalibration) => None,
         Some(procedure) if ImuReadoutKind::for_procedure(procedure).is_some() => {
             imu_test::snapshot().await.map(Readout::Imu)
         }

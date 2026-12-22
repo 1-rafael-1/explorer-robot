@@ -33,6 +33,8 @@
 //!   row formatting the panel draws.
 //! - [`rangefinder`] holds the neutral Rangefinder Test Readout the firmware
 //!   maps onto and the two-column formatting the panel draws.
+//! - [`turns_test`] holds the neutral Turns Test readout and Result Report the
+//!   firmware maps onto and the row and per-step log formatting the panel draws.
 //! - [`dmp_cal`] holds the neutral DMP Compass Calibration snapshot the firmware
 //!   maps onto, its status line, and the Prompt view it builds.
 //! - [`attitude_cal`] holds the neutral Attitude Zero Calibration snapshot the
@@ -82,6 +84,7 @@ pub mod screens;
 pub mod sensor;
 pub mod straight_drive;
 pub mod system_info;
+pub mod turns_test;
 pub mod ui;
 pub mod widgets;
 
@@ -108,5 +111,9 @@ pub use straight_drive::{StraightDriveLegResult, StraightDrivePhase, StraightDri
 pub use system_info::{
     BuildIdentity, CalibrationStatus, RangefinderPairSummary, RangefinderSensorSummary, ResetCause, ResetFlags,
     SystemInfo,
+};
+pub use turns_test::{
+    TurnsTestBlockResult, TurnsTestDirection, TurnsTestPhase, TurnsTestReadout, TurnsTestStatus, TurnsTestStepResult,
+    TurnsTestSummary,
 };
 pub use ui::{DRAG_RENDER_MS, HeaderStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS, TICK_MS, Ui};

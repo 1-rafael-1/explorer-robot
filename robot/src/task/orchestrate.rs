@@ -87,16 +87,16 @@ async fn handle_procedure_finished(procedure: Procedure, stage: Stage, detail: &
     );
 
     match procedure {
-        Procedure::Turns | Procedure::ArcDrive if stage == Stage::Complete => {
+        Procedure::ArcDrive if stage == Stage::Complete => {
             ui::send_ui_event(UiEvent::TestingCompleted { procedure, generation }).await;
         }
         Procedure::MotorCalibration | Procedure::DmpCompassCalibration | Procedure::Attitude => {
             ui::send_ui_event(UiEvent::CalibrationCompleted { generation }).await;
         }
-        // Straight Drive and the Basic Motor Test hold their Result Report until
-        // Back instead of auto-returning to the menu, so a successful completion
-        // raises no UI event. The other Procedures here either have no panel
-        // lifecycle or, like Arc Drive, keep their existing behaviour.
+        // Straight Drive, Turns Test and the Basic Motor Test hold their Result
+        // Report until Back instead of auto-returning to the menu, so a successful
+        // completion raises no UI event. The other Procedures here either have no
+        // panel lifecycle or, like Arc Drive, keep their existing behaviour.
         Procedure::DistanceCalibration
         | Procedure::CoastAndAvoid
         | Procedure::AttemptStraight
