@@ -46,7 +46,7 @@ use crate::{
 pub const DRIVE_DISTANCE_CM: f32 = 150.0;
 
 /// Speed the calibration drives at (0-100).
-const DRIVE_SPEED: u8 = 70;
+const DRIVE_SPEED: u8 = 80;
 
 /// Countdown before the drive, in seconds.
 const COUNTDOWN_SECONDS: u64 = 3;
