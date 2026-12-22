@@ -4,18 +4,14 @@ A **graphify** knowledge graph of this repository lives in `graphify-out/`. It i
 derived cache for navigation and impact analysis — the code and the docs are the source
 of truth. Do not commit `graphify-out/`; it is generated, large and changes wholesale.
 
-## Required workflow
+The repository owner maintains the graph, normally refreshing it after a PR merge.
+Agents use the graph; they do not check freshness or rebuild it as part of their work.
+
+## Agent workflow
 
 1. **Choose the right lookup.** Before any exploration, planning, design/grilling pass,
-   writing a spec or ticket, reviewing or answering architecture/impact questions, run
-   `scripts/graphify-update.sh check`. It is free and only says whether the graph is
-   current — it is not a query. If it reports stale and the update key is available,
-   run `scripts/graphify-update.sh update` (writes only the gitignored `graphify-out/`
-   cache, not source/docs — allowed even in a read-only task; or `full` for a first
-   build) and continue. If the refresh
-   fails or the key is unavailable, say the graph is stale and fall back to source.
-   Then make your lookup choice explicit and include that one-line choice in your
-   report:
+   writing a spec or ticket, reviewing or answering architecture/impact questions, use
+   the graph as-is and make your lookup choice explicit in a one-line report:
    - **Structure/impact question** (how pieces fit together, callers, consumers,
      dependents, paths between concepts, or a plan/review crossing seams): name at
      least one graph query you ran (`explain`, `path`, `affected`) and verify every
@@ -23,9 +19,11 @@ of truth. Do not commit `graphify-out/`; it is generated, large and changes whol
    - **Literal/known-surface lookup** (a literal string, an exhaustive occurrence
      list, a known path, or a tiny known surface): grep/direct reads are right — say
      that is the reason. Using them there is correct, not a workaround.
-2. **Refresh after changes.** After any change to code, docs, ADRs or the glossary,
-   run `scripts/graphify-update.sh update` before the final commit. If the key is
-   unavailable, run `check` and report the graph as stale. Never commit the graph.
+2. **Do not maintain the graph.** Do not run `scripts/graphify-update.sh check`,
+   `update`, or `full` before, during, or after a task just because code or docs
+   changed. Graph refresh happens after PR merges and is the owner's responsibility.
+   If the graph is missing, a query fails, or results clearly no longer match source,
+   say so and fall back to source. Never commit the graph.
 
 ## What is in it
 
@@ -41,7 +39,9 @@ The corpus excludes `.scratch/` (gitignored) and `target/`, so specs and tickets
 in the graph. That is deliberate: they are short-lived and the graph is for the
 codebase.
 
-## One command
+## Maintainer commands
+
+These are for the repository owner; agents do not run them during a task.
 
 ```sh
 scripts/graphify-update.sh check   # is the graph current for the corpus?
@@ -60,8 +60,8 @@ on this corpus); `label` also needs the key, while `check` is free.
 
 - **File-listing tools may hide the graph.** `graphify-out/` is gitignored, and some
   agent file-listing tools respect `.gitignore` and report the directory as empty.
-  Do not conclude the graph is missing from a listing — run
-  `scripts/graphify-update.sh check` in the terminal and query with `graphify`.
+  Do not conclude the graph is missing from a listing — query with `graphify` in the
+  terminal.
 - **DeepSeek caps one response at 16 384 tokens.** A token budget that packs too many
 docs into one chunk truncates a large file instead of splitting it: at `--token-budget
 20000`, `CONTEXT.md` came back 157 nodes instead of 190 and the shrink guard refused to
@@ -84,7 +84,7 @@ true`, recover with `update` (or `full` if the manifest refuses).
 - **`check` is content-based.** It compares a SHA-256 fingerprint of the corpus
 recorded by the last `update`/`full`; it does not trust file mtimes or the graph's
 timestamp. A graph rebuilt by another process without the fingerprint is reported
-stale, so run `update` once after cloning or restoring a graph.
+stale, so the owner runs `update` once after cloning or restoring a graph.
 - **The aggregated HTML view.** Anything above 5000 nodes is exported as community nodes;
 `export html --node-limit 12000` (what the script runs) gives the node-level view.
 
@@ -98,12 +98,14 @@ stale, so run `update` once after cloning or restoring a graph.
   models on this key are reasoning models; with thinking on, the reasoning tokens truncate
   the JSON response and graphify silently drops docs.
 
-## Refresh commands
+## Maintainer refresh
 
-| Situation | Command |
+The graph is refreshed after a PR is merged, not per change or per commit.
+
+| Situation (maintainer only) | Command |
 | --- | --- |
-| Start of a task: is the graph current? | `check` |
-| Any code and/or docs change (or a stale graph) | `update` |
+| After merging a PR | `update` |
+| Curious whether the graph matches the corpus | `check` |
 | New corpus, changed clustering, first build | `full` |
 | Community names only | `label` |
 
@@ -139,19 +141,3 @@ it, publish it as a release artifact or on a separate orphan branch — not on `
 A repo-local skill is redundant: the global `graphify` skill already exists in
 `~/.agents/skills/graphify/`. The reliable hook into every agent session is this file plus
 the pointer in `AGENTS.md`, which are read at startup.
-
-## Optional hook
-
-A non-blocking pre-commit warning is safe; running the LLM pass in a hook is not (network,
-cost, time, key). To add the warning:
-
-```sh
-cat > .git/hooks/pre-commit <<'EOF'
-#!/bin/sh
-[ -x scripts/graphify-update.sh ] && scripts/graphify-update.sh check || true
-EOF
-chmod +x .git/hooks/pre-commit
-```
-
-Git hooks are per clone; if this should be shared, commit a `scripts/install-hooks.sh`
-and mention it in the README instead.

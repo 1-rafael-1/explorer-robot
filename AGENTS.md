@@ -14,23 +14,19 @@ Single-context — `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agents
 
 ### Code graph
 
-Before any exploration, planning, design/grilling pass, review or impact question, run
-`scripts/graphify-update.sh check` — it is free and only checks freshness, not a query.
-If it reports stale and the key is available, run `scripts/graphify-update.sh update`
-(writes only the gitignored `graphify-out/` cache, not source/docs — allowed even in a
-read-only task) and continue; if
-the refresh fails or the key is unavailable, say so and fall back to source. Then state
-your lookup choice in one line: for structure/impact questions — how pieces fit
-together, callers, consumers, dependents, paths between concepts, or a plan/review
-crossing seams — name at least one `graphify` query you ran (`explain`, `path`,
-`affected`) and verify its leads in source. Grep/direct reads alone are acceptable only
-for literal strings, exact occurrences, a known path, or a tiny known surface; state
-which case applies. After any code, docs, ADR or glossary change, refresh it with
-`scripts/graphify-update.sh update` before the final commit; if the key is unavailable,
-run `check` and report staleness. Never commit `graphify-out/`. Every build includes
-docs, ADRs and code; there is no code-only mode. File-listing tools may hide the
-gitignored `graphify-out/` directory as empty — verify with
-`scripts/graphify-update.sh check` in the terminal. Full workflow: `docs/agents/graphify.md`.
+Use the graph for structure and impact questions; do not maintain it. Before any
+exploration, planning, design/grilling pass, review or impact question, state your
+lookup choice in one line: for structure/impact questions — how pieces fit together,
+callers, consumers, dependents, paths between concepts, or a plan/review crossing
+seams — name at least one `graphify` query you ran (`explain`, `path`, `affected`) and
+verify its leads in source. Grep/direct reads alone are acceptable only for literal
+strings, exact occurrences, a known path, or a tiny known surface; state which case
+applies. If the graph is missing or a query fails, say so and fall back to source.
+Agents do not check graph freshness or refresh it after changes — keeping the graph
+current is the repository owner's responsibility, normally after a PR merge. Never
+commit `graphify-out/`. Every build includes docs, ADRs and code; there is no
+code-only mode. File-listing tools may hide the gitignored `graphify-out/` directory as
+empty — query with `graphify` in the terminal. Full workflow: `docs/agents/graphify.md`.
 
 ### Versioning
 
