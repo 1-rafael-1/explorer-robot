@@ -27,9 +27,10 @@ use crate::{
         basic_motor_value_rect, footer_rect, header_status_rect, header_title_rect, info_page_area,
         info_page_label_rect, info_page_value_rect, link_action_rect, link_info_cell_rect, link_info_row_rect,
         link_result_line_rect, link_result_rect, list_view_height, nudge_minus_rect, nudge_plus_rect, panel_rect,
-        progress_bar_rect, prompt_instruction_rect, prompt_progress_rect, prompt_status_rect, rangefinder_column_rect,
-        rangefinder_footer_rect, readout_area, readout_rect, readout_row_rect, room_scan_caption_rect,
-        save_button_rect, scroll_track_rect, slider_thumb_rect, slider_track_rect,
+        progress_bar_rect, progress_readout_area, progress_readout_row_rect, prompt_instruction_rect,
+        prompt_progress_rect, prompt_status_rect, rangefinder_column_rect, rangefinder_footer_rect, readout_area,
+        readout_rect, readout_row_rect, room_scan_caption_rect, save_button_rect, scroll_track_rect, slider_thumb_rect,
+        slider_track_rect,
     },
     hit::{AttitudePromptAction, HeaderAction, Hit, LinkAction, PromptAction},
     imu::ImuReadout,
@@ -39,6 +40,10 @@ use crate::{
     rangefinder::RangefinderTestReadout,
     screens::{PromptView, Readout, StatusView, ValueFlow},
     sensor::SensorState,
+    straight_drive::{
+        LIVE_ROWS as STRAIGHT_DRIVE_LIVE_ROWS, REPORT_ROWS as STRAIGHT_DRIVE_REPORT_ROWS, StraightDriveReadout,
+        StraightDriveSummary,
+    },
     system_info::SystemInfo,
     ui::HeaderStatus,
 };
@@ -364,6 +369,8 @@ where
             Readout::Rangefinder(readout) => draw_rangefinder_readout(d, readout)?,
             Readout::BasicMotor(readout) => draw_basic_motor_readout(d, readout)?,
             Readout::BasicMotorSummary(summary) => draw_basic_motor_summary(d, summary)?,
+            Readout::StraightDrive(readout) => draw_straight_drive_readout(d, readout)?,
+            Readout::StraightDriveSummary(summary) => draw_straight_drive_summary(d, summary)?,
         }
     } else {
         // With a bar, the body sits in the space above it so the two cannot overlap.
@@ -610,6 +617,65 @@ where
             &mut clipped,
             basic_motor_summary_row_rect(SUMMARY_TABLE_ROWS + 1),
             footer.as_str(),
+            style,
+        )?;
+    }
+    Ok(())
+}
+
+/// Draw the live Straight Drive readout's phase and progress rows above the
+/// progress bar.
+///
+/// The rows come from the readout model, so labels, phase names and the percent
+/// stay in one place. Drawing is clipped to the band above the bar.
+///
+/// # Errors
+///
+/// Returns the draw target's error if the text fails to draw.
+pub fn draw_straight_drive_readout<D>(d: &mut D, readout: &StraightDriveReadout) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    let area = progress_readout_area();
+    let mut clipped = d.clipped(&area);
+    let style = MonoTextStyle::new(SMALL_FONT, TEXT);
+
+    for index in 0..STRAIGHT_DRIVE_LIVE_ROWS {
+        let line = readout.row(index);
+        draw_readout_line(
+            &mut clipped,
+            progress_readout_row_rect(index, STRAIGHT_DRIVE_LIVE_ROWS),
+            line.as_str(),
+            style,
+        )?;
+    }
+    Ok(())
+}
+
+/// Draw the Straight Drive Result Report's full-width rows in the readout area.
+///
+/// The rows come from the summary model, so leg labels, units, placeholders,
+/// the Return line and the final heading all stay in one place. Drawing is
+/// clipped to the readout area, so a hostile over-long value cannot paint over
+/// the panel border.
+///
+/// # Errors
+///
+/// Returns the draw target's error if the text fails to draw.
+pub fn draw_straight_drive_summary<D>(d: &mut D, summary: &StraightDriveSummary) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    let area = readout_area();
+    let mut clipped = d.clipped(&area);
+    let style = MonoTextStyle::new(SMALL_FONT, TEXT);
+
+    for index in 0..STRAIGHT_DRIVE_REPORT_ROWS {
+        let line = summary.row(index);
+        draw_readout_line(
+            &mut clipped,
+            readout_row_rect(index, STRAIGHT_DRIVE_REPORT_ROWS),
+            line.as_str(),
             style,
         )?;
     }

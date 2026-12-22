@@ -521,14 +521,14 @@ const fn row_rect_in(area: Rectangle, index: usize, rows: usize) -> Rectangle {
     )
 }
 
-/// The on-screen rectangle of the Basic Motor Test Readout: the panel inset like
-/// the other readouts, ending above the progress bar.
+/// The on-screen rectangle of a labelled readout drawn above a progress bar:
+/// the panel inset like the other readouts, ending above the bar.
 ///
-/// The IMU and Rangefinder readouts fill [`readout_area`]. The Basic Motor Test
-/// keeps its cycle bar below the readout, so its band stops
-/// [`BASIC_MOTOR_BAR_GAP`] short of the bar's top edge and never overlaps it.
+/// The IMU and Rangefinder readouts fill [`readout_area`]. A readout that shares
+/// the panel with a progress bar stops [`BASIC_MOTOR_BAR_GAP`] short of the bar's
+/// top edge so the two never overlap.
 #[must_use]
-pub const fn basic_motor_readout_area() -> Rectangle {
+pub const fn progress_readout_area() -> Rectangle {
     let area = readout_area();
     let bar = progress_bar_rect();
     let available = bar.top_left.y - area.top_left.y;
@@ -537,6 +537,24 @@ pub const fn basic_motor_readout_area() -> Rectangle {
         area.top_left,
         Size::new(area.size.width, height.saturating_sub(BASIC_MOTOR_BAR_GAP)),
     )
+}
+
+/// The on-screen rectangle of row `index` among `rows` in
+/// [`progress_readout_area`].
+#[must_use]
+pub const fn progress_readout_row_rect(index: usize, rows: usize) -> Rectangle {
+    row_rect_in(progress_readout_area(), index, rows)
+}
+
+/// The on-screen rectangle of the Basic Motor Test Readout: the panel inset like
+/// the other readouts, ending above the progress bar.
+///
+/// The IMU and Rangefinder readouts fill [`readout_area`]. The Basic Motor Test
+/// keeps its cycle bar below the readout, so its band stops
+/// [`BASIC_MOTOR_BAR_GAP`] short of the bar's top edge and never overlaps it.
+#[must_use]
+pub const fn basic_motor_readout_area() -> Rectangle {
+    progress_readout_area()
 }
 
 /// The on-screen rectangle of Basic Motor Test Readout row `index` among

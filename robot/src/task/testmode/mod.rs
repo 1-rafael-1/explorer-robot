@@ -101,6 +101,9 @@ pub async fn start(claim: Claim, procedure: Procedure) {
     if matches!(command, TestCommand::BasicMotor) {
         crate::system::state::motor_readout::clear().await;
     }
+    if matches!(command, TestCommand::StraightDrive) {
+        crate::system::state::drive_test_readout::clear().await;
+    }
 
     TESTMODE_COMMAND.send((command, claim)).await;
 }

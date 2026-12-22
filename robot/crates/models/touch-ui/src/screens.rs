@@ -20,6 +20,7 @@ use crate::{
     imu::ImuReadout,
     info_page::{InfoPage, InfoSection},
     rangefinder::RangefinderTestReadout,
+    straight_drive::{StraightDriveReadout, StraightDriveSummary},
 };
 
 /// One entry in a list screen.
@@ -683,12 +684,13 @@ impl ValueFlow {
 
 /// The typed readout a running screen shows instead of its body line.
 ///
-/// The IMU tests, the Rangefinder Test and the Basic Motor Test each fill the
-/// status panel with their own telemetry, so the view carries which readout it
-/// is rather than assuming one. A Procedure that shows no readout leaves
-/// [`StatusView::readout`] empty. The Basic Motor Test uses
-/// [`Readout::BasicMotor`] while it runs and [`Readout::BasicMotorSummary`] once
-/// it has completed, so the finished Result Report draws both tables.
+/// The IMU tests, the Rangefinder Test, the Basic Motor Test and Straight Drive
+/// each fill the status panel with their own telemetry, so the view carries
+/// which readout it is rather than assuming one. A Procedure that shows no
+/// readout leaves [`StatusView::readout`] empty. The Basic Motor Test and
+/// Straight Drive use their live variants while running and their summary
+/// variants once completed, so the finished Result Report draws the held
+/// report.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Readout {
     /// An IMU Test Readout.
@@ -699,6 +701,10 @@ pub enum Readout {
     BasicMotor(BasicMotorReadout),
     /// A completed Basic Motor Test's Result Report summary.
     BasicMotorSummary(BasicMotorSummary),
+    /// A Straight Drive Readout, drawn while the test runs.
+    StraightDrive(StraightDriveReadout),
+    /// A completed Straight Drive's Result Report summary.
+    StraightDriveSummary(StraightDriveSummary),
 }
 
 /// The neutral content of a running/status screen.

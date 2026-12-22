@@ -80,6 +80,7 @@ pub mod radar;
 pub mod rangefinder;
 pub mod screens;
 pub mod sensor;
+pub mod straight_drive;
 pub mod system_info;
 pub mod ui;
 pub mod widgets;
@@ -103,6 +104,7 @@ pub use screens::{
     AttitudePromptActions, Item, Procedure, PromptView, Readout, Screen, ScreenEntry, StatusView, Submenu, ValueFlow,
 };
 pub use sensor::SensorState;
+pub use straight_drive::{StraightDriveLegResult, StraightDrivePhase, StraightDriveReadout, StraightDriveSummary};
 pub use system_info::{
     BuildIdentity, CalibrationStatus, RangefinderPairSummary, RangefinderSensorSummary, ResetCause, ResetFlags,
     SystemInfo,
