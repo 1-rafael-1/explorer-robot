@@ -105,6 +105,8 @@ pub enum CompletionTelemetry {
     None,
     /// Telemetry for `RotateExact`.
     RotateExact {
+        /// Anchored yaw at the start of the turn (degrees), if a sample anchored it.
+        start_yaw_deg: Option<f32>,
         /// IMU yaw at completion (degrees).
         final_yaw_deg: f32,
         /// Signed error (degrees): achieved - target.
@@ -126,6 +128,10 @@ pub enum CompletionTelemetry {
         target_left_revs: f32,
         /// Target revolutions (right track sprocket).
         target_right_revs: f32,
+        /// Heading reference captured at the start of the drive (degrees), if seen.
+        reference_yaw_deg: Option<f32>,
+        /// IMU yaw at completion, failure or cancellation (degrees), if seen.
+        final_yaw_deg: Option<f32>,
         /// Duration in milliseconds.
         duration_ms: u64,
     },
@@ -302,6 +308,14 @@ pub struct Trace {
     pub target_yaw_deg: Option<f32>,
     /// Signed remaining angle to the target, in degrees.
     pub remaining_deg: f32,
+    /// Remaining distance to the target, in sprocket revolutions (distance intents).
+    pub remaining_revs: f32,
+    /// Achieved revolutions (left track sprocket), for distance intents.
+    pub achieved_left_revs: f32,
+    /// Achieved revolutions (right track sprocket), for distance intents.
+    pub achieved_right_revs: f32,
+    /// Signed heading error versus the reference yaw, in degrees, when available.
+    pub heading_error_deg: Option<f32>,
     /// Left track speed when the action is `SetTracks`.
     pub left: Option<i8>,
     /// Right track speed when the action is `SetTracks`.

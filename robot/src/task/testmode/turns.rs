@@ -170,6 +170,7 @@ fn report_turn(completion: &DriveQueueCompletion) {
         final_yaw_deg,
         angle_error_deg,
         duration_ms,
+        ..
     } = step.telemetry
     {
         // error = achieved - target, so achieved = target + error.

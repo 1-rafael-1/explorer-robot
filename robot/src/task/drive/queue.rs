@@ -228,6 +228,16 @@ impl DriveQueueBuilder {
     }
 }
 
+/// Short status label for a queue step completion under telemetry logging.
+#[cfg(feature = "telemetry_logs")]
+const fn completion_status_label(status: &CompletionStatus) -> &'static str {
+    match status {
+        CompletionStatus::Success => "Success",
+        CompletionStatus::Cancelled => "Cancelled",
+        CompletionStatus::Failed(reason) => reason,
+    }
+}
+
 /// Drive queue executor task.
 ///
 /// This task owns per-step completion (stamped with the queue's epoch) and
@@ -244,10 +254,22 @@ pub async fn drive_queue_executor() {
         let epoch = request.epoch;
 
         for (index, step) in request.steps.into_iter().enumerate() {
+            #[cfg(feature = "telemetry_logs")]
+            defmt::info!(
+                "Drive queue: step {=usize} start: {}",
+                index,
+                defmt::Debug2Format(&step.command)
+            );
             let completion = match epoch {
                 Some(epoch) => complete_drive_command_at_epoch(step.command, epoch).await,
                 None => complete_drive_command(step.command).await,
             };
+            #[cfg(feature = "telemetry_logs")]
+            defmt::info!(
+                "Drive queue: step {=usize} complete: {=str}",
+                index,
+                completion_status_label(&completion.status)
+            );
             last_step_completion = Some(completion.clone());
 
             match completion.status {

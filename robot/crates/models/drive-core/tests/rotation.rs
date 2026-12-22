@@ -112,13 +112,25 @@ fn assert_close(actual: f32, expected: f32) {
 }
 
 /// Assert the rotate telemetry is the worked example.
-fn assert_rotate_telemetry(telemetry: CompletionTelemetry, final_yaw_deg: f32, angle_error_deg: f32, duration_ms: u64) {
+fn assert_rotate_telemetry(
+    telemetry: CompletionTelemetry,
+    start_yaw_deg: Option<f32>,
+    final_yaw_deg: f32,
+    angle_error_deg: f32,
+    duration_ms: u64,
+) {
     match telemetry {
         CompletionTelemetry::RotateExact {
+            start_yaw_deg: actual_start,
             final_yaw_deg: actual_yaw,
             angle_error_deg: actual_error,
             duration_ms: actual_duration,
         } => {
+            match (actual_start, start_yaw_deg) {
+                (Some(actual), Some(expected)) => assert_close(actual, expected),
+                (None, None) => {}
+                _ => panic!("expected start yaw {start_yaw_deg:?}, got {actual_start:?}"),
+            }
             assert_close(actual_yaw, final_yaw_deg);
             assert_close(actual_error, angle_error_deg);
             assert_eq!(actual_duration, duration_ms);
@@ -131,10 +143,16 @@ fn assert_rotate_telemetry(telemetry: CompletionTelemetry, final_yaw_deg: f32, a
 }
 
 /// Assert the intent completed with the worked-example telemetry.
-fn assert_completed(intent: &Intent, final_yaw_deg: f32, angle_error_deg: f32, duration_ms: u64) {
+fn assert_completed(
+    intent: &Intent,
+    start_yaw_deg: Option<f32>,
+    final_yaw_deg: f32,
+    angle_error_deg: f32,
+    duration_ms: u64,
+) {
     match intent.outcome() {
         Some(DriveOutcome::Completed { telemetry }) => {
-            assert_rotate_telemetry(telemetry, final_yaw_deg, angle_error_deg, duration_ms);
+            assert_rotate_telemetry(telemetry, start_yaw_deg, final_yaw_deg, angle_error_deg, duration_ms);
         }
         other => assert!(
             matches!(other, Some(DriveOutcome::Completed { .. })),
@@ -144,14 +162,21 @@ fn assert_completed(intent: &Intent, final_yaw_deg: f32, angle_error_deg: f32, d
 }
 
 /// Assert the intent failed with `fault` and the worked-example telemetry.
-fn assert_failed(intent: &Intent, fault: DriveFault, final_yaw_deg: f32, angle_error_deg: f32, duration_ms: u64) {
+fn assert_failed(
+    intent: &Intent,
+    fault: DriveFault,
+    start_yaw_deg: Option<f32>,
+    final_yaw_deg: f32,
+    angle_error_deg: f32,
+    duration_ms: u64,
+) {
     match intent.outcome() {
         Some(DriveOutcome::Failed {
             fault: actual_fault,
             telemetry,
         }) => {
             assert_eq!(actual_fault, fault);
-            assert_rotate_telemetry(telemetry, final_yaw_deg, angle_error_deg, duration_ms);
+            assert_rotate_telemetry(telemetry, start_yaw_deg, final_yaw_deg, angle_error_deg, duration_ms);
         }
         other => assert!(
             matches!(other, Some(DriveOutcome::Failed { .. })),
@@ -333,7 +358,7 @@ fn the_first_sample_anchors_the_absolute_target() {
         IntentAction::WaitUntil { deadline_ms: 1_460 }
     );
     assert_eq!(cw.step(&observation(1_460, None)).action, IntentAction::Finished);
-    assert_completed(&cw, 150.0, 0.0, 460);
+    assert_completed(&cw, Some(170.0), 150.0, 0.0, 460);
 
     // Counter-clockwise 20° from 170°: target yaw wraps to −170°.
     let mut ccw = Intent::new(rotate(20.0, CCW, SPEED), 1_000);
@@ -355,7 +380,7 @@ fn the_first_sample_anchors_the_absolute_target() {
         IntentAction::WaitUntil { deadline_ms: 1_460 }
     );
     assert_eq!(ccw.step(&observation(1_460, None)).action, IntentAction::Finished);
-    assert_completed(&ccw, -170.0, 0.0, 460);
+    assert_completed(&ccw, Some(170.0), -170.0, 0.0, 460);
 }
 
 #[test]
@@ -439,7 +464,7 @@ fn a_sample_within_tolerance_completes_the_turn() {
     );
     assert_eq!(intent.step(&observation(1_440, None)).action, IntentAction::Finished);
     // final yaw −90.5, error 0.5, duration 440 ms.
-    assert_completed(&intent, -90.5, 0.5, 440);
+    assert_completed(&intent, Some(0.0), -90.5, 0.5, 440);
     assert_eq!(
         intent.step(&observation(1_999, None)).action,
         IntentAction::Finished,
@@ -486,8 +511,8 @@ fn the_turn_fails_after_the_flip_limit() {
     assert_eq!(now, 1_260);
     assert_eq!(last, IntentAction::SetTracks { left: 0, right: 0 });
     assert_eq!(intent.step(&observation(now, None)).action, IntentAction::Finished);
-    // final yaw 0°, error −90°, duration 260 ms.
-    assert_failed(&intent, DriveFault::CorrectionLimit, 0.0, -90.0, 260);
+    // Start yaw 0°, final yaw 0°, error −90°, duration 260 ms.
+    assert_failed(&intent, DriveFault::CorrectionLimit, Some(0.0), 0.0, -90.0, 260);
 }
 
 #[test]
@@ -515,8 +540,8 @@ fn the_turn_fails_when_the_overshoot_correction_runs_too_long() {
     assert_eq!(now, 5_060);
     assert_eq!(last, IntentAction::SetTracks { left: 0, right: 0 });
     assert_eq!(intent.step(&observation(now, None)).action, IntentAction::Finished);
-    // final yaw −95°, error +5°, duration 4 060 ms.
-    assert_failed(&intent, DriveFault::CorrectionTimeout, -95.0, 5.0, 4_060);
+    // Start yaw 0°, final yaw −95°, error +5°, duration 4 060 ms.
+    assert_failed(&intent, DriveFault::CorrectionTimeout, Some(0.0), -95.0, 5.0, 4_060);
 }
 
 #[test]
@@ -539,8 +564,9 @@ fn the_turn_times_out_with_samples_present() {
     assert_eq!(now, 9_020);
     assert_eq!(last, IntentAction::SetTracks { left: 0, right: 0 });
     assert_eq!(intent.step(&observation(now, None)).action, IntentAction::Finished);
-    // No sample ever moved the turn, so the final yaw is still 0°.
-    assert_failed(&intent, DriveFault::RotationTimeout, 0.0, -90.0, 8_020);
+    // The start anchored at 0°; no sample ever moved the turn, so the final yaw
+    // is still 0°.
+    assert_failed(&intent, DriveFault::RotationTimeout, Some(0.0), 0.0, -90.0, 8_020);
 }
 
 #[test]
@@ -559,7 +585,8 @@ fn the_turn_times_out_when_no_sample_ever_arrives() {
     assert_eq!(actions[actions.len() - 1], IntentAction::Finished);
     // The 8 000 ms bound is reached on a 40 ms no-sample tick cadence.
     assert_eq!(finished_at, 9_020);
-    assert_failed(&intent, DriveFault::RotationTimeout, 0.0, -90.0, 8_020);
+    // No sample ever anchored the start yaw.
+    assert_failed(&intent, DriveFault::RotationTimeout, None, 0.0, -90.0, 8_020);
 }
 
 #[test]
@@ -589,14 +616,14 @@ fn a_while_moving_turn_completes_with_its_elapsed_duration() {
     assert_eq!(intent.step(&observation(1_100, None)).action, IntentAction::Finished);
 
     // 1 100 − 1 000 = 100 ms.
-    assert_completed(&intent, -90.0, 0.0, 100);
+    assert_completed(&intent, Some(0.0), -90.0, 0.0, 100);
 }
 
 #[test]
 fn cancellation_telemetry_reports_the_state_at_the_interrupt() {
     // Before the first sample the yaw is 0 and the error is the raw target.
     let intent = Intent::new(rotate(90.0, CW, SPEED), 1_000);
-    assert_rotate_telemetry(intent.cancellation_telemetry(1_500), 0.0, -90.0, 500);
+    assert_rotate_telemetry(intent.cancellation_telemetry(1_500), None, 0.0, -90.0, 500);
 
     // After two samples the last yaw and the live remaining error are reported.
     let mut intent = Intent::new(rotate(90.0, CW, SPEED), 1_000);
@@ -609,5 +636,5 @@ fn cancellation_telemetry_reports_the_state_at_the_interrupt() {
         tick(&mut intent, 1_040, -30.0),
         IntentAction::SetTracks { left: 60, right: -60 }
     );
-    assert_rotate_telemetry(intent.cancellation_telemetry(1_120), -30.0, -60.0, 120);
+    assert_rotate_telemetry(intent.cancellation_telemetry(1_120), Some(0.0), -30.0, -60.0, 120);
 }

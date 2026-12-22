@@ -127,6 +127,17 @@ fn ramp_speed(base_speed: u8, remaining: f32) -> u8 {
     }
 }
 
+/// Normalise a straight-drive heading difference into (−180, 180].
+const fn heading_error_deg(reference_yaw: f32, yaw_deg: f32) -> f32 {
+    let mut error = yaw_deg - reference_yaw;
+    if error > 180.0 {
+        error -= 360.0;
+    } else if error <= -180.0 {
+        error += 360.0;
+    }
+    error
+}
+
 /// The next poll inside the heading-reference wait, never past its bound.
 const fn heading_poll_deadline(now_ms: u64, deadline_ms: u64) -> u64 {
     let polled = now_ms.saturating_add(HEADING_REFERENCE_POLL_MS);
@@ -215,8 +226,7 @@ pub struct DistanceState {
     /// IMU reference yaw captured at the first valid sample for straight-line
     /// heading control.
     reference_yaw: Option<f32>,
-    /// Newest yaw sample seen, for the feature-gated trace.
-    #[cfg_attr(not(feature = "trace"), allow(dead_code))]
+    /// Newest yaw sample seen, for telemetry and the feature-gated trace.
     last_yaw_deg: Option<f32>,
     /// Last time we observed forward progress (ms).
     last_progress_ms: u64,
@@ -396,6 +406,8 @@ impl DistanceState {
                     achieved_right_counts: 0,
                     target_left_revs: self.target_left_revs,
                     target_right_revs: self.target_right_revs,
+                    reference_yaw_deg: self.reference_yaw,
+                    final_yaw_deg: self.last_yaw_deg,
                     duration_ms: 0,
                 },
             });
@@ -618,12 +630,7 @@ impl DistanceState {
         if matches!(self.kind, DriveDistanceKind::Straight { .. })
             && let (Some(reference_yaw), Some(sample)) = (self.reference_yaw, latest_imu)
         {
-            let mut heading_error = sample.yaw_deg - reference_yaw;
-            if heading_error > 180.0 {
-                heading_error -= 360.0;
-            } else if heading_error <= -180.0 {
-                heading_error += 360.0;
-            }
+            let heading_error = heading_error_deg(reference_yaw, sample.yaw_deg);
             let ramp_speed = signed_base.unsigned_abs();
             let max_correction =
                 (f32::from(ramp_speed) * STRAIGHT_IMU_CORRECTION_SCALE).min(STRAIGHT_IMU_MAX_CORRECTION);
@@ -646,6 +653,8 @@ impl DistanceState {
                 achieved_right_counts: self.accumulated_right_counts,
                 target_left_revs: self.target_left_revs,
                 target_right_revs: self.target_right_revs,
+                reference_yaw_deg: self.reference_yaw,
+                final_yaw_deg: self.last_yaw_deg,
                 duration_ms: now_ms.saturating_sub(self.started_at_ms),
             },
             Mode::Continuous => CompletionTelemetry::None,
@@ -718,6 +727,18 @@ impl DistanceState {
                 DriveDistanceKind::CurveArc { .. } => None,
             },
             remaining_deg: 0.0,
+            remaining_revs: match self.mode {
+                Mode::Target => (self.target_inner_revs - self.inner_progress()).max(0.0),
+                Mode::Continuous => 0.0,
+            },
+            achieved_left_revs: self.accumulated_left_revs,
+            achieved_right_revs: self.accumulated_right_revs,
+            heading_error_deg: match (self.kind, self.reference_yaw, self.last_yaw_deg) {
+                (DriveDistanceKind::Straight { .. }, Some(reference_yaw), Some(yaw_deg)) => {
+                    Some(heading_error_deg(reference_yaw, yaw_deg))
+                }
+                _ => None,
+            },
             left,
             right,
             deadline_ms,

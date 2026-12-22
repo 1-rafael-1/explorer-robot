@@ -98,6 +98,8 @@ enum Phase {
 pub struct Correction {
     /// Absolute target yaw in degrees, anchored by the turn on its first sample.
     target_yaw: f32,
+    /// Anchored yaw at the start of the turn (degrees), if a sample anchored it.
+    start_yaw: Option<f32>,
     /// Direction of the original turn.
     direction: RotationDirection,
     /// Newest measured yaw in degrees.
@@ -126,6 +128,7 @@ impl Correction {
     /// from the turn's last measurement.
     pub const fn new(
         target_yaw: f32,
+        start_yaw: Option<f32>,
         direction: RotationDirection,
         anchor_yaw: f32,
         anchor_sample_ms: u64,
@@ -134,6 +137,7 @@ impl Correction {
     ) -> Self {
         Self {
             target_yaw,
+            start_yaw,
             direction,
             last_yaw: anchor_yaw,
             last_sample_ms: anchor_sample_ms,
@@ -339,6 +343,7 @@ impl Correction {
     /// The correction-inclusive rotation telemetry at `now_ms`.
     fn telemetry(&self, now_ms: u64) -> CompletionTelemetry {
         CompletionTelemetry::RotateExact {
+            start_yaw_deg: self.start_yaw,
             final_yaw_deg: self.last_yaw,
             angle_error_deg: -self.remaining_deg(),
             duration_ms: now_ms.saturating_sub(self.started_at_ms),

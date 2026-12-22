@@ -45,6 +45,10 @@ use crate::{
 /// cadence.
 const ENCODER_SAMPLING_INTERVAL_MS: u64 = 20;
 
+/// Interval between high-rate distance trace logs when `telemetry_logs` is on.
+#[cfg(feature = "telemetry_logs")]
+const TRACE_LOG_INTERVAL_MS: u64 = 100;
+
 /// Completion detail for the adapter's non-blocking action guard.
 ///
 /// Unreachable with the current model; it exists so a future defect cannot hang
@@ -125,9 +129,30 @@ pub(super) async fn run_distance_poll(model: &mut Intent) -> IntentPoll {
     // the model captures the heading reference or waits its 50 ms bound.
     let mut observation = build_observation().await;
     let mut guard = ActionGuard::new();
+    #[cfg(feature = "telemetry_logs")]
+    let mut last_trace_logged_ms: Option<u64> = None;
 
     loop {
         let step = model.step(&observation);
+
+        #[cfg(feature = "telemetry_logs")]
+        if let Some(trace) = step.trace
+            && last_trace_logged_ms.is_none_or(|last| observation.now_ms.saturating_sub(last) >= TRACE_LOG_INTERVAL_MS)
+        {
+            last_trace_logged_ms = Some(observation.now_ms);
+            info!(
+                "distance trace: yaw={=?} reference_yaw={=?} remaining_revs={=f32} left_revs={=f32} right_revs={=f32} heading_error={=?} left={=?} right={=?} deadline={=?}",
+                trace.yaw_deg,
+                trace.target_yaw_deg,
+                trace.remaining_revs,
+                trace.achieved_left_revs,
+                trace.achieved_right_revs,
+                trace.heading_error_deg,
+                trace.left,
+                trace.right,
+                trace.deadline_ms
+            );
+        }
 
         match step.action {
             IntentAction::WaitUntil { deadline_ms } => {

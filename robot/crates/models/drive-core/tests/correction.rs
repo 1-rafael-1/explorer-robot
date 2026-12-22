@@ -86,13 +86,25 @@ fn assert_close(actual: f32, expected: f32) {
 }
 
 /// Assert the rotate telemetry is the worked example.
-fn assert_rotate_telemetry(telemetry: CompletionTelemetry, final_yaw_deg: f32, angle_error_deg: f32, duration_ms: u64) {
+fn assert_rotate_telemetry(
+    telemetry: CompletionTelemetry,
+    start_yaw_deg: Option<f32>,
+    final_yaw_deg: f32,
+    angle_error_deg: f32,
+    duration_ms: u64,
+) {
     match telemetry {
         CompletionTelemetry::RotateExact {
+            start_yaw_deg: actual_start,
             final_yaw_deg: actual_yaw,
             angle_error_deg: actual_error,
             duration_ms: actual_duration,
         } => {
+            match (actual_start, start_yaw_deg) {
+                (Some(actual), Some(expected)) => assert_close(actual, expected),
+                (None, None) => {}
+                _ => panic!("expected start yaw {start_yaw_deg:?}, got {actual_start:?}"),
+            }
             assert_close(actual_yaw, final_yaw_deg);
             assert_close(actual_error, angle_error_deg);
             assert_eq!(actual_duration, duration_ms);
@@ -105,10 +117,16 @@ fn assert_rotate_telemetry(telemetry: CompletionTelemetry, final_yaw_deg: f32, a
 }
 
 /// Assert the intent completed with the worked-example telemetry.
-fn assert_completed(intent: &Intent, final_yaw_deg: f32, angle_error_deg: f32, duration_ms: u64) {
+fn assert_completed(
+    intent: &Intent,
+    start_yaw_deg: Option<f32>,
+    final_yaw_deg: f32,
+    angle_error_deg: f32,
+    duration_ms: u64,
+) {
     match intent.outcome() {
         Some(DriveOutcome::Completed { telemetry }) => {
-            assert_rotate_telemetry(telemetry, final_yaw_deg, angle_error_deg, duration_ms);
+            assert_rotate_telemetry(telemetry, start_yaw_deg, final_yaw_deg, angle_error_deg, duration_ms);
         }
         other => assert!(
             matches!(other, Some(DriveOutcome::Completed { .. })),
@@ -118,14 +136,21 @@ fn assert_completed(intent: &Intent, final_yaw_deg: f32, angle_error_deg: f32, d
 }
 
 /// Assert the intent failed with `fault` and the worked-example telemetry.
-fn assert_failed(intent: &Intent, fault: DriveFault, final_yaw_deg: f32, angle_error_deg: f32, duration_ms: u64) {
+fn assert_failed(
+    intent: &Intent,
+    fault: DriveFault,
+    start_yaw_deg: Option<f32>,
+    final_yaw_deg: f32,
+    angle_error_deg: f32,
+    duration_ms: u64,
+) {
     match intent.outcome() {
         Some(DriveOutcome::Failed {
             fault: actual_fault,
             telemetry,
         }) => {
             assert_eq!(actual_fault, fault);
-            assert_rotate_telemetry(telemetry, final_yaw_deg, angle_error_deg, duration_ms);
+            assert_rotate_telemetry(telemetry, start_yaw_deg, final_yaw_deg, angle_error_deg, duration_ms);
         }
         other => assert!(
             matches!(other, Some(DriveOutcome::Failed { .. })),
@@ -183,7 +208,7 @@ fn convergence_at_entry_finishes_without_a_pulse() {
     assert_eq!(finished_at, 1_440);
     // Correction-inclusive telemetry: the stop's final yaw, zero error, the
     // duration through the settle.
-    assert_completed(&intent, -90.0, 0.0, 440);
+    assert_completed(&intent, Some(0.0), -90.0, 0.0, 440);
 }
 
 #[test]
@@ -214,7 +239,7 @@ fn convergence_mid_pulse_stops_and_finishes() {
         ]
     );
     assert_eq!(finished_at, 1_460);
-    assert_completed(&intent, -90.0, 0.0, 460);
+    assert_completed(&intent, Some(0.0), -90.0, 0.0, 460);
 }
 
 #[test]
@@ -251,7 +276,7 @@ fn convergence_after_the_post_pulse_settle_finishes_without_another_stop() {
         ]
     );
     assert_eq!(finished_at, 1_850);
-    assert_completed(&intent, -90.2, 0.2, 850);
+    assert_completed(&intent, Some(0.0), -90.2, 0.2, 850);
 }
 
 #[test]
@@ -275,7 +300,7 @@ fn a_missing_settle_sample_keeps_the_stops_final_yaw() {
         ]
     );
     assert_eq!(finished_at, 1_440);
-    assert_completed(&intent, -90.0, 0.0, 440);
+    assert_completed(&intent, Some(0.0), -90.0, 0.0, 440);
 }
 
 // ── Torque ladder, timeout and overshoot ──────────────────────────────────────
@@ -305,7 +330,7 @@ fn the_torque_ladder_steps_down_each_iteration() {
     // The turn ramp is the first pulse; the correction ladder follows it.
     assert_eq!(&actions[actions.len() - 2..], &[tracks(0, 0), FINISHED]);
     assert_eq!(finished_at, 3_860);
-    assert_completed(&intent, -90.0, 0.0, 2_860);
+    assert_completed(&intent, Some(0.0), -90.0, 0.0, 2_860);
 }
 
 #[test]
@@ -324,7 +349,7 @@ fn a_sign_flip_after_the_settle_reverses_the_next_pulse() {
     let (actions, _) = run(&mut intent, START_MS, samples_at(samples));
 
     assert_eq!(pulses(&actions), vec![(60, -60), (35, -35), (-28, 28)]);
-    assert_completed(&intent, -90.0, 0.0, 850);
+    assert_completed(&intent, Some(0.0), -90.0, 0.0, 850);
 }
 
 #[test]
@@ -359,7 +384,14 @@ fn the_correction_exhausts_after_fifteen_pulses() {
     );
     // 1 440 + 14 × 805 + 405 + 400 = 13 515.
     assert_eq!(finished_at, 13_515);
-    assert_failed(&intent, DriveFault::CorrectionExhausted, -80.0, -10.0, 12_515);
+    assert_failed(
+        &intent,
+        DriveFault::CorrectionExhausted,
+        Some(0.0),
+        -80.0,
+        -10.0,
+        12_515,
+    );
 }
 
 // ── No correction for a while-moving turn ─────────────────────────────────────
@@ -396,5 +428,5 @@ fn a_while_moving_turn_never_enters_the_correction_phase() {
         ]
     );
     assert_eq!(finished_at, 1_100);
-    assert_completed(&intent, -90.0, 0.0, 100);
+    assert_completed(&intent, Some(0.0), -90.0, 0.0, 100);
 }

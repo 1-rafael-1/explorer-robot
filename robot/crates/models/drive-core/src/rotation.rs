@@ -198,6 +198,7 @@ impl RotationState {
     /// Telemetry for an intent that the adapter cancels at `now_ms`.
     pub fn cancellation_telemetry(&self, now_ms: u64) -> CompletionTelemetry {
         CompletionTelemetry::RotateExact {
+            start_yaw_deg: self.start_yaw,
             final_yaw_deg: self.current_yaw().unwrap_or(0.0),
             angle_error_deg: -self.current_remaining(),
             duration_ms: now_ms.saturating_sub(self.started_at_ms),
@@ -275,6 +276,7 @@ impl RotationState {
         if matches!(self.motion, RotationMotion::Stationary { .. }) {
             self.correction = Some(Correction::new(
                 self.target_yaw.unwrap_or(sample.yaw_deg),
+                self.start_yaw,
                 self.direction,
                 sample.yaw_deg,
                 sample.timestamp_ms,
@@ -287,6 +289,7 @@ impl RotationState {
 
         self.pending_outcome = Some(DriveOutcome::Completed {
             telemetry: CompletionTelemetry::RotateExact {
+                start_yaw_deg: self.start_yaw,
                 final_yaw_deg: sample.yaw_deg,
                 angle_error_deg: -self.remaining(),
                 duration_ms: now_ms.saturating_sub(self.started_at_ms),
@@ -316,6 +319,7 @@ impl RotationState {
         self.pending_outcome = Some(DriveOutcome::Failed {
             fault,
             telemetry: CompletionTelemetry::RotateExact {
+                start_yaw_deg: self.start_yaw,
                 final_yaw_deg: self.last_yaw.unwrap_or(0.0),
                 angle_error_deg: -self.remaining(),
                 duration_ms: now_ms.saturating_sub(self.started_at_ms),
@@ -357,6 +361,10 @@ impl RotationState {
             yaw_deg: self.current_yaw(),
             target_yaw_deg: self.target_yaw,
             remaining_deg: self.current_remaining(),
+            remaining_revs: 0.0,
+            achieved_left_revs: 0.0,
+            achieved_right_revs: 0.0,
+            heading_error_deg: None,
             left,
             right,
             deadline_ms,

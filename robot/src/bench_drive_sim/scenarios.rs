@@ -660,6 +660,7 @@ fn expect_distance_telemetry(
             target_left_revs,
             target_right_revs,
             duration_ms: actual_duration,
+            ..
         } => {
             if !close(*achieved_left_revs, achieved.0) || !close(*achieved_right_revs, achieved.1) {
                 return Err("unexpected achieved revolutions");
@@ -691,6 +692,7 @@ fn expect_rotate_telemetry(
             final_yaw_deg: yaw,
             angle_error_deg: error,
             duration_ms: duration,
+            ..
         } => {
             if !close(*yaw, final_yaw_deg) {
                 return Err("unexpected final yaw");
