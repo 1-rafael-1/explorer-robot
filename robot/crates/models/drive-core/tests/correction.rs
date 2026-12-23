@@ -228,8 +228,8 @@ fn convergence_mid_pulse_stops_and_finishes() {
             wait(1_040),
             tracks(0, 0),
             wait(1_440),
-            // 10° of error: round(10 × 6) = 60, clamped to the 35 start speed.
-            tracks(35, -35),
+            // 10° of error: round(10 × 6) = 60, clamped to the 60 start speed.
+            tracks(60, -60),
             wait(1_445),
             wait(1_450),
             wait(1_455),
@@ -266,7 +266,7 @@ fn convergence_after_the_post_pulse_settle_finishes_without_another_stop() {
             wait(1_040),
             tracks(0, 0),
             wait(1_440),
-            tracks(35, -35),
+            tracks(60, -60),
             wait(1_445),
             wait(1_450),
             // −90.6° is a sign flip: the overshoot stops the pulse.
@@ -307,7 +307,7 @@ fn a_missing_settle_sample_keeps_the_stops_final_yaw() {
 
 #[test]
 fn the_torque_ladder_steps_down_each_iteration() {
-    // Ten degrees of error: the 35 start speed steps down by two per iteration.
+    // Ten degrees of error: the 60 start speed steps down by two per iteration.
     // Each pulse times out at `S + 405`; the settle then finds the same error at
     // `S + 805`, so the next iteration starts there. The fourth pulse converges
     // at 3 860.
@@ -325,7 +325,7 @@ fn the_torque_ladder_steps_down_each_iteration() {
 
     assert_eq!(
         pulses(&actions),
-        vec![(60, -60), (35, -35), (33, -33), (31, -31), (29, -29)]
+        vec![(60, -60), (60, -60), (58, -58), (56, -56), (54, -54)]
     );
     // The turn ramp is the first pulse; the correction ladder follows it.
     assert_eq!(&actions[actions.len() - 2..], &[tracks(0, 0), FINISHED]);
@@ -337,7 +337,7 @@ fn the_torque_ladder_steps_down_each_iteration() {
 fn a_sign_flip_after_the_settle_reverses_the_next_pulse() {
     // The first pulse is an undershoot (+10°). Its per-iteration timeout stops
     // it, and the settle sample at 1 845 has flipped to −5°: the second pulse
-    // reverses direction and steps the ladder down to 28.
+    // reverses direction and sits at the 50 floor.
     let samples = &[
         (1_020, 0.0),
         (1_040, -90.0),
@@ -348,7 +348,7 @@ fn a_sign_flip_after_the_settle_reverses_the_next_pulse() {
     let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
     let (actions, _) = run(&mut intent, START_MS, samples_at(samples));
 
-    assert_eq!(pulses(&actions), vec![(60, -60), (35, -35), (-28, 28)]);
+    assert_eq!(pulses(&actions), vec![(60, -60), (60, -60), (-50, 50)]);
     assert_completed(&intent, Some(0.0), -90.0, 0.0, 850);
 }
 
@@ -360,26 +360,26 @@ fn the_correction_exhausts_after_fifteen_pulses() {
     let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
     let (actions, finished_at) = run(&mut intent, START_MS, samples_at(samples));
 
-    // Pulses land at 1 440, 2 245, 3 050, … and step down to the 25 floor.
+    // Pulses land at 1 440, 2 245, 3 050, … and step down to the 50 floor.
     assert_eq!(
         pulses(&actions),
         vec![
             (60, -60),
-            (35, -35),
-            (33, -33),
-            (31, -31),
-            (29, -29),
-            (27, -27),
-            (25, -25),
-            (25, -25),
-            (25, -25),
-            (25, -25),
-            (25, -25),
-            (25, -25),
-            (25, -25),
-            (25, -25),
-            (25, -25),
-            (25, -25),
+            (60, -60),
+            (58, -58),
+            (56, -56),
+            (54, -54),
+            (52, -52),
+            (50, -50),
+            (50, -50),
+            (50, -50),
+            (50, -50),
+            (50, -50),
+            (50, -50),
+            (50, -50),
+            (50, -50),
+            (50, -50),
+            (50, -50),
         ]
     );
     // 1 440 + 14 × 805 + 405 + 400 = 13 515.

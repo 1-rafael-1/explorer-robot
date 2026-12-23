@@ -48,16 +48,16 @@ const MAX_ITERATIONS: u8 = 15;
 const SETTLE_MS: u64 = 400;
 /// Starting speed for the first pulse (0-100 %).
 ///
-/// The motor driver's Motor Inrush Guard shapes each pulse like any other start
-/// from rest (ADR-0060): a 35 % pulse ramps in at the Duty Slew Limit for about
-/// 65 ms of its 400 ms timeout, losing about 8 % of its motion integral. This
-/// speed and `ITER_TIMEOUT_MS` are retuned only if the iteration count or a
-/// pulse timeout degrades as a result.
-const SPEED_START: u8 = 35;
+/// The assembled robot needs at least 50 % to break away reliably; earlier
+/// 25–35 % pulses clicked without moving and exhausted the correction. The
+/// motor driver's Motor Inrush Guard still shapes each pulse like any other
+/// start from rest (ADR-0060). This speed and `ITER_TIMEOUT_MS` are retuned
+/// only if the iteration count or a pulse timeout degrades as a result.
+const SPEED_START: u8 = 60;
 /// Speed reduction per iteration.
 const SPEED_STEP: u8 = 2;
 /// Minimum speed floor for a pulse (0-100 %).
-const SPEED_MIN: u8 = 25;
+const SPEED_MIN: u8 = 50;
 /// Maximum time a single pulse may run before it stops and moves on (ms).
 const ITER_TIMEOUT_MS: u64 = 400;
 /// Poll interval while a pulse runs and no fresh sample is available (ms).

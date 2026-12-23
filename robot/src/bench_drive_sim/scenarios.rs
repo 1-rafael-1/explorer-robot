@@ -1100,7 +1100,7 @@ fn rotate_correction_mid_pulse() -> Result<(), &'static str> {
             wait(1_040),
             set_tracks(0, 0),
             wait(1_440),
-            set_tracks(35, -35),
+            set_tracks(60, -60),
             wait(1_445),
             wait(1_450),
             wait(1_455),
@@ -1134,7 +1134,7 @@ fn rotate_correction_after_settle() -> Result<(), &'static str> {
             wait(1_040),
             set_tracks(0, 0),
             wait(1_440),
-            set_tracks(35, -35),
+            set_tracks(60, -60),
             wait(1_445),
             wait(1_450),
             set_tracks(0, 0),
@@ -1160,7 +1160,7 @@ fn rotate_correction_ladder() -> Result<(), &'static str> {
     ];
     let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| exact_sample(SAMPLES, now))?;
 
-    expect_pulses(&run, &[(60, -60), (35, -35), (33, -33), (31, -31), (29, -29)])?;
+    expect_pulses(&run, &[(60, -60), (60, -60), (58, -58), (56, -56), (54, -54)])?;
     if run.end_ms != 3_860 {
         return Err("unexpected ladder end time");
     }
@@ -1170,8 +1170,8 @@ fn rotate_correction_ladder() -> Result<(), &'static str> {
 /// A sign flip after the settle reverses the next pulse.
 fn rotate_correction_sign_flip() -> Result<(), &'static str> {
     // The first pulse runs an undershoot (+10°) and times out. The settle
-    // sample at 1 845 is −5°, so the second pulse reverses direction and steps
-    // the ladder down to 28.
+    // sample at 1 845 is −5°, so the second pulse reverses direction and sits
+    // at the 50 floor.
     const SAMPLES: &[(u64, f32)] = &[
         (1_020, 0.0),
         (1_040, -90.0),
@@ -1181,7 +1181,7 @@ fn rotate_correction_sign_flip() -> Result<(), &'static str> {
     ];
     let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| exact_sample(SAMPLES, now))?;
 
-    expect_pulses(&run, &[(60, -60), (35, -35), (-28, 28)])?;
+    expect_pulses(&run, &[(60, -60), (60, -60), (-50, 50)])?;
     expect_completed(&run, -90.0, 0.0, 850)
 }
 
@@ -1196,21 +1196,21 @@ fn rotate_correction_exhausted() -> Result<(), &'static str> {
         &run,
         &[
             (60, -60),
-            (35, -35),
-            (33, -33),
-            (31, -31),
-            (29, -29),
-            (27, -27),
-            (25, -25),
-            (25, -25),
-            (25, -25),
-            (25, -25),
-            (25, -25),
-            (25, -25),
-            (25, -25),
-            (25, -25),
-            (25, -25),
-            (25, -25),
+            (60, -60),
+            (58, -58),
+            (56, -56),
+            (54, -54),
+            (52, -52),
+            (50, -50),
+            (50, -50),
+            (50, -50),
+            (50, -50),
+            (50, -50),
+            (50, -50),
+            (50, -50),
+            (50, -50),
+            (50, -50),
+            (50, -50),
         ],
     )?;
     if run.end_ms != 13_515 {
