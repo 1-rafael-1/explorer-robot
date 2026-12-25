@@ -200,9 +200,10 @@ impl Submenu {
 
 /// A unit of work the Panel can start.
 ///
-/// Thirteen are modelled: motor, DMP compass, Attitude Zero and distance
-/// calibration; coast-and-avoid; the seven test modes beside the deferred
-/// attempt-straight. Every one is listed on its submenu today.
+/// Fourteen are modelled: motor, DMP compass, Attitude Zero and the two
+/// direction-keyed distance calibrations; coast-and-avoid; the seven test modes
+/// beside the deferred attempt-straight. Every one is listed on its submenu
+/// today.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Procedure {
     /// Calibrate: motor calibration, opening the running screen.
@@ -223,6 +224,9 @@ pub enum Procedure {
     /// Calibrate: `Distance Fwd`, the Forward distance-calibration flow
     /// (full title **Distance Calibration (Forward)**).
     DistanceCalibration,
+    /// Calibrate: `Distance Rev`, the Reverse distance-calibration flow
+    /// (full title **Distance Calibration (Reverse)**).
+    DistanceCalibrationReverse,
     /// Drive Mode: coast-and-avoid, opening the running screen.
     CoastAndAvoid,
     /// Drive Mode: the attempt-straight value screen, not started yet.
@@ -252,6 +256,7 @@ impl Procedure {
             Self::DmpCompassCalibration => "DMP Mag",
             Self::Attitude => "Attitude",
             Self::DistanceCalibration => "Distance Fwd",
+            Self::DistanceCalibrationReverse => "Distance Rev",
             Self::CoastAndAvoid => "Coast & Avoid",
             Self::AttemptStraight => "Attempt Straight",
             Self::BasicMotor => "Basic Motor Test",
@@ -274,6 +279,7 @@ impl Procedure {
         match self {
             Self::Attitude => "Attitude Zero Calibration",
             Self::DistanceCalibration => "Distance Calibration (Forward)",
+            Self::DistanceCalibrationReverse => "Distance Calibration (Reverse)",
             _ => self.label(),
         }
     }
@@ -289,6 +295,7 @@ impl Procedure {
     pub const fn destination(self) -> Screen {
         match self {
             Self::DistanceCalibration => Screen::ValueEntry(ValueFlow::DistanceCalibration),
+            Self::DistanceCalibrationReverse => Screen::ValueEntry(ValueFlow::DistanceCalibrationReverse),
             Self::AttemptStraight => Screen::ValueEntry(ValueFlow::AttemptStraight),
             Self::DmpCompassCalibration | Self::Attitude => Screen::Prompt,
             Self::MotorCalibration
@@ -312,9 +319,11 @@ impl Procedure {
     #[must_use]
     pub const fn parent(self) -> Option<Screen> {
         match self {
-            Self::MotorCalibration | Self::DmpCompassCalibration | Self::Attitude | Self::DistanceCalibration => {
-                Some(Screen::Calibrate)
-            }
+            Self::MotorCalibration
+            | Self::DmpCompassCalibration
+            | Self::Attitude
+            | Self::DistanceCalibration
+            | Self::DistanceCalibrationReverse => Some(Screen::Calibrate),
             Self::CoastAndAvoid | Self::AttemptStraight => Some(Screen::DriveMode),
             Self::BasicMotor | Self::Turns | Self::StraightDrive | Self::ArcDrive | Self::Imu6Axis | Self::Imu9Axis => {
                 Some(Screen::TestMode)
@@ -342,7 +351,11 @@ impl Procedure {
     pub const fn is_calibration(self) -> bool {
         matches!(
             self,
-            Self::MotorCalibration | Self::DmpCompassCalibration | Self::Attitude | Self::DistanceCalibration
+            Self::MotorCalibration
+                | Self::DmpCompassCalibration
+                | Self::Attitude
+                | Self::DistanceCalibration
+                | Self::DistanceCalibrationReverse
         )
     }
 
@@ -363,6 +376,7 @@ impl Procedure {
                 | Self::DmpCompassCalibration
                 | Self::Attitude
                 | Self::DistanceCalibration
+                | Self::DistanceCalibrationReverse
                 | Self::BasicMotor
                 | Self::RangefinderTest
                 | Self::AttemptStraight
@@ -442,12 +456,14 @@ const MAIN_MENU_ITEMS: [Item; 5] = [
 /// The Calibrate submenu's entries, in display order.
 ///
 /// `DMP Mag` is the only magnetometer calibration. `Attitude` is the Attitude
-/// Zero Calibration and `Distance` keeps its place at the end.
-const CALIBRATE_ITEMS: [Item; 4] = [
+/// Zero Calibration and the two distance directions stay grouped at the end,
+/// Forward then Reverse.
+const CALIBRATE_ITEMS: [Item; 5] = [
     Item::Procedure(Procedure::MotorCalibration),
     Item::Procedure(Procedure::DmpCompassCalibration),
     Item::Procedure(Procedure::Attitude),
     Item::Procedure(Procedure::DistanceCalibration),
+    Item::Procedure(Procedure::DistanceCalibrationReverse),
 ];
 
 /// The Drive Mode submenu's entries, in display order.
@@ -561,6 +577,9 @@ impl Screen {
             Self::RoomScan => Some(Item::ScreenEntry(ScreenEntry::RoomScan)),
             Self::Link => Some(Item::ScreenEntry(ScreenEntry::Link)),
             Self::ValueEntry(ValueFlow::DistanceCalibration) => Some(Item::Procedure(Procedure::DistanceCalibration)),
+            Self::ValueEntry(ValueFlow::DistanceCalibrationReverse) => {
+                Some(Item::Procedure(Procedure::DistanceCalibrationReverse))
+            }
             Self::ValueEntry(ValueFlow::AttemptStraight) => Some(Item::Procedure(Procedure::AttemptStraight)),
         }
     }
@@ -629,13 +648,16 @@ impl Screen {
 /// A value-entry flow: the range, step, and preset for one distance setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValueFlow {
-    /// Distance calibration: 0–500 cm in 1 cm steps.
+    /// Forward distance calibration: 0–500 cm in 1 cm steps.
     ///
     /// The upper bound is wide because a robot still on the retired
     /// 960-counts-per-revolution scale can overshoot the 150 cm nominal leg
     /// roughly threefold, and the operator must be able to enter what was
     /// actually measured rather than a clamped value.
     DistanceCalibration,
+    /// Reverse distance calibration: the same range, step and preset as
+    /// [`Self::DistanceCalibration`].
+    DistanceCalibrationReverse,
     /// Attempt-straight-line distance: 10–5000 cm in 10 cm steps.
     AttemptStraight,
 }
@@ -645,7 +667,7 @@ impl ValueFlow {
     #[must_use]
     pub const fn min(self) -> i32 {
         match self {
-            Self::DistanceCalibration => 0,
+            Self::DistanceCalibration | Self::DistanceCalibrationReverse => 0,
             Self::AttemptStraight => 10,
         }
     }
@@ -654,7 +676,7 @@ impl ValueFlow {
     #[must_use]
     pub const fn max(self) -> i32 {
         match self {
-            Self::DistanceCalibration => 500,
+            Self::DistanceCalibration | Self::DistanceCalibrationReverse => 500,
             Self::AttemptStraight => 5000,
         }
     }
@@ -663,7 +685,7 @@ impl ValueFlow {
     #[must_use]
     pub const fn step(self) -> i32 {
         match self {
-            Self::DistanceCalibration => 1,
+            Self::DistanceCalibration | Self::DistanceCalibrationReverse => 1,
             Self::AttemptStraight => 10,
         }
     }
@@ -672,7 +694,7 @@ impl ValueFlow {
     #[must_use]
     pub const fn preset(self) -> i32 {
         match self {
-            Self::DistanceCalibration => 150,
+            Self::DistanceCalibration | Self::DistanceCalibrationReverse => 150,
             Self::AttemptStraight => 100,
         }
     }
@@ -681,7 +703,7 @@ impl ValueFlow {
     #[must_use]
     pub const fn unit(self) -> &'static str {
         match self {
-            Self::DistanceCalibration | Self::AttemptStraight => "cm",
+            Self::DistanceCalibration | Self::DistanceCalibrationReverse | Self::AttemptStraight => "cm",
         }
     }
 }

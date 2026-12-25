@@ -510,10 +510,16 @@ async fn handle_activation(ui: &mut Ui, screen_before: Screen, value_before: i32
         // the screen it was tapped on: the item names its own screen.
         (_, Some(Hit::MenuItem(item))) => handle_menu_item(ui, item).await,
         (Screen::RoomScan, Some(Hit::Back)) => leave_room_scan().await,
-        (Screen::ValueEntry(ValueFlow::DistanceCalibration), Some(Hit::Save)) => {
+        (
+            Screen::ValueEntry(ValueFlow::DistanceCalibration | ValueFlow::DistanceCalibrationReverse),
+            Some(Hit::Save),
+        ) => {
             save_distance_calibration(value_before).await;
         }
-        (Screen::ValueEntry(ValueFlow::DistanceCalibration), Some(Hit::Cancel)) => {
+        (
+            Screen::ValueEntry(ValueFlow::DistanceCalibration | ValueFlow::DistanceCalibrationReverse),
+            Some(Hit::Cancel),
+        ) => {
             cancel_distance_calibration().await;
         }
         (Screen::ValueEntry(ValueFlow::AttemptStraight), Some(Hit::Save)) => {
@@ -750,8 +756,10 @@ async fn hold_or_leave_calibration(ui: &mut Ui, generation: u32) {
                 // Report until the operator's Back dismisses it; the Activity detail
                 // carries the saved/failed outcome.
                 ui.show_status(status_view(&snapshot, None));
-            } else if matches!(procedure, Procedure::MotorCalibration | Procedure::DistanceCalibration)
-                && matches!(snapshot.stage, Stage::Complete | Stage::Failed)
+            } else if matches!(
+                procedure,
+                Procedure::MotorCalibration | Procedure::DistanceCalibration | Procedure::DistanceCalibrationReverse
+            ) && matches!(snapshot.stage, Stage::Complete | Stage::Failed)
             {
                 // The Motor Calibration and Distance Calibration hold their
                 // Result Report on success and on a measured or save failure. The
@@ -796,7 +804,11 @@ async fn enter_distance_entry(ui: &mut Ui) {
     if snapshot.stage == Stage::Failed {
         ui.set_status(status_view(&snapshot, None));
     } else {
-        ui.show_value_entry(ValueFlow::DistanceCalibration);
+        let flow = match snapshot.procedure() {
+            Some(Procedure::DistanceCalibrationReverse) => ValueFlow::DistanceCalibrationReverse,
+            _ => ValueFlow::DistanceCalibration,
+        };
+        ui.show_value_entry(flow);
     }
 }
 
@@ -885,7 +897,7 @@ fn status_view(snapshot: &Snapshot, readout: Option<Readout>) -> StatusView {
         // A Distance Calibration holds its per-run Result Report on success and
         // on a rejection or save failure; a fast refusal (no motor curve) has no
         // summary, so its reason stays on the panel.
-        Some(Procedure::DistanceCalibration) => match snapshot.stage {
+        Some(Procedure::DistanceCalibration | Procedure::DistanceCalibrationReverse) => match snapshot.stage {
             Stage::Complete | Stage::Failed => readout.map_or(view, |result| view.with_readout(result)),
             Stage::Running => view,
         },
@@ -1031,7 +1043,9 @@ async fn procedure_readout(snapshot: &Snapshot) -> Option<Readout> {
                 | drive_test_readout::DriveTestSummary::DistanceCalibration(_) => None,
             })
         }
-        Some(Procedure::DistanceCalibration) if snapshot.stage != Stage::Running => {
+        Some(Procedure::DistanceCalibration | Procedure::DistanceCalibrationReverse)
+            if snapshot.stage != Stage::Running =>
+        {
             drive_test_readout::summary().await.and_then(|summary| match summary {
                 drive_test_readout::DriveTestSummary::DistanceCalibration(result) => {
                     Some(Readout::DistanceCalibration(result))
@@ -1063,7 +1077,11 @@ async fn procedure_readout(snapshot: &Snapshot) -> Option<Readout> {
             motor_readout::summary().await.map(Readout::BasicMotorSummary)
         }
         Some(
-            Procedure::Turns | Procedure::StraightDrive | Procedure::MotorCalibration | Procedure::DistanceCalibration,
+            Procedure::Turns
+            | Procedure::StraightDrive
+            | Procedure::MotorCalibration
+            | Procedure::DistanceCalibration
+            | Procedure::DistanceCalibrationReverse,
         ) => None,
         Some(procedure) if ImuReadoutKind::for_procedure(procedure).is_some() => {
             imu_test::snapshot().await.map(Readout::Imu)

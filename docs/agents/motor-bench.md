@@ -379,14 +379,18 @@ reported correction stay logical. A curve saved under the old polarity must be
 re-derived; running Motor Calibration again writes the v5 record for the current
 polarity.
 
-`Distance Fwd` under `Calibrate` is the Forward Distance Calibration. It requires
-a loaded Motor Calibration Curve (failing fast with `Run Motor Calibration first`
-otherwise), drives the fixed 150 cm leg at speed 80 forward on the nominal scale,
-and on commit saves only the Forward scale and measured flag with flash
-confirmation. It holds a Result Report with the direction, counts, measured cm,
-counts/cm, counts/rev and saved/not-saved status. The Reverse direction remains
-nominal and reports Missing until its own Procedure runs, and the overall Distance
-calibration reports Loaded only when both directions are measured.
+`Distance Fwd` and `Distance Rev` under `Calibrate` are the two independent
+Direction Distance Calibrations, one per travel direction. Each requires a loaded
+Motor Calibration Curve (failing fast with `Run Motor Calibration first`
+otherwise), drives the fixed 150 cm leg at speed 80 in its own direction on the
+nominal scale, and on commit saves only that direction's scale and measured flag
+with flash confirmation, preserving the motor curve, run id and the other
+direction. Each holds a Result Report with the direction, counts, measured cm,
+counts/cm, counts/rev and saved/not-saved status; cancelling restores only that
+direction's previous scale. An unmeasured direction stays nominal and reports
+Missing, and the overall Distance calibration reports Loaded only when both
+directions are measured. `Distance Fwd` keeps wire id `0x0004`; `Distance Rev`
+adds `0x0010`.
 
 ## 7. Corrected-divergence regression
 
@@ -512,9 +516,10 @@ and stay. Before committing other changes:
 - Result Report contents, Back, and a second run with no stale numbers.
 - The Basic Motor Test's `Corr`-prefixed rows, the `Raw spread` line and the
   `Corr max` / `All-leg max` footers on glass.
-- `Distance Fwd` (and, once available, `Distance Rev`) with a tape measure on the
-  floor; check the held Result Report, Forward measured and Reverse Missing in
-  System Info, and Straight Drive's per-direction reported distance.
+- `Distance Fwd` and `Distance Rev` with a tape measure on the floor; check each
+  held Result Report, a one-direction run still leaving the other direction
+  Missing in System Info, both measured after both runs, and Straight Drive's
+  per-direction reported distance.
 - The live pair readout on glass.
 - The physical brake after a floor-drop.
 

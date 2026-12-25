@@ -360,7 +360,12 @@ fn catalogue_pages_round_trip() {
         CatalogueEntry {
             procedure_id: ProcedureId::DISTANCE_CALIBRATION,
             flags: CatalogueFlags::CALIBRATION | CatalogueFlags::AVAILABLE,
-            label: "Distance calib",
+            label: "Distance Fwd",
+        },
+        CatalogueEntry {
+            procedure_id: ProcedureId::DISTANCE_CALIBRATION_REVERSE,
+            flags: CatalogueFlags::CALIBRATION,
+            label: "Distance Rev",
         },
         CatalogueEntry {
             procedure_id: ProcedureId::COAST_AND_AVOID,
@@ -403,17 +408,17 @@ fn catalogue_pages_round_trip() {
             label: "IMU 9-axis",
         },
     ];
-    assert_eq!(entries.len(), 11, "the fixture holds the whole catalogue");
+    assert_eq!(entries.len(), 12, "the fixture holds the whole catalogue");
 
     let mut buffer = [0u8; CataloguePage::ENCODED_LEN];
     let first_page = &entries[..CATALOGUE_PAGE_SIZE];
-    let Ok(written) = encode_catalogue_page(11, 0, first_page.iter().copied(), &mut buffer) else {
+    let Ok(written) = encode_catalogue_page(12, 0, first_page.iter().copied(), &mut buffer) else {
         return;
     };
     let Ok(decoded) = CataloguePage::decode(&buffer[..written]) else {
         return;
     };
-    assert_eq!(decoded.total, 11, "total spans every page");
+    assert_eq!(decoded.total, 12, "total spans every page");
     assert_eq!(decoded.page, 0, "page zero");
     assert_eq!(decoded.count(), 8, "the first page is full");
     let collected: Vec<_> = decoded.entries().collect();
@@ -424,24 +429,24 @@ fn catalogue_pages_round_trip() {
     assert_round_trip(&CommandMessage::CataloguePage(decoded), Command::GetCatalogue);
 
     let second_page = &entries[CATALOGUE_PAGE_SIZE..];
-    let Ok(written) = encode_catalogue_page(11, 1, second_page.iter().copied(), &mut buffer) else {
+    let Ok(written) = encode_catalogue_page(12, 1, second_page.iter().copied(), &mut buffer) else {
         return;
     };
     let Ok(decoded) = CataloguePage::decode(&buffer[..written]) else {
         return;
     };
-    assert_eq!(decoded.total, 11, "total is unchanged on the last page");
+    assert_eq!(decoded.total, 12, "total is unchanged on the last page");
     assert_eq!(decoded.page, 1, "page one");
-    assert_eq!(decoded.count(), 3, "the remaining three entries fit");
+    assert_eq!(decoded.count(), 4, "the remaining four entries fit");
 
-    let Ok(written) = encode_catalogue_page(11, 2, [], &mut buffer) else {
+    let Ok(written) = encode_catalogue_page(12, 2, [], &mut buffer) else {
         return;
     };
     let Ok(decoded) = CataloguePage::decode(&buffer[..written]) else {
         return;
     };
     assert_eq!(decoded.count(), 0, "a page past the end is empty");
-    assert_eq!(decoded.total, 11, "a page past the end still reports the total");
+    assert_eq!(decoded.total, 12, "a page past the end still reports the total");
     assert_eq!(decoded.entries().next(), None, "there is nothing to iterate");
 }
 

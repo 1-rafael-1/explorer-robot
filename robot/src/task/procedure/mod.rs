@@ -444,7 +444,8 @@ pub async fn dispatch(procedure: Procedure, origin: ClaimOrigin) -> StartOutcome
         Procedure::MotorCalibration
         | Procedure::DmpCompassCalibration
         | Procedure::Attitude
-        | Procedure::DistanceCalibration => {
+        | Procedure::DistanceCalibration
+        | Procedure::DistanceCalibrationReverse => {
             drive::calibration::start(claim, procedure).await;
             true
         }

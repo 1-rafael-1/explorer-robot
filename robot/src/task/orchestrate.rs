@@ -93,7 +93,8 @@ async fn handle_procedure_finished(procedure: Procedure, stage: Stage, detail: &
         Procedure::MotorCalibration
         | Procedure::DmpCompassCalibration
         | Procedure::Attitude
-        | Procedure::DistanceCalibration => {
+        | Procedure::DistanceCalibration
+        | Procedure::DistanceCalibrationReverse => {
             ui::send_ui_event(UiEvent::CalibrationCompleted { generation }).await;
         }
         // Straight Drive, Turns Test and the Basic Motor Test hold their Result

@@ -82,6 +82,7 @@ pub async fn start(claim: Claim, procedure: Procedure) {
         | Procedure::DmpCompassCalibration
         | Procedure::Attitude
         | Procedure::DistanceCalibration
+        | Procedure::DistanceCalibrationReverse
         | Procedure::CoastAndAvoid
         | Procedure::AttemptStraight => {
             defmt::warn!("testmode: {} is not a test", procedure.label());

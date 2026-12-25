@@ -116,10 +116,12 @@ at a time.
 
 Procedure ids are stable and never reused: `0x0000` idle and `0x0001` boot are Activity-only;
 `0x0002` MotorCalibration, `0x0003` MagCalibration (retired; the id is never reused),
-`0x0004` DistanceCalibration, `0x0005` CoastAndAvoid, `0x0006` AttemptStraight (the only one with
-params, `target_distance_cm u16`), `0x0007` BasicMotor, `0x0008` Turns, `0x0009` StraightDrive,
-`0x000A` ArcDrive, `0x000B` Imu6Axis, `0x000C` Imu9Axis, `0x000D` Manual Drive (Activity-only),
-`0x000E` DmpCompassCalibration (hands-on, not Remote-startable).
+`0x0004` DistanceCalibration (Forward), `0x0005` CoastAndAvoid, `0x0006` AttemptStraight (the only
+one with params, `target_distance_cm u16`), `0x0007` BasicMotor, `0x0008` Turns,
+`0x0009` StraightDrive, `0x000A` ArcDrive, `0x000B` Imu6Axis, `0x000C` Imu9Axis,
+`0x000D` Manual Drive (Activity-only), `0x000E` DmpCompassCalibration (hands-on, not
+Remote-startable), `0x000F` RangefinderTest (hands-on, not Remote-startable),
+`0x0010` DistanceCalibrationReverse (hands-on, not Remote-startable).
 
 **Update 2026-11-13 (ADR-0045).** DMP Compass Calibration adds `0x000E` and retires the host
 MagCalibration Procedure, `ImuFlags` and `mag_cal_status`. The wire layout is unchanged: the
@@ -129,8 +131,8 @@ MagCalibration Procedure, `ImuFlags` and `mag_cal_status`. The wire layout is un
 no prompt telemetry crosses the wire.
 
 Not every listed Procedure is available to start from the Remote yet: AttemptStraight models a
-value screen but the firmware does not start it, and DistanceCalibration needs the panel's
-value-entry flow after its drive step. The catalogue carries an `available` flag rather than
+value screen but the firmware does not start it, and both DistanceCalibration (Forward) and
+DistanceCalibrationReverse need the panel's value-entry flow after their drive steps. The catalogue carries an `available` flag rather than
 omitting them, so the panel and Remote show the same menu with the same disabled entries;
 `START_PROCEDURE` on an unavailable Procedure is `REJECTED`.
 
@@ -149,8 +151,14 @@ count × { procedure_id u16, flags u8, label_len u8, label UTF-8 ≤24 B }
 ```
 
 Flags: bit 0 interactive, bit 1 calibration, bit 2 takes params, bit 3 available (startable
-from the Remote now); bits 4–7 reserved. Page size 8, so the 11 Procedures are two pages; the
+from the Remote now); bits 4–7 reserved. Page size 8, so the 13 Procedures are two pages; the
 app pages until it has `total`.
+
+**Update 2026-12-26 (ADR-0066).** The Reverse Distance Calibration is an additive Procedure
+identity, `DistanceCalibrationReverse` at `0x0010`; `0x0004` remains the Forward identity. The
+Catalogue, Activity stream and `procedure_completed` Event carry both ids. The reverse entry is
+hands-on and not Remote-startable, so its catalogue flags match Forward's (calibration set,
+available clear). No other payload layout changes; the unknown-id tolerance is unchanged.
 
 `GET_STATUS` response:
 

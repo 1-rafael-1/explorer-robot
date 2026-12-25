@@ -94,6 +94,16 @@ distance-scale save preserves the curve, raw measurements, run id and the other
 direction. The summary is built once at boot load and again when a save lands, so
 the UI tick copies it and never reads flash.
 
+**Distance Calibration procedures.** `Calibrate` lists `Distance Fwd` and
+`Distance Rev` together at the end, both hands-on and panel-only. Each requires
+a loaded Motor Calibration Curve, drives the fixed 150 cm leg at speed 80 in its
+direction on the nominal scale, and saves only its own direction's scale and
+measured flag with flash confirmation, preserving the motor curve, run id and the
+other direction. The Forward procedure keeps wire `ProcedureId` `0x0004`; the
+Reverse procedure adds the additive `0x0010`. The Catalogue, Activity stream and
+command mapping carry both, and the Reverse entry carries the same calibration
+flag and disabled-for-Remote availability as Forward.
+
 See the [firmware identity bench and glass pass](../agents/firmware-identity-bench.md)
 for the manual acceptance; it is **pending/manual**, not a verified result.
 

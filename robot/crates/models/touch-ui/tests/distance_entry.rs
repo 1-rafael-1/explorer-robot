@@ -22,13 +22,13 @@ fn slider_right() -> i32 {
 
 #[test]
 fn distance_calibration_accepts_a_three_times_overshoot() {
-    let flow = ValueFlow::DistanceCalibration;
-
-    assert_eq!(flow.min(), 0);
-    assert_eq!(flow.max(), 500);
-    assert_eq!(flow.step(), 1);
-    assert_eq!(flow.preset(), 150);
-    assert_eq!(flow.unit(), "cm");
+    for flow in [ValueFlow::DistanceCalibration, ValueFlow::DistanceCalibrationReverse] {
+        assert_eq!(flow.min(), 0);
+        assert_eq!(flow.max(), 500);
+        assert_eq!(flow.step(), 1);
+        assert_eq!(flow.preset(), 150);
+        assert_eq!(flow.unit(), "cm");
+    }
 }
 
 #[test]

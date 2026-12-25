@@ -130,6 +130,10 @@ fn open_value_entry(flow: ValueFlow) -> Ui {
             tap_item(&mut ui, 1);
             tap_item(&mut ui, 3);
         }
+        ValueFlow::DistanceCalibrationReverse => {
+            tap_item(&mut ui, 1);
+            tap_item(&mut ui, 4);
+        }
         ValueFlow::AttemptStraight => {
             tap_item(&mut ui, 2);
             tap_item(&mut ui, 1);
@@ -197,6 +201,7 @@ fn the_menu_tree_matches_the_robot() {
             Item::Procedure(Procedure::DmpCompassCalibration),
             Item::Procedure(Procedure::Attitude),
             Item::Procedure(Procedure::DistanceCalibration),
+            Item::Procedure(Procedure::DistanceCalibrationReverse),
         ]
         .as_slice()
     );
@@ -252,7 +257,7 @@ fn the_menu_tree_matches_the_robot() {
     );
     assert_eq!(
         labels(Screen::Calibrate),
-        ["Motor", "DMP Mag", "Attitude", "Distance Fwd"]
+        ["Motor", "DMP Mag", "Attitude", "Distance Fwd", "Distance Rev"]
     );
     assert_eq!(labels(Screen::DriveMode), ["Coast & Avoid", "Attempt Straight"]);
     assert_eq!(
@@ -280,6 +285,7 @@ fn the_menu_tree_matches_the_robot() {
     assert_eq!(Screen::Link.items(), []);
     assert_eq!(Screen::InfoPage(InfoPage::Firmware).items(), []);
     assert_eq!(Screen::ValueEntry(ValueFlow::DistanceCalibration).items(), []);
+    assert_eq!(Screen::ValueEntry(ValueFlow::DistanceCalibrationReverse).items(), []);
 }
 
 /// Test that every list screen's entries are distinct and each one is labelled.
@@ -332,6 +338,7 @@ fn every_menu_entry_is_a_listed_item() {
             Item::Procedure(Procedure::DmpCompassCalibration),
             Item::Procedure(Procedure::Attitude),
             Item::Procedure(Procedure::DistanceCalibration),
+            Item::Procedure(Procedure::DistanceCalibrationReverse),
             Item::Procedure(Procedure::CoastAndAvoid),
             Item::Procedure(Procedure::AttemptStraight),
             Item::Procedure(Procedure::BasicMotor),
@@ -362,7 +369,7 @@ fn every_menu_entry_is_a_listed_item() {
     assert_eq!(Item::ScreenEntry(ScreenEntry::Link).label(), "Link");
 }
 
-/// Test that the menus list thirteen Procedures: the twelve the firmware runs
+/// Test that the menus list fourteen Procedures: the thirteen the firmware runs
 /// today plus the deferred attempt-straight, and no Procedure twice.
 #[test]
 fn the_menus_list_every_procedure_once() {
@@ -371,7 +378,7 @@ fn the_menus_list_every_procedure_once() {
         .flat_map(|screen| screen.items().iter().copied())
         .filter_map(Item::as_procedure)
         .collect();
-    assert_eq!(procedures.len(), 13);
+    assert_eq!(procedures.len(), 14);
     for (index, procedure) in procedures.iter().enumerate() {
         assert!(!procedure.label().is_empty(), "{procedure:?} is labelled");
         assert!(!procedures[..index].contains(procedure), "{procedure:?} is listed once");
@@ -426,7 +433,7 @@ fn back_returns_from_every_submenu() {
 #[test]
 fn every_entry_names_its_own_title_and_parent() {
     // Every entry the crate ships, with the parent it states for itself.
-    let expected: [(Item, Screen); 29] = [
+    let expected: [(Item, Screen); 30] = [
         (Item::ScreenEntry(ScreenEntry::SystemInfo), Screen::MainMenu),
         (Item::Submenu(Submenu::Calibrate), Screen::MainMenu),
         (Item::Submenu(Submenu::DriveMode), Screen::MainMenu),
@@ -436,6 +443,10 @@ fn every_entry_names_its_own_title_and_parent() {
         (Item::Procedure(Procedure::DmpCompassCalibration), Screen::Calibrate),
         (Item::Procedure(Procedure::Attitude), Screen::Calibrate),
         (Item::Procedure(Procedure::DistanceCalibration), Screen::Calibrate),
+        (
+            Item::Procedure(Procedure::DistanceCalibrationReverse),
+            Screen::Calibrate,
+        ),
         (Item::Procedure(Procedure::CoastAndAvoid), Screen::DriveMode),
         (Item::Procedure(Procedure::AttemptStraight), Screen::DriveMode),
         (Item::Procedure(Procedure::BasicMotor), Screen::TestMode),
@@ -538,6 +549,7 @@ fn interactive_procedures_match_their_producers() {
         Procedure::DmpCompassCalibration,
         Procedure::Attitude,
         Procedure::DistanceCalibration,
+        Procedure::DistanceCalibrationReverse,
         Procedure::BasicMotor,
         Procedure::AttemptStraight,
         Procedure::Turns,
@@ -641,6 +653,7 @@ fn a_procedure_supplies_its_running_views_title_and_parent() {
     for (procedure, parent) in [
         (Procedure::MotorCalibration, Screen::Calibrate),
         (Procedure::DistanceCalibration, Screen::Calibrate),
+        (Procedure::DistanceCalibrationReverse, Screen::Calibrate),
         (Procedure::CoastAndAvoid, Screen::DriveMode),
         (Procedure::AttemptStraight, Screen::DriveMode),
         (Procedure::BasicMotor, Screen::TestMode),
@@ -661,6 +674,7 @@ fn a_procedure_supplies_its_running_views_title_and_parent() {
         Procedure::DmpCompassCalibration,
         Procedure::Attitude,
         Procedure::DistanceCalibration,
+        Procedure::DistanceCalibrationReverse,
     ] {
         assert!(procedure.is_calibration(), "{procedure:?} is a calibration");
     }
@@ -1682,6 +1696,14 @@ fn calibration_summary_maps_each_direction_independently() {
     assert!(!partial.distance.reverse.measured);
     assert_eq!(partial.distance.reverse.counts_per_cm, None);
     assert!(!partial.distance.is_loaded());
+
+    let only_reverse = DirectionalDistanceScale::new(None, Some(reverse));
+    let partial_reverse = CalibrationSummary::from_record(&symmetric_record_with(only_reverse));
+    assert!(!partial_reverse.distance.forward.measured);
+    assert_eq!(partial_reverse.distance.forward.counts_per_cm, None);
+    assert!(partial_reverse.distance.reverse.measured);
+    assert_eq!(partial_reverse.distance.reverse.counts_per_cm, Some(17.6));
+    assert!(!partial_reverse.distance.is_loaded());
 }
 
 /// Test that a distance-only update changes the distance rows and leaves the
@@ -1728,6 +1750,36 @@ fn calibration_summary_maps_a_one_direction_record() {
     assert!(!summary.distance.reverse.measured);
     assert_eq!(summary.distance.reverse.counts_per_cm, None);
     assert!(!summary.distance.is_loaded());
+}
+
+/// Test that the Distance page reports Loaded only when both directions are
+/// measured, and a reverse-only record still leaves Forward Missing.
+#[test]
+fn distance_page_reports_loaded_only_when_both_directions_are_measured() {
+    let mut info = sample_system_info();
+    info.distance_calibration = CalibrationStatus::Missing;
+    info.calibration.distance.forward = DirectionCalibrationSummary {
+        counts_per_cm: None,
+        counts_per_rev: None,
+        measured: false,
+    };
+
+    let rows = info_rows(InfoPage::Distance, &info);
+    assert_eq!(rows[0], ("Status".to_owned(), "Missing".to_owned()));
+    assert_eq!(rows[3], ("Fwd measured".to_owned(), "Missing".to_owned()));
+    assert_eq!(rows[4], ("Rev counts/cm".to_owned(), "17.6".to_owned()));
+    assert_eq!(rows[6], ("Rev measured".to_owned(), "measured".to_owned()));
+
+    info.distance_calibration = CalibrationStatus::Loaded;
+    info.calibration.distance.forward = DirectionCalibrationSummary {
+        counts_per_cm: Some(17.4),
+        counts_per_rev: Some(1740.0),
+        measured: true,
+    };
+    let rows = info_rows(InfoPage::Distance, &info);
+    assert_eq!(rows[0], ("Status".to_owned(), "Loaded".to_owned()));
+    assert_eq!(rows[3], ("Fwd measured".to_owned(), "measured".to_owned()));
+    assert_eq!(rows[6], ("Rev measured".to_owned(), "measured".to_owned()));
 }
 
 /// Test the Distance page's separate Forward and Reverse rows when only one
@@ -1789,6 +1841,40 @@ fn distance_fwd_procedure_identity_is_labelled_with_direction() {
     );
 }
 
+/// Test the `Distance Rev` Procedure identity: short menu label, full direction
+/// title, destination and the same hands-on metadata as Forward.
+#[test]
+fn distance_rev_procedure_identity_is_labelled_with_direction() {
+    let procedure = Procedure::DistanceCalibrationReverse;
+    assert_eq!(procedure.label(), "Distance Rev");
+    assert_eq!(procedure.title(), "Distance Calibration (Reverse)");
+    assert_eq!(procedure.parent(), Some(Screen::Calibrate));
+    assert_eq!(procedure.landing_screen(), Screen::Calibrate);
+    assert!(procedure.is_calibration());
+    assert!(procedure.is_hands_on(), "distance calibration is panel-only");
+    assert!(!procedure.interactive());
+    assert_eq!(
+        procedure.destination(),
+        Screen::ValueEntry(ValueFlow::DistanceCalibrationReverse)
+    );
+    assert_eq!(
+        Screen::ValueEntry(ValueFlow::DistanceCalibrationReverse).title(),
+        "Distance Rev",
+        "the value-entry screen names the direction being measured"
+    );
+
+    let ui = open_value_entry(ValueFlow::DistanceCalibrationReverse);
+    assert_eq!(ui.title(), "Distance Rev");
+    assert_eq!(ui.value(), 150);
+}
+
+/// Test that both distance entries stay grouped at the end of Calibrate, Forward
+/// then Reverse.
+#[test]
+fn calibrate_groups_distance_fwd_then_reverse_at_the_end() {
+    assert_eq!(&labels(Screen::Calibrate)[3..], &["Distance Fwd", "Distance Rev"]);
+}
+
 /// Test the Distance Calibration Result Report rows: direction, counts, taped
 /// distance, counts/cm, counts/rev and saved/not-saved status.
 #[test]
@@ -1822,6 +1908,24 @@ fn distance_calibration_result_rows_show_direction_measurement_and_status() {
     let mut ui = Ui::new();
     assert!(ui.show_status(view));
     assert_eq!(ui.title(), "Distance Calibration (Forward)");
+    render_ok(&ui);
+
+    let reverse = DistanceCalibrationResult::empty(Direction::Reverse)
+        .with_measurement(2_640, 150, 17.6, 334.6)
+        .with_status(SummaryStatus::Saved);
+    assert_eq!(reverse.row(0).as_str(), "Direction  Reverse");
+    assert_eq!(reverse.row(1).as_str(), "Counts  2640");
+    assert_eq!(reverse.row(2).as_str(), "Measured  150 cm");
+    assert_eq!(reverse.row(3).as_str(), "Counts/cm  17.60");
+    assert_eq!(reverse.row(4).as_str(), "Counts/rev  335");
+    assert_eq!(reverse.row(5).as_str(), "Saved");
+
+    let view = StatusView::for_procedure(Procedure::DistanceCalibrationReverse, "Calibration saved")
+        .with_readout(Readout::DistanceCalibration(reverse))
+        .finished();
+    let mut ui = Ui::new();
+    assert!(ui.show_status(view));
+    assert_eq!(ui.title(), "Distance Calibration (Reverse)");
     render_ok(&ui);
 }
 
@@ -2515,6 +2619,7 @@ fn an_absent_bridge_leaves_every_other_screen_reachable() {
         Screen::RoomScan,
         Screen::Link,
         Screen::ValueEntry(ValueFlow::DistanceCalibration),
+        Screen::ValueEntry(ValueFlow::DistanceCalibrationReverse),
         Screen::ValueEntry(ValueFlow::AttemptStraight),
     ] {
         assert!(ui.show_screen(screen), "{screen:?} stays reachable");
@@ -4906,11 +5011,12 @@ fn the_nine_axis_last_row_fits_inside_the_status_panel() {
 }
 
 /// Every Procedure the crate models.
-const ALL_PROCEDURES: [Procedure; 13] = [
+const ALL_PROCEDURES: [Procedure; 14] = [
     Procedure::MotorCalibration,
     Procedure::DmpCompassCalibration,
     Procedure::Attitude,
     Procedure::DistanceCalibration,
+    Procedure::DistanceCalibrationReverse,
     Procedure::CoastAndAvoid,
     Procedure::AttemptStraight,
     Procedure::BasicMotor,
@@ -4961,6 +5067,7 @@ fn the_dmp_compass_calibration_is_hands_on_and_listed_on_calibrate() {
             Item::Procedure(Procedure::DmpCompassCalibration),
             Item::Procedure(Procedure::Attitude),
             Item::Procedure(Procedure::DistanceCalibration),
+            Item::Procedure(Procedure::DistanceCalibrationReverse),
         ]
         .as_slice()
     );
@@ -5165,6 +5272,7 @@ fn the_hands_on_set_mirrors_the_firmware_availability_rule() {
         Procedure::DmpCompassCalibration,
         Procedure::Attitude,
         Procedure::DistanceCalibration,
+        Procedure::DistanceCalibrationReverse,
         Procedure::BasicMotor,
         Procedure::RangefinderTest,
         Procedure::AttemptStraight,

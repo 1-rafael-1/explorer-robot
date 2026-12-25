@@ -67,8 +67,9 @@ pub enum CalibrationCommand {
     /// The Attitude Zero Calibration, which uses the Prompt's Capture/Save/Redo
     /// actions.
     Attitude,
-    /// The distance calibration, which holds its claim through the value entry.
-    Distance,
+    /// A distance calibration in one travel direction, which holds its claim
+    /// through the value entry.
+    Distance(DriveDirection),
 }
 
 /// Spawn requests for the controller, each carrying the claim it runs under.
@@ -92,7 +93,8 @@ pub async fn start(claim: Claim, procedure: Procedure) {
         Procedure::MotorCalibration => CalibrationCommand::Motor,
         Procedure::DmpCompassCalibration => CalibrationCommand::DmpMag,
         Procedure::Attitude => CalibrationCommand::Attitude,
-        Procedure::DistanceCalibration => CalibrationCommand::Distance,
+        Procedure::DistanceCalibration => CalibrationCommand::Distance(DriveDirection::Forward),
+        Procedure::DistanceCalibrationReverse => CalibrationCommand::Distance(DriveDirection::Reverse),
         _ => {
             warn!("calibration: {} is not a calibration", procedure.label());
             claim.abandon().await;
@@ -143,7 +145,7 @@ async fn calibration_controller(spawner: Spawner) {
                     true
                 },
             ),
-            CalibrationCommand::Distance => distance_calibration_task(claim).map_or_else(
+            CalibrationCommand::Distance(direction) => distance_calibration_task(claim, direction).map_or_else(
                 |_| {
                     error!("calibration: distance spawn failed");
                     false
@@ -192,9 +194,11 @@ async fn attitude_calibration_task(claim: Claim) {
 
 /// Distance calibration task: the fixed-distance drive, then the value entry.
 ///
-/// The task owns the claim across both, so the slot stays held while the operator
-/// measures and no other Procedure can start with the nominal scale in force. The
-/// distance leg requires a loaded Motor Calibration Curve and fails fast with an
+/// The one parameterised flow serves both `Distance Fwd` and `Distance Rev`; the
+/// caller supplies the travel direction. The task owns the claim across both steps,
+/// so the slot stays held while the operator measures and no other Procedure can
+/// start with the nominal scale in force for that direction. The distance leg
+/// requires a loaded Motor Calibration Curve and fails fast with an
 /// operator-visible reason without one. The drive step makes its own terminal
 /// call when it stops or fails; on success it returns the leg's raw counts, the
 /// task publishes the value screen's phase, tells the UI to show it, and makes the
@@ -202,7 +206,7 @@ async fn attitude_calibration_task(claim: Claim) {
 /// unsaved commit restores the previous direction scale and holds its Result
 /// Report; cancelling or stopping restores it without a report.
 #[embassy_executor::task]
-async fn distance_calibration_task(claim: Claim) {
+async fn distance_calibration_task(claim: Claim, direction: DriveDirection) {
     // A new run never shows the previous run's Result Report.
     drive_test_readout::clear().await;
 
@@ -214,9 +218,6 @@ async fn distance_calibration_task(claim: Claim) {
         return;
     }
 
-    // Ticket 02 delivers the Forward procedure; the reverse direction keeps the
-    // same parameterised flow for its own procedure.
-    let direction = DriveDirection::Forward;
     distance::begin(direction).await;
 
     let (left_counts, right_counts) = match distance::run_drive_step(&claim, direction).await {
