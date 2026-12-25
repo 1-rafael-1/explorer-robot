@@ -16,6 +16,8 @@ feature build and two boots.
 
 **Status:** accepted. Partly supersedes ADR-0055 (the test is no longer one
 cycle) and extends ADR-0056 (the corrected verification uses the pair curve).
+Extended by ADR-0066: the verification also reports All-Leg Divergence and runs
+against the motor-only curve path.
 
 **Considered Options**
 
