@@ -6,8 +6,8 @@
 //! deadline; idle coasts and completes on its duration, or immediately at zero.
 //!
 //! This module is the adapter half. It starts and stops the encoder sensor for
-//! brake/coast (idle starts no sensors), builds an [`Observation`] from the
-//! latest encoder sample and the adapter clock, executes the model's
+//! brake/coast (idle starts no sensors outside `telemetry_logs`), builds an
+//! [`Observation`] from the latest encoder sample and the adapter clock, executes the model's
 //! [`IntentAction`]s, keeps the drive interrupt selected around every
 //! `WaitUntil`, and maps the model's terminal outcome onto the drive task's
 //! completion and `fault.label()`.
@@ -67,23 +67,29 @@ async fn init_settle(params: IntentParams, completion_requested: bool) -> Active
 
 /// Run a brake or coast settle until it finishes, fails or is interrupted.
 pub(super) async fn run_brake_coast_poll(model: &mut Intent) -> IntentPoll {
-    run_model_poll(model, true).await
+    run_model_poll(model, true, "brake_coast").await
 }
 
 /// Run an idle intent until it finishes or is interrupted.
 pub(super) async fn run_idle_poll(model: &mut Intent) -> IntentPoll {
-    run_model_poll(model, false).await
+    #[cfg(feature = "telemetry_logs")]
+    lifecycle::start_encoder_sampling(ENCODER_SAMPLING_INTERVAL_MS, true).await;
+    let poll = run_model_poll(model, cfg!(feature = "telemetry_logs"), "idle").await;
+    #[cfg(feature = "telemetry_logs")]
+    lifecycle::stop_encoder_sampling().await;
+    poll
 }
 
-/// Run the model until it finishes, fails or an interrupt preempts a wait.
+/// Run the model until it finishes, fails or is interrupted.
 ///
 /// `watch_encoder` is true for brake/coast, whose model reads settle deltas, and
-/// false for idle, which starts and reads no sensors.
-async fn run_model_poll(model: &mut Intent, watch_encoder: bool) -> IntentPoll {
+/// false for idle, which starts and reads no sensors outside `telemetry_logs`.
+async fn run_model_poll(model: &mut Intent, watch_encoder: bool, label: &'static str) -> IntentPoll {
     let mut observation = build_observation(watch_encoder).await;
     let mut guard = ActionGuard::new();
 
     loop {
+        log_settle_encoder(&observation, label);
         let step = model.step(&observation);
 
         match step.action {
@@ -105,6 +111,22 @@ async fn run_model_poll(model: &mut Intent, watch_encoder: bool) -> IntentPoll {
             }
         }
     }
+}
+
+/// Log the settle observation's raw encoder counts under `telemetry_logs`.
+#[allow(clippy::missing_const_for_fn)]
+fn log_settle_encoder(observation: &Observation, label: &'static str) {
+    #[cfg(feature = "telemetry_logs")]
+    defmt::info!(
+        "settle trace: phase={=str} now_ms={=u64} left={=?} right={=?} sample_ms={=?}",
+        label,
+        observation.now_ms,
+        observation.encoder.map(|sample| sample.left),
+        observation.encoder.map(|sample| sample.right),
+        observation.encoder.map(|sample| sample.timestamp_ms)
+    );
+    #[cfg(not(feature = "telemetry_logs"))]
+    let _ = (observation, label);
 }
 
 /// Build an observation from the adapter clock and, for brake/coast, the newest
