@@ -78,6 +78,15 @@ pub enum Direction {
 }
 
 impl Direction {
+    /// The spelled-out direction label, e.g. `Forward`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Forward => "Forward",
+            Self::Reverse => "Reverse",
+        }
+    }
+
     /// The operator-facing abbreviation the pair rows use, e.g. `Fwd`.
     ///
     /// [`TestLeg::label`] keeps its spelled-out form for the Activity phase

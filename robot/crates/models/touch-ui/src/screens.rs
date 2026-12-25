@@ -17,6 +17,7 @@
 use crate::{
     basic_motor::{BasicMotorReadout, BasicMotorSummary},
     buffer::TextBuf,
+    distance_cal::DistanceCalibrationResult,
     imu::ImuReadout,
     info_page::{InfoPage, InfoSection},
     rangefinder::RangefinderTestReadout,
@@ -219,7 +220,8 @@ pub enum Procedure {
     /// panel-only [`crate::AttitudeCalibrationSnapshot`]. It is listed on the
     /// Calibrate submenu.
     Attitude,
-    /// Calibrate: the distance-calibration value screen, after its drive step.
+    /// Calibrate: `Distance Fwd`, the Forward distance-calibration flow
+    /// (full title **Distance Calibration (Forward)**).
     DistanceCalibration,
     /// Drive Mode: coast-and-avoid, opening the running screen.
     CoastAndAvoid,
@@ -249,7 +251,7 @@ impl Procedure {
             Self::MotorCalibration => "Motor",
             Self::DmpCompassCalibration => "DMP Mag",
             Self::Attitude => "Attitude",
-            Self::DistanceCalibration => "Distance",
+            Self::DistanceCalibration => "Distance Fwd",
             Self::CoastAndAvoid => "Coast & Avoid",
             Self::AttemptStraight => "Attempt Straight",
             Self::BasicMotor => "Basic Motor Test",
@@ -271,6 +273,7 @@ impl Procedure {
     pub const fn title(self) -> &'static str {
         match self {
             Self::Attitude => "Attitude Zero Calibration",
+            Self::DistanceCalibration => "Distance Calibration (Forward)",
             _ => self.label(),
         }
     }
@@ -710,6 +713,8 @@ pub enum Readout {
     TurnsTest(TurnsTestReadout),
     /// A completed Turns Test's Result Report summary.
     TurnsTestSummary(TurnsTestSummary),
+    /// A completed Distance Calibration's held Result Report.
+    DistanceCalibration(DistanceCalibrationResult),
 }
 
 /// The neutral content of a running/status screen.

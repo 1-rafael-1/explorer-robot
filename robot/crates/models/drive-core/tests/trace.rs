@@ -4,8 +4,8 @@
 //! assert the other half of the contract: `Step::trace` is `None`.
 
 use drive_core::{
-    DistanceScale, DriveDirection, DriveDistanceKind, EncoderSample, Intent, IntentAction, IntentParams, Observation,
-    RotationDirection, RotationMotion, Trace, YawSample,
+    DirectionalDistanceScale, DistanceScale, DriveDirection, DriveDistanceKind, EncoderSample, Intent, IntentAction,
+    IntentParams, Observation, RotationDirection, RotationMotion, Trace, YawSample,
 };
 
 /// An observation carrying only the clock and an optional yaw sample.
@@ -55,7 +55,7 @@ fn straight_intent(start_ms: u64) -> Intent {
             kind: DriveDistanceKind::Straight { distance_cm: 100.0 },
             direction: DriveDirection::Forward,
             speed: 60,
-            scale,
+            scale: DirectionalDistanceScale::new(Some(scale), Some(scale)),
         },
         start_ms,
     )

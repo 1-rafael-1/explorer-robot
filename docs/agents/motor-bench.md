@@ -14,7 +14,7 @@ dispatches a Procedure after boot. Remove every temporary change before
 committing; the permanent features stay.
 
 The bench runs in **two separate boots**. Phase 1 calibrates and holds on the
-Result Report with the motors stopped. Phase 2 flashes fresh, loads the saved v4
+Result Report with the motors stopped. Phase 2 flashes fresh, loads the saved v5
 curve, starts at the menu, and only then drives the precision sweep. **A report
 and motor motion never coexist**: do not merge the phases back into one boot, and
 do not start a precision pass while a calibration report is on screen.
@@ -71,7 +71,7 @@ timeout -k 5 180 probe-rs run --chip RP235x --protocol swd --speed 16000 \
 The script prints every `bench-calibrate:` line and fails unless the
 `bench-calibrate: calibration saved` line appears.
 
-**Phase 2 — measure** (menu, no Procedure or report, saved v4 curve loaded):
+**Phase 2 — measure** (menu, no Procedure or report, saved v5 curve loaded):
 
 ```sh
 cargo build -p explorer-robot --release --features bench_motor_measure
@@ -125,7 +125,7 @@ the drivers coast and go to standby and the wheels are stopped before the report
 appears. **No motor command is issued after the report.**
 
 **`bench_motor_measure`** boots to the menu with no Procedure or report active,
-waits for initialization (the saved v4 record loads on this boot), then runs the
+waits for initialization (the saved v5 record loads on this boot), then runs the
 corrected-divergence regression. It logs `bench-precision: ...` and one final
 `bench-precision: max=<pct> all-leg=<pct> PASS|FAIL`, then holds.
 
@@ -308,9 +308,10 @@ counts per track during the raw cycle (the pair step loads the supply, so it can
 sit below the old single-track figure). A 100 % step returning ~11 000 counts
 means the encoder scale is wrong (960 pulses/rev), not 330.
 
-The saved record is format version 4 and is pair-measured. Version 3 records are
-rejected, so a board with an old record reports no motor calibration until it is
-re-run.
+The saved record is format version 5 and is pair-measured, carrying the motor
+curve, raw measurements, both direction scales with measured flags and a non-zero
+Calibration Run Id. Version 4, older versions and curve-less records are rejected,
+so a board with an old record reports no motor calibration until it is re-run.
 
 ## 5. What the Basic Motor Test measures
 
@@ -353,16 +354,18 @@ skipped.
 The Procedure needs a rail sample ≥ 6.0 V and arms the floor-drop gate. It runs the
 same discarded 20-step raw pair warm-up, then the same 20-step pair sweep, derives
 the per-track/per-direction curve by inverse interpolation against the **common
-Target Speed**, and saves it under the version 4 record. At each Power Step the
+Target Speed**, and saves it under the version 5 record. At each Power Step the
 common Target Speed is the slowest of the four Test Legs in bench encoder counts
 per second, so corrections are attenuation-only (≤ 1.0) and the slowest leg sets
 the target. No target exists at a step where any leg did not sustain motion. The
 **Calibration Floor** remains the highest Breakaway across all four Test Legs, and
-requests below it pass through raw. The curve is motor-only and never consults a
-Distance Scale. The storage task publishes the saved curve as soon as flash
-confirms the write, and the record is loaded again on the next boot. Two runs on
-the same robot should have the same floor and target legs; per-point corrections
-may move a few percent because the motors/encoders are not perfectly repeatable.
+requests below it pass through raw. The curve is motor-only and never consults the
+Directional Distance Scale; the record carries whatever direction scales and
+measured flags are in force so a later distance save cannot lose the curve. The
+storage task publishes the saved curve as soon as flash confirms the write, and
+the record is loaded again on the next boot. Two runs on the same robot should have
+the same floor and target legs; per-point corrections may move a few percent
+because the motors/encoders are not perfectly repeatable.
 
 A successful run holds the Result Report; Back is a panel action. A failed run
 leaves the previous curve in force. `bench_motor_calibrate` logs
@@ -373,8 +376,17 @@ The left motor's leads are reversed relative to the right, so the driver negates
 only the left hardware output (see `LEFT_MOTOR_INVERTED` in
 `robot/src/task/motor_driver.rs`). The curve, the logical command and the
 reported correction stay logical. A curve saved under the old polarity must be
-re-derived; running Motor Calibration again writes the v4 record for the current
+re-derived; running Motor Calibration again writes the v5 record for the current
 polarity.
+
+`Distance Fwd` under `Calibrate` is the Forward Distance Calibration. It requires
+a loaded Motor Calibration Curve (failing fast with `Run Motor Calibration first`
+otherwise), drives the fixed 150 cm leg at speed 80 forward on the nominal scale,
+and on commit saves only the Forward scale and measured flag with flash
+confirmation. It holds a Result Report with the direction, counts, measured cm,
+counts/cm, counts/rev and saved/not-saved status. The Reverse direction remains
+nominal and reports Missing until its own Procedure runs, and the overall Distance
+calibration reports Loaded only when both directions are measured.
 
 ## 7. Corrected-divergence regression
 
@@ -410,7 +422,7 @@ bench-precision: max=8.40 all-leg=11.20 FAIL
 ```
 
 Pass requires **both `max` and `all-leg` < 5.0 % at 30–90 %; 20 % is
-informational.** The measure-phase boot loads the v4 curve saved by phase 1, so
+informational.** The measure-phase boot loads the v5 curve saved by phase 1, so
 `SetTracks` uses it. Run it on a charged pack; voltage compensation and the
 loaded rail affect both tracks together but a sagging pack makes the point noisy.
 
@@ -500,7 +512,9 @@ and stay. Before committing other changes:
 - Result Report contents, Back, and a second run with no stale numbers.
 - The Basic Motor Test's `Corr`-prefixed rows, the `Raw spread` line and the
   `Corr max` / `All-leg max` footers on glass.
-- Distance Calibration with a tape measure on two legs.
+- `Distance Fwd` (and, once available, `Distance Rev`) with a tape measure on the
+  floor; check the held Result Report, Forward measured and Reverse Missing in
+  System Info, and Straight Drive's per-direction reported distance.
 - The live pair readout on glass.
 - The physical brake after a floor-drop.
 
@@ -519,5 +533,5 @@ and stay. Before committing other changes:
   the corrected residual; the `Raw spread` line includes forward-versus-reverse.
 - A `Corr max` near 3 % at forward 30 % is the known low-duty knee, not a
   measurement fault; the corrected-command refinement was tried and reverted.
-- An old version 3 calibration record is rejected. The boot log then reports no
-  motor calibration; run Motor Calibration again to write a v4 record.
+- An old version 4 (or older) calibration record is rejected. The boot log then
+  reports no motor calibration; run Motor Calibration again to write a v5 record.

@@ -26,11 +26,12 @@ mod rotation;
 
 // ── Drive vocabulary ──────────────────────────────────────────────────────────
 
-/// The resolved measured-or-nominal encoder scale a distance drive consumes.
+/// The resolved directional encoder scales a distance drive consumes.
 ///
-/// The adapter resolves it before constructing the intent, so the model never
-/// reads calibration state.
-pub use motor_cal::DistanceScale;
+/// The adapter resolves the pair before constructing the intent, and the model
+/// selects the travel direction's scale, so the model never reads calibration
+/// state.
+pub use motor_cal::{DirectionalDistanceScale, DistanceScale};
 
 /// Drive direction for distance-based commands.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -267,8 +268,9 @@ pub enum IntentParams {
         direction: DriveDirection,
         /// Target speed magnitude (0-100).
         speed: u8,
-        /// The resolved measured-or-nominal encoder scale.
-        scale: DistanceScale,
+        /// The resolved directional encoder scales; the travel direction's
+        /// scale is used for both target and reported distance.
+        scale: DirectionalDistanceScale,
     },
     /// Drive at a speed and hold a heading until interrupted.
     ///

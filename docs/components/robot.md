@@ -60,8 +60,11 @@ query responses specify.
 Power, Calibration, Runtime, Sensors — and `Calibration` opens a nested submenu
 of Motor Cal, Motor Curve, Distance, DMP and Attitude. Each detail entry is a full,
 non-scrolling page: 12 rows at an 11-pixel pitch (`INFO_PAGE_ROWS`,
-`INFO_PAGE_ROW_H`) with a 96-pixel label column. Firmware 9 rows; Power, Distance,
-Runtime and Sensors 5; Attitude 3; Motor Cal 10; Motor Curve and DMP 11. `InfoPage` and `InfoRow`
+`INFO_PAGE_ROW_H`) with a 96-pixel label column. Firmware 9 rows; Power, Runtime
+and Sensors 5; Attitude 3; Motor Cal and Distance 8; Motor Curve and DMP 11.
+The Distance page shows separate Forward and Reverse counts/cm, counts/rev and
+measured status, and reports overall Distance `Loaded` only when both directions
+are measured; Motor Cal keeps motor-only rows. `InfoPage` and `InfoRow`
 are pure builders in `touch-ui`; the rows are built on demand from the `Copy`
 `SystemInfo` snapshot and are never retained. Every unread value renders `—`
 (the ASCII font draws a hyphen on the glass).
@@ -82,9 +85,14 @@ the raw flags at boot. The leaf is read-only after startup.
 
 **The calibration summary.** `CalibrationState` retains a `CalibrationSummary`
 leaf (record format version, run id, floor, per-leg breakaways, the four powers'
-counts and corrections, the measured scale, the nine DMP bias words, and the
-Attitude Zero record version/pitch/roll). It is built once at boot load and again
-when a save lands, so the UI tick copies it and never reads flash.
+counts and corrections, both direction scales and measured flags, the nine DMP
+bias words, and the Attitude Zero record version/pitch/roll). The Motor
+Calibration record is format version 5: it always carries the motor curve, raw
+measurements, both direction scales and a non-zero Calibration Run Id; version 4
+and curve-less records are rejected as not calibrated and never migrated. A
+distance-scale save preserves the curve, raw measurements, run id and the other
+direction. The summary is built once at boot load and again when a save lands, so
+the UI tick copies it and never reads flash.
 
 See the [firmware identity bench and glass pass](../agents/firmware-identity-bench.md)
 for the manual acceptance; it is **pending/manual**, not a verified result.

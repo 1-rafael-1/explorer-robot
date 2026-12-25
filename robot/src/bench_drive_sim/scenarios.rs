@@ -7,8 +7,9 @@
 //! re-run of the model's arithmetic.
 
 use drive_core::{
-    CompletionTelemetry, DistanceScale, DriveDirection, DriveDistanceKind, DriveFault, DriveOutcome, EncoderSample,
-    Intent, IntentAction, IntentParams, Observation, RotationDirection, RotationMotion, TurnDirection, YawSample,
+    CompletionTelemetry, DirectionalDistanceScale, DistanceScale, DriveDirection, DriveDistanceKind, DriveFault,
+    DriveOutcome, EncoderSample, Intent, IntentAction, IntentParams, Observation, RotationDirection, RotationMotion,
+    TurnDirection, YawSample,
 };
 use heapless::Vec;
 
@@ -420,9 +421,10 @@ const fn encoder(left: u16, right: u16, timestamp_ms: u64) -> Option<EncoderSamp
     })
 }
 
-/// The ten-counts-per-centimetre scale the distance host tests use.
-fn scale() -> Result<DistanceScale, &'static str> {
-    DistanceScale::from_counts_per_cm(10.0).map_err(|_| "10 counts/cm outside the plausibility band")
+/// The ten-counts-per-centimetre directional scales the distance host tests use.
+fn scale() -> Result<DirectionalDistanceScale, &'static str> {
+    let scale = DistanceScale::from_counts_per_cm(10.0).map_err(|_| "10 counts/cm outside the plausibility band")?;
+    Ok(DirectionalDistanceScale::new(Some(scale), Some(scale)))
 }
 
 /// A straight distance parameter set.

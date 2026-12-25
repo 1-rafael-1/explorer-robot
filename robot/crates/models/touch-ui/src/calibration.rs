@@ -15,7 +15,7 @@
 use attitude_cal::AttitudeZero;
 use dmp_cal::DmpBiasSnapshot;
 use motor_cal::{
-    MotorCalibrationRecord, POWER_STEPS, RECORD_FORMAT_VERSION, SPROCKET_CIRCUMFERENCE_CM, StepMeasurement,
+    Direction, MotorCalibrationRecord, POWER_STEPS, RECORD_FORMAT_VERSION, SPROCKET_CIRCUMFERENCE_CM, StepMeasurement,
 };
 
 use crate::basic_motor::{Correction, SUMMARY_POWERS};
@@ -27,27 +27,23 @@ pub const CALIBRATION_LEGS: usize = 4;
 pub const CALIBRATION_POINTS: usize = SUMMARY_POWERS.len();
 
 /// The applied **Motor Calibration** values.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MotorCalibrationSummary {
     /// The record format version, or `None` when no record is loaded.
     pub record_version: Option<u8>,
-    /// The id of the run that produced the applied curve, or `None` when the
-    /// record is scale-only or absent.
+    /// The id of the run that produced the applied curve, or `None` when no
+    /// record is loaded.
     pub run_id: Option<u32>,
-    /// The Calibration Floor, or `None` when the record carries no curve.
+    /// The Calibration Floor, or `None` when no record is loaded.
     pub floor_percent: Option<u8>,
-    /// Each Test Leg's Breakaway, in cycle order, or `None` for a leg that never
-    /// moved or a record with no curve.
+    /// Each Test Leg's Breakaway, in cycle order, or `None` when no record is
+    /// loaded or the leg never moved.
     pub breakaways: [Option<u8>; CALIBRATION_LEGS],
     /// Each Test Leg's encoder count at 40, 60, 80 and 100 %, in cycle order.
     pub counts: [[Option<u16>; CALIBRATION_POINTS]; CALIBRATION_LEGS],
     /// Each Test Leg's applied correction at 40, 60, 80 and 100 %, in cycle
-    /// order, or `None` below the floor or with no curve.
+    /// order, or `None` below the floor or with no record loaded.
     pub corrections: [[Option<Correction>; CALIBRATION_POINTS]; CALIBRATION_LEGS],
-    /// The scale carried by the record, in counts per centimetre.
-    pub scale_counts_per_cm: Option<f32>,
-    /// Whether the carried scale came from Distance Calibration.
-    pub scale_measured: bool,
 }
 
 impl MotorCalibrationSummary {
@@ -59,22 +55,39 @@ impl MotorCalibrationSummary {
         breakaways: [None; CALIBRATION_LEGS],
         counts: [[None; CALIBRATION_POINTS]; CALIBRATION_LEGS],
         corrections: [[None; CALIBRATION_POINTS]; CALIBRATION_LEGS],
-        scale_counts_per_cm: None,
-        scale_measured: false,
     };
 }
 
-/// The applied **Distance Calibration** values.
+/// One direction's applied **Distance Calibration** values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DirectionCalibrationSummary {
+    /// The measured scale, in counts per centimetre, or `None` when this
+    /// direction is unmeasured.
+    pub counts_per_cm: Option<f32>,
+    /// The counts per sprocket revolution implied by the measured scale, or
+    /// `None` when this direction is unmeasured.
+    pub counts_per_rev: Option<f32>,
+    /// Whether this direction's scale came from Distance Calibration rather than
+    /// the nominal fallback.
+    pub measured: bool,
+}
+
+impl DirectionCalibrationSummary {
+    /// An unmeasured direction: nominal fallback, no measured values.
+    const UNMEASURED: Self = Self {
+        counts_per_cm: None,
+        counts_per_rev: None,
+        measured: false,
+    };
+}
+
+/// The applied **Distance Calibration** values, one part per direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DistanceCalibrationSummary {
-    /// The measured scale, in counts per centimetre, or `None` when no measured
-    /// scale is loaded.
-    pub counts_per_cm: Option<f32>,
-    /// The counts per sprocket revolution implied by the measured scale.
-    pub counts_per_rev: Option<f32>,
-    /// Whether the scale came from Distance Calibration rather than the nominal
-    /// fallback.
-    pub measured: bool,
+    /// The Forward direction's values.
+    pub forward: DirectionCalibrationSummary,
+    /// The Reverse direction's values.
+    pub reverse: DirectionCalibrationSummary,
     /// The record format version, or `None` when no record is loaded.
     pub record_version: Option<u8>,
 }
@@ -82,11 +95,16 @@ pub struct DistanceCalibrationSummary {
 impl DistanceCalibrationSummary {
     /// A distance part with no record loaded.
     const EMPTY: Self = Self {
-        counts_per_cm: None,
-        counts_per_rev: None,
-        measured: false,
+        forward: DirectionCalibrationSummary::UNMEASURED,
+        reverse: DirectionCalibrationSummary::UNMEASURED,
         record_version: None,
     };
+
+    /// Whether both directions are measured.
+    #[must_use]
+    pub const fn is_loaded(&self) -> bool {
+        self.forward.measured && self.reverse.measured
+    }
 }
 
 /// The applied **DMP Bias Snapshot** values.
@@ -222,24 +240,20 @@ impl Default for CalibrationSummary {
 fn motor_summary(record: &MotorCalibrationRecord) -> MotorCalibrationSummary {
     let mut summary = MotorCalibrationSummary::EMPTY;
     summary.record_version = Some(RECORD_FORMAT_VERSION);
-    // Run id 0 means no sweep produced the record (a scale-only, or absent,
-    // record), so it reads as unknown rather than as a real run.
+    // A loaded v5 record always carries a non-zero run id, so it names a real
+    // sweep; zero still reads as unknown defensively.
     summary.run_id = (record.run_id() != 0).then_some(record.run_id());
-    summary.scale_counts_per_cm = Some(record.scale().counts_per_cm());
-    summary.scale_measured = record.scale_measured();
 
     let curve = record.curve();
-    if let Some(curve) = curve {
-        summary.floor_percent = Some(curve.floor_percent());
-    }
+    summary.floor_percent = Some(curve.floor_percent());
 
     for (index, leg) in motor_cal::LEG_ORDER.iter().enumerate() {
-        summary.breakaways[index] = record.breakaway(*leg);
+        summary.breakaways[index] = Some(record.breakaway(*leg));
         let steps = record.leg(*leg);
         for (point, &power) in SUMMARY_POWERS.iter().enumerate() {
             summary.counts[index][point] = step_count(steps, power);
             summary.corrections[index][point] = curve
-                .and_then(|curve| curve.correction(leg.track, leg.direction, power))
+                .correction(leg.track, leg.direction, power)
                 .map(correction_from_factor);
         }
     }
@@ -248,17 +262,28 @@ fn motor_summary(record: &MotorCalibrationRecord) -> MotorCalibrationSummary {
 
 /// Build the Distance Calibration part from a decoded record.
 fn distance_summary(record: &MotorCalibrationRecord) -> DistanceCalibrationSummary {
-    let measured = record.scale_measured();
-    let scale = record.scale();
+    let scales = record.scales();
     DistanceCalibrationSummary {
-        counts_per_cm: measured.then_some(scale.counts_per_cm()),
-        counts_per_rev: if measured {
-            scale.counts_per_rev(SPROCKET_CIRCUMFERENCE_CM)
-        } else {
-            None
-        },
-        measured,
+        forward: direction_summary(&scales, Direction::Forward),
+        reverse: direction_summary(&scales, Direction::Reverse),
         record_version: Some(RECORD_FORMAT_VERSION),
+    }
+}
+
+/// Build one direction's Distance Calibration part.
+fn direction_summary(
+    scales: &motor_cal::DirectionalDistanceScale,
+    direction: Direction,
+) -> DirectionCalibrationSummary {
+    let measured = scales.is_measured(direction);
+    if !measured {
+        return DirectionCalibrationSummary::UNMEASURED;
+    }
+    let scale = scales.scale(direction);
+    DirectionCalibrationSummary {
+        counts_per_cm: Some(scale.counts_per_cm()),
+        counts_per_rev: scale.counts_per_rev(SPROCKET_CIRCUMFERENCE_CM),
+        measured,
     }
 }
 

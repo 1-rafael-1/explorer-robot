@@ -1,28 +1,24 @@
 //! The stored Motor Calibration record: a versioned, checksummed payload that
-//! carry a calibration across a power cycle.
+//! carries a calibration across a power cycle.
 //!
-//! One record holds the schema version, the monotonic run id, the measured
-//! **Distance Calibration** scale, and — for each of the four **Test Legs** — the
-//! **Breakaway** and the raw measurement of every **Power Step**: the commanded
-//! percent, the encoder count, the **Measurement Window** length, the rail
-//! voltage, the applied compensation and whether the window showed sustained
-//! motion (which is what the Breakaway and therefore the **Calibration Floor**
-//! are derived from). The derived per-point corrections are stored alongside them
-//! as a cache.
+//! One record holds the schema version, the monotonic run id, both direction-keyed
+//! **Distance Scales** with a measured flag each, and — for each of the four
+//! **Test Legs** — the **Breakaway** and the raw measurement of every **Power
+//! Step**: the commanded percent, the encoder count, the **Measurement Window**
+//! length, the rail voltage, the applied compensation and whether the window
+//! showed sustained motion (which is what the Breakaway and therefore the
+//! **Calibration Floor** are derived from). The derived per-point corrections are
+//! stored alongside them as a cache.
 //!
-//! Version 4 records are **pair-measured**: the sweep commands both tracks at the
-//! same Power Step and fills both legs from that one simultaneous window. The
-//! layout is unchanged — four legs of ten steps — but the same command now
-//! appears in the left and right leg of a step, which is what lets the curve
-//! compare the two tracks in the load condition normal driving uses. A version 3
-//! record was measured one track at a time and is rejected as "not calibrated";
-//! nothing is migrated.
-//!
-//! The raw measurements are the source of truth. [`MotorCalibrationRecord::decode`]
+//! Version 5 records are **pair-measured** like version 4, and always carry the
+//! motor curve, both direction scales and a non-zero Calibration Run Id. The raw
+//! measurements are the source of truth: [`MotorCalibrationRecord::decode`]
 //! recomputes the curve **and** the four Breakaways from them and **ignores both
 //! caches entirely**, so a changed curve model can re-derive a stored calibration
 //! without re-measuring, and a stale or tampered cache can never disagree with
-//! the curve the robot applies or move a leg's Breakaway.
+//! the curve the robot applies or move a leg's Breakaway. Version 4, unknown
+//! versions, checksum failures and curve-less records are rejected as "not
+//! calibrated"; nothing is migrated and there is no scale-only record path.
 //!
 //! # Encoded layout
 //!
@@ -32,28 +28,23 @@
 //! | Offset | Size | Field |
 //! | --- | --- | --- |
 //! | 0 | 1 | schema version ([`RECORD_FORMAT_VERSION`]) |
-//! | 1 | 1 | header flags; bit 0 says the record carries sweep measurements |
-//! | 2 | 4 | run id (`u32`) |
-//! | 6 | 4 | counts per centimetre (`f32` bits) |
-//! | 10 | 4 | Breakaway per leg, in cycle order (`u8` each; a cache) |
-//! | 14 | 640 | 4 Test Legs × 10 Power Steps, in cycle order |
-//! | 654 | 200 | 4 × 10 corrections cache entries |
-//! | 854 | 2 | CRC-16/CCITT-FALSE over bytes `0..854` (`u16`) |
+//! | 1 | 1 | header flags; bit 0 curve present, bit 1 Forward measured, bit 2 Reverse measured |
+//! | 2 | 4 | run id (`u32`, non-zero) |
+//! | 6 | 4 | Forward counts per centimetre (`f32` bits) |
+//! | 10 | 4 | Reverse counts per centimetre (`f32` bits) |
+//! | 14 | 4 | Breakaway per leg, in cycle order (`u8` each; a cache) |
+//! | 18 | 640 | 4 Test Legs × 10 Power Steps, in cycle order |
+//! | 658 | 200 | 4 × 10 corrections cache entries |
+//! | 858 | 2 | CRC-16/CCITT-FALSE over bytes `0..858` (`u16`) |
 //!
-//! A **scale-only** record clears the header's has-curve flag. It exists because
-//! **Distance Calibration** can produce a measured encoder scale on a fresh robot
-//! before any motor sweep has measured a curve; without that form the scale could
-//! not be saved without inventing measurements. A scale-only record writes the
-//! `0` Breakaway sentinel, decodes with `curve: None` and
-//! [`breakaway`](MotorCalibrationRecord::breakaway) `None`, and its step and cache
-//! regions are ignored, so the record stays one fixed-size unit and one flash key
-//! either way. A full record sets the flag and decodes with the scale, the derived
-//! curve and one Breakaway per leg.
+//! The unmeasured direction stores the inferred nominal fallback in its scale
+//! field and clears its measured flag; decode resolves an unmeasured direction to
+//! nominal rather than borrowing the other direction's scale.
 //!
 //! The four Breakaway bytes are a cache of the raw sustained-motion flags. A
-//! full record always has one per leg because the curve derivation requires
-//! movement at 100 %; `decode` recomputes them from the flags rather than
-//! trusting the stored copies.
+//! record always has one per leg because the curve derivation requires movement
+//! at 100 %; `decode` recomputes them from the flags rather than trusting the
+//! stored copies.
 //!
 //! One Power Step is 16 bytes: command percent (`u8`), count (`u16`), window
 //! length in milliseconds (`u32`), rail voltage (`f32` bits), compensation
@@ -62,22 +53,24 @@
 //! correction writes a zero presence byte and four zero bytes.
 //!
 //! A wrong length (including truncation), an unknown schema version, an unknown
-//! header or step flag, a checksum mismatch or a full record whose measurements do
-//! not derive a curve rejects the record: the firmware treats every
-//! [`DecodeError`] as "not calibrated".
+//! header or step flag, a checksum mismatch, a missing run id, a curve-less record
+//! or raw measurements that do not derive a curve rejects the record: the
+//! firmware treats every [`DecodeError`] as "not calibrated".
 
 use crate::{
-    Curve, LegPoint, POWER_STEPS, Sweep, TEST_LEGS, TestLeg, curve_maths::LEG_ORDER, derive_curve, scale::DistanceScale,
+    Curve, LegPoint, POWER_STEPS, Sweep, TEST_LEGS, TestLeg,
+    curve_maths::{Direction, LEG_ORDER},
+    derive_curve,
+    scale::{DirectionalDistanceScale, DistanceScale},
 };
 
 /// The schema version this crate writes.
 ///
-/// Version 4 records are pair-measured (both tracks commanded at each Power
-/// Step). A record with any other version is rejected rather than guessed at, so
-/// a firmware update can introduce a new layout without misreading an old
-/// record; in particular a version 3 single-track record is "not calibrated"
-/// and is never migrated.
-pub const RECORD_FORMAT_VERSION: u8 = 4;
+/// Version 5 carries the Motor Calibration Curve, raw measurements, both direction
+/// scales with measured flags and a non-zero Calibration Run Id. A record with any
+/// other version is rejected rather than guessed at; in particular a version 4
+/// record is "not calibrated" and is never migrated.
+pub const RECORD_FORMAT_VERSION: u8 = 5;
 
 /// The fixed encoded length of a Motor Calibration record, in bytes.
 ///
@@ -103,24 +96,28 @@ const FLAGS_OFFSET: usize = 1;
 /// The offset of the run id.
 const RUN_ID_OFFSET: usize = 2;
 
-/// The offset of the measured counts per centimetre.
-const SCALE_OFFSET: usize = 6;
+/// The offset of the Forward counts per centimetre.
+const FORWARD_SCALE_OFFSET: usize = 6;
+
+/// The offset of the Reverse counts per centimetre.
+const REVERSE_SCALE_OFFSET: usize = 10;
 
 /// The offset of the four Breakaway cache bytes, one per leg in cycle order.
-const BREAKAWAYS_OFFSET: usize = 10;
+const BREAKAWAYS_OFFSET: usize = 14;
 
 /// The header flag that says the record carries raw sweep measurements and a
-/// derivable curve.
+/// derivable curve. Version 5 requires it; a curve-less record is rejected.
 const RECORD_HAS_CURVE_FLAG: u8 = 0b0000_0001;
 
-/// The header flag that says the record's scale came from Distance Calibration.
-///
-/// When clear, the scale is only the inferred nominal fallback a motor sweep
-/// substituted so it could still be measured.
-const RECORD_SCALE_MEASURED_FLAG: u8 = 0b0000_0010;
+/// The header flag that says the Forward scale came from Distance Calibration.
+const RECORD_FORWARD_SCALE_MEASURED_FLAG: u8 = 0b0000_0010;
+
+/// The header flag that says the Reverse scale came from Distance Calibration.
+const RECORD_REVERSE_SCALE_MEASURED_FLAG: u8 = 0b0000_0100;
 
 /// The header flag bits this version understands; every other bit is a rejection.
-const RECORD_KNOWN_FLAGS: u8 = RECORD_HAS_CURVE_FLAG | RECORD_SCALE_MEASURED_FLAG;
+const RECORD_KNOWN_FLAGS: u8 =
+    RECORD_HAS_CURVE_FLAG | RECORD_FORWARD_SCALE_MEASURED_FLAG | RECORD_REVERSE_SCALE_MEASURED_FLAG;
 
 /// The offset of the first Power Step.
 const STEPS_OFFSET: usize = HEADER_ENCODED_LEN;
@@ -300,53 +297,39 @@ impl StepMeasurement {
 
 /// A saved Motor Calibration, as the firmware stores and loads it.
 ///
-/// Build a full record with [`new`](Self::new), which derives the curve from the
-/// raw measurements and rejects a sweep that does not derive one, or a scale-only
-/// record with [`scale_only`](Self::scale_only) when Distance Calibration has a
-/// measured scale but no sweep. The per-point corrections and the four Breakaways
-/// are caches; [`decode`](Self::decode) recomputes them from the raw measurements
-/// and never trusts the stored copies.
+/// Build a record with [`new`](Self::new), which derives the curve from the raw
+/// measurements and rejects a sweep that does not derive one. The per-point
+/// corrections and the four Breakaways are caches; [`decode`](Self::decode)
+/// recomputes them from the raw measurements and never trusts the stored copies.
 ///
-/// The record's scale is the encoder scale it carries. Only when
-/// [`scale_measured`](Self::scale_measured) is true does that scale come from
-/// Distance Calibration; otherwise it is the inferred nominal fallback a sweep
-/// substituted so it could still be measured. A record written by an older build
-/// has the flag clear, so its scale is treated as unmeasured too.
+/// The record carries both direction-keyed Distance Scales with a measured flag
+/// each; an unmeasured direction resolves to the inferred nominal fallback.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MotorCalibrationRecord {
-    /// The monotonic id of the run that produced this record.
+    /// The monotonic, non-zero id of the run that produced this record.
     run_id: u32,
-    /// The encoder scale carried by the record.
-    scale: DistanceScale,
-    /// Whether [`scale`](Self::scale) came from Distance Calibration.
-    ///
-    /// `false` means the record carries the inferred nominal fallback (or came
-    /// from a build that did not write the flag), so boot must not report a
-    /// measured scale.
-    scale_measured: bool,
+    /// The Forward and Reverse encoder scales and their measured flags.
+    scales: DirectionalDistanceScale,
     /// The raw measurements, indexed in [`LEG_ORDER`] order.
     legs: [[StepMeasurement; POWER_STEPS]; TEST_LEGS],
-    /// Each leg's Breakaway, indexed in [`LEG_ORDER`] order. `[0; TEST_LEGS]` for
-    /// a scale-only record.
+    /// Each leg's Breakaway, indexed in [`LEG_ORDER`] order.
     breakaways: [u8; TEST_LEGS],
-    /// The curve the raw measurements imply, or `None` for a scale-only record.
-    curve: Option<Curve>,
+    /// The curve the raw measurements imply.
+    curve: Curve,
 }
 
 impl MotorCalibrationRecord {
-    /// Build a record from the encoder scale and the four Test Legs' raw
+    /// Build a record from the direction scales and the four Test Legs' raw
     /// measurements, deriving the curve from those measurements.
     ///
     /// `legs` is in cycle order — left forward, left reverse, right forward,
     /// right reverse — and each leg holds its ten Power Steps. A pair-measured
     /// sweep fills the left and right leg of each direction at the same command,
     /// so the same Power Step appears in both. `run_id` must be monotonically
-    /// increasing across saves; the record stores it unchanged.
+    /// increasing and non-zero across saves; the record stores it unchanged.
     ///
-    /// `scale_measured` says whether `scale` came from Distance Calibration. It is
-    /// `false` when the caller substituted the inferred nominal fallback so the
-    /// sweep could still run; the flag travels in the record so boot can tell a
-    /// measured scale from a placeholder.
+    /// `scales` carries both directions' scales and measured flags. An unmeasured
+    /// direction is stored as its nominal fallback and decodes as nominal.
     ///
     /// # Errors
     ///
@@ -356,55 +339,30 @@ impl MotorCalibrationRecord {
     /// saved.
     pub fn new(
         run_id: u32,
-        scale: DistanceScale,
+        scales: DirectionalDistanceScale,
         legs: [[StepMeasurement; POWER_STEPS]; TEST_LEGS],
-        scale_measured: bool,
     ) -> Result<Self, crate::CurveError> {
         let breakaways = breakaways_from(&legs);
         let curve = derive_from(&legs)?;
         Ok(Self {
             run_id,
-            scale,
-            scale_measured,
+            scales,
             legs,
             breakaways,
-            curve: Some(curve),
+            curve,
         })
     }
 
-    /// A record that carries only a measured encoder scale.
+    /// The same record with `direction` marked measured at `scale`.
     ///
-    /// Distance Calibration produces this on a robot whose motor sweep has not
-    /// run yet: the scale is real and worth keeping, but there are no measurements
-    /// to derive a curve from. The record decodes with no curve, so the drive path
-    /// falls back to the identity curve and the measured scale.
+    /// Storage uses this to update one direction in place: a later Distance
+    /// Calibration must not discard the curve, raw measurements, run id or the
+    /// other direction's scale. The run id names the sweep that produced the
+    /// measurements, so it is unchanged; only a new sweep starts a new id.
     #[must_use]
-    pub const fn scale_only(run_id: u32, scale: DistanceScale) -> Self {
-        Self {
-            run_id,
-            scale,
-            scale_measured: true,
-            legs: [[StepMeasurement::EMPTY; POWER_STEPS]; TEST_LEGS],
-            breakaways: [0; TEST_LEGS],
-            curve: None,
-        }
-    }
-
-    /// The same record with a different encoder scale.
-    ///
-    /// Storage uses this to update one record in place: a later Distance
-    /// Calibration must not discard the curve a motor sweep already measured. The
-    /// run id names the sweep that produced the measurements, so it is unchanged;
-    /// only a new sweep starts a new id. The new scale always comes from Distance
-    /// Calibration, so the record is marked measured even if the old fallback
-    /// scale was not.
-    #[must_use]
-    pub const fn with_scale(self, scale: DistanceScale) -> Self {
-        Self {
-            scale,
-            scale_measured: true,
-            ..self
-        }
+    pub const fn with_direction_scale(mut self, direction: Direction, scale: DistanceScale) -> Self {
+        self.scales = self.scales.with_scale(direction, scale);
+        self
     }
 
     /// The monotonic id of the run that produced this record.
@@ -413,22 +371,10 @@ impl MotorCalibrationRecord {
         self.run_id
     }
 
-    /// The encoder scale carried by the record.
-    ///
-    /// It is only a measured Distance Calibration scale when
-    /// [`scale_measured`](Self::scale_measured) is true.
+    /// Both direction-keyed encoder scales and their measured flags.
     #[must_use]
-    pub const fn scale(&self) -> DistanceScale {
-        self.scale
-    }
-
-    /// Whether the record's scale came from Distance Calibration.
-    ///
-    /// `false` means it is the inferred nominal fallback (or a flag an older
-    /// build never wrote), so boot must not report distance as calibrated.
-    #[must_use]
-    pub const fn scale_measured(&self) -> bool {
-        self.scale_measured
+    pub const fn scales(&self) -> DirectionalDistanceScale {
+        self.scales
     }
 
     /// The raw measurements of `leg`, in Power Step order.
@@ -438,22 +384,20 @@ impl MotorCalibrationRecord {
     }
 
     /// The **Breakaway** of `leg`: the lowest Power Step whose Measurement
-    /// Window showed sustained motion, or `None` for a scale-only record.
+    /// Window showed sustained motion.
     ///
-    /// A full record always has one per leg, because the curve derivation
-    /// requires movement at 100 %. The value is recomputed from the raw
-    /// sustained-motion flags by [`decode`](Self::decode), so the bytes stored in
-    /// the header are a cache and a tampered copy cannot move it.
+    /// The value is recomputed from the raw sustained-motion flags by
+    /// [`decode`](Self::decode), so the bytes stored in the header are a cache and
+    /// a tampered copy cannot move it.
     #[must_use]
-    pub fn breakaway(&self, leg: TestLeg) -> Option<u8> {
-        self.curve.as_ref()?;
-        Some(self.breakaways[leg.index()])
+    pub const fn breakaway(&self, leg: TestLeg) -> u8 {
+        self.breakaways[leg.index()]
     }
 
-    /// The curve the raw measurements imply, or `None` for a scale-only record.
+    /// The curve the raw measurements imply.
     #[must_use]
-    pub const fn curve(&self) -> Option<&Curve> {
-        self.curve.as_ref()
+    pub const fn curve(&self) -> &Curve {
+        &self.curve
     }
 
     /// Encode the record into `buffer`, returning the bytes written.
@@ -471,16 +415,31 @@ impl MotorCalibrationRecord {
         }
 
         buffer[VERSION_OFFSET] = RECORD_FORMAT_VERSION;
-        let mut flags = 0;
-        if self.curve.is_some() {
-            flags |= RECORD_HAS_CURVE_FLAG;
+        let mut flags = RECORD_HAS_CURVE_FLAG;
+        if self.scales.is_measured(Direction::Forward) {
+            flags |= RECORD_FORWARD_SCALE_MEASURED_FLAG;
         }
-        if self.scale_measured {
-            flags |= RECORD_SCALE_MEASURED_FLAG;
+        if self.scales.is_measured(Direction::Reverse) {
+            flags |= RECORD_REVERSE_SCALE_MEASURED_FLAG;
         }
         buffer[FLAGS_OFFSET] = flags;
         buffer[RUN_ID_OFFSET..RUN_ID_OFFSET + 4].copy_from_slice(&self.run_id.to_le_bytes());
-        buffer[SCALE_OFFSET..SCALE_OFFSET + 4].copy_from_slice(&self.scale.counts_per_cm().to_bits().to_le_bytes());
+        buffer[FORWARD_SCALE_OFFSET..FORWARD_SCALE_OFFSET + 4].copy_from_slice(
+            &self
+                .scales
+                .scale(Direction::Forward)
+                .counts_per_cm()
+                .to_bits()
+                .to_le_bytes(),
+        );
+        buffer[REVERSE_SCALE_OFFSET..REVERSE_SCALE_OFFSET + 4].copy_from_slice(
+            &self
+                .scales
+                .scale(Direction::Reverse)
+                .counts_per_cm()
+                .to_bits()
+                .to_le_bytes(),
+        );
         buffer[BREAKAWAYS_OFFSET..BREAKAWAYS_OFFSET + TEST_LEGS].copy_from_slice(&self.breakaways);
 
         let mut offset = STEPS_OFFSET;
@@ -496,8 +455,7 @@ impl MotorCalibrationRecord {
             for step in leg {
                 let correction = self
                     .curve
-                    .as_ref()
-                    .and_then(|curve| curve.correction(test_leg.track, test_leg.direction, step.command_percent()));
+                    .correction(test_leg.track, test_leg.direction, step.command_percent());
                 write_correction(&mut buffer[offset..offset + CORRECTION_ENCODED_LEN], correction);
                 offset += CORRECTION_ENCODED_LEN;
             }
@@ -510,33 +468,33 @@ impl MotorCalibrationRecord {
     }
 
     /// Decode a record from exactly [`RECORD_ENCODED_LEN`] bytes, recomputing the
-    /// curve and the four Breakaways from the raw measurements when the record
-    /// carries them.
+    /// curve and the four Breakaways from the raw measurements.
     ///
     /// Both caches are ignored: the raw measurements are the source of truth, so
-    /// a stored correction or Breakaway can never override them. A scale-only
-    /// record decodes with [`curve`](Self::curve) `None`, no Breakaway, and no
-    /// claim on its unused step and cache regions, whether they are zero or
-    /// garbage. The decoded [`scale_measured`](Self::scale_measured) flag is
-    /// preserved as written, for a scale-only and a full record alike.
+    /// a stored correction or Breakaway can never override them. An unmeasured
+    /// direction resolves to nominal rather than borrowing the other direction's
+    /// stored scale.
     ///
     /// # Errors
     ///
-    /// Returns [`DecodeError::Length`] for a wrong length (including a truncated
-    /// record), [`DecodeError::UnsupportedVersion`] for an unknown schema version,
-    /// [`DecodeError::ChecksumMismatch`] for a corrupt payload,
+    /// Returns [`DecodeError::UnsupportedVersion`] for any schema version other
+    /// than [`RECORD_FORMAT_VERSION`] (including version 4),
+    /// [`DecodeError::Length`] for a wrong length (including a truncated record),
     /// [`DecodeError::InvalidHeaderFlags`] for an unknown header flag,
+    /// [`DecodeError::ChecksumMismatch`] for a corrupt payload,
+    /// [`DecodeError::MissingRunId`] for a zero run id,
+    /// [`DecodeError::MissingCurve`] for a curve-less record,
     /// [`DecodeError::InvalidFlags`] for an unknown step flag, and
     /// [`DecodeError::Curve`] when the raw measurements do not derive a curve.
     /// Every failure means "not calibrated".
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        if let Some(&version) = bytes.first()
+            && version != RECORD_FORMAT_VERSION
+        {
+            return Err(DecodeError::UnsupportedVersion { found: version });
+        }
         if bytes.len() != RECORD_ENCODED_LEN {
             return Err(DecodeError::Length { actual: bytes.len() });
-        }
-        if bytes[VERSION_OFFSET] != RECORD_FORMAT_VERSION {
-            return Err(DecodeError::UnsupportedVersion {
-                found: bytes[VERSION_OFFSET],
-            });
         }
         let flags = bytes[FLAGS_OFFSET];
         if flags & !RECORD_KNOWN_FLAGS != 0 {
@@ -551,19 +509,19 @@ impl MotorCalibrationRecord {
         }
 
         let run_id = u32_at(bytes, RUN_ID_OFFSET);
-        let scale = DistanceScale::from_stored(f32_at(bytes, SCALE_OFFSET));
-        let scale_measured = flags & RECORD_SCALE_MEASURED_FLAG != 0;
-
-        if flags & RECORD_HAS_CURVE_FLAG == 0 {
-            return Ok(Self {
-                run_id,
-                scale,
-                scale_measured,
-                legs: [[StepMeasurement::EMPTY; POWER_STEPS]; TEST_LEGS],
-                breakaways: [0; TEST_LEGS],
-                curve: None,
-            });
+        if run_id == 0 {
+            return Err(DecodeError::MissingRunId);
         }
+        if flags & RECORD_HAS_CURVE_FLAG == 0 {
+            return Err(DecodeError::MissingCurve);
+        }
+
+        let forward_measured = flags & RECORD_FORWARD_SCALE_MEASURED_FLAG != 0;
+        let reverse_measured = flags & RECORD_REVERSE_SCALE_MEASURED_FLAG != 0;
+        let scales = DirectionalDistanceScale::new(
+            forward_measured.then(|| DistanceScale::from_stored(f32_at(bytes, FORWARD_SCALE_OFFSET))),
+            reverse_measured.then(|| DistanceScale::from_stored(f32_at(bytes, REVERSE_SCALE_OFFSET))),
+        );
 
         // The stored Breakaway bytes at `BREAKAWAYS_OFFSET` are deliberately
         // skipped: they are a cache of the raw flags below.
@@ -590,11 +548,10 @@ impl MotorCalibrationRecord {
 
         Ok(Self {
             run_id,
-            scale,
-            scale_measured,
+            scales,
             legs,
             breakaways,
-            curve: Some(curve),
+            curve,
         })
     }
 }
@@ -716,6 +673,10 @@ pub enum DecodeError {
         /// The checksum stored in the input.
         found: u16,
     },
+    /// The record carries no Calibration Run Id.
+    MissingRunId,
+    /// The record carries no motor curve (a retired scale-only record).
+    MissingCurve,
     /// The header flags carry a bit this version does not understand.
     InvalidHeaderFlags {
         /// The flags byte found in the input.
@@ -742,6 +703,8 @@ impl DecodeError {
             Self::Length { .. } => "wrong record length",
             Self::UnsupportedVersion { .. } => "unsupported record version",
             Self::ChecksumMismatch { .. } => "record checksum mismatch",
+            Self::MissingRunId => "record has no run id",
+            Self::MissingCurve => "record carries no curve",
             Self::InvalidHeaderFlags { .. } => "invalid record header flags",
             Self::InvalidFlags { .. } => "invalid record flags",
             Self::Curve(_) => "record curve is invalid",

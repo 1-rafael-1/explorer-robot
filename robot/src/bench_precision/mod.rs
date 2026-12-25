@@ -11,7 +11,7 @@
 //!   The calibration's `release_idle` stops the motors before the Result Report,
 //!   so nothing drives once the report is visible.
 //! - `bench_motor_measure` starts from the menu with no Procedure or report
-//!   active, waits for initialization (the second boot loads the saved v4 record),
+//!   active, waits for initialization (the second boot loads the saved v5 record),
 //!   and runs the corrected-divergence regression in `measure`. It logs
 //!   `bench-precision: ...` lines and one final `bench-precision: max=<pct>
 //!   all-leg=<pct> PASS|FAIL`.

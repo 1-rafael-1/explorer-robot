@@ -1,12 +1,15 @@
 //! Calibration state module.
 //!
 //! Holds calibration status flags, the applied Motor Calibration Curve and the
-//! encoder scale that came with it, the applied Attitude Zero rotation, and
-//! exposes helpers for initialization checks.
+//! directional distance scales that came with it, the applied Attitude Zero
+//! rotation, and exposes helpers for initialization checks.
 //!
-//! The curve and the encoder scale are stored here once and read by both the
-//! motor driver (when it resolves `SetTracks`) and the drive path (when it turns
-//! a distance into counts). There is no second copy of "what is applied". The
+//! The curve and the directional scales are stored here once and read by both
+//! the motor driver (when it resolves `SetTracks`) and the drive path (when it
+//! turns a distance into counts). There is no second copy of "what is applied".
+//! A direction's scale is `None` inside the pair until that direction's Distance
+//! Calibration has run; overall Distance calibration is Loaded only when both
+//! directions are measured. The
 //! Attitude Zero rotation is stored here once and read by the IMU orientation
 //! conversion on every DMP packet. All values are `Copy`, so an accessor returns
 //! them by value and the lock is never held across another state access.
@@ -23,7 +26,7 @@
 
 use attitude_cal::AttitudeZero;
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
-use motor_cal::{Curve, DistanceScale};
+use motor_cal::{Curve, DirectionalDistanceScale};
 use touch_ui::CalibrationSummary;
 
 use crate::system::state::CalibrationStatus;
@@ -35,7 +38,7 @@ pub static CALIBRATION_STATE: Mutex<CriticalSectionRawMutex, CalibrationState> =
     dmp_cal_status: CalibrationStatus::NotLoaded,
     attitude_cal_status: CalibrationStatus::NotLoaded,
     motor_curve: None,
-    distance_scale: None,
+    distance_scales: DirectionalDistanceScale::nominal(),
     motor_run_id: 0,
     attitude_zero: AttitudeZero::identity(),
     calibration_summary: CalibrationSummary::empty(),
@@ -64,24 +67,24 @@ pub struct CalibrationState {
     /// `None` is the identity curve: `SetTracks` passes the requested magnitude
     /// through unchanged, so an uncalibrated robot still drives.
     pub motor_curve: Option<Curve>,
-    /// The measured encoder scale carried by the same Motor Calibration record.
+    /// The direction-keyed encoder scales carried by the same Motor Calibration
+    /// record, each independently measured or nominal.
     ///
     /// Stored beside the curve because the record is one unit. The drive path
-    /// reads this leaf for every distance drive and falls back to the inferred
-    /// nominal scale when it is `None`, so a missing calibration never blocks
-    /// driving. `None` also covers a record that carries only that inferred
-    /// nominal scale: a motor sweep substitutes the fallback to measure, and boot
-    /// leaves it here rather than reporting a scale Distance Calibration never
-    /// produced.
-    pub distance_scale: Option<DistanceScale>,
+    /// reads this leaf for every distance drive and selects the travel
+    /// direction's scale; an unmeasured direction falls back to the inferred
+    /// nominal scale and never borrows the other direction's measured scale, so a
+    /// missing calibration never blocks driving. Overall Distance calibration is
+    /// `Loaded` only when both directions are measured.
+    pub distance_scales: DirectionalDistanceScale,
     /// The monotonic id of the run that produced the applied motor record.
     ///
-    /// `0` means no sweep has produced the record: nothing is loaded, or flash
-    /// holds a scale-only record. A Motor Calibration takes the current id, adds
-    /// one (never wrapping to `0`), and stores it in the record; the flash task
-    /// publishes the stored id after a successful write so this leaf names the
-    /// durable record. The save confirmation itself is the flash task's reply, not
-    /// this id.
+    /// `0` means no sweep has produced the record (nothing loaded). A loaded v5
+    /// record always carries a non-zero id. A Motor Calibration takes the current
+    /// id, adds one (never wrapping to `0`), and stores it in the record; the
+    /// flash task publishes the stored id after a successful write so this leaf
+    /// names the durable record. The save confirmation itself is the flash task's
+    /// reply, not this id.
     pub motor_run_id: u32,
     /// The applied Attitude Zero correction.
     ///
@@ -113,21 +116,36 @@ impl CalibrationState {
     }
 }
 
-/// Publish a loaded Motor Calibration Curve and its encoder scale.
+/// Publish a loaded Motor Calibration Curve and its directional scales.
 ///
-/// The two values travel together because they come from one record. Passing
-/// `None` for the curve retires the applied calibration (a missing, corrupt,
-/// wrong-version or truncated record) and reports `NotAvailable`, leaving the
-/// identity curve in force. A `Some(curve)` reports `Loaded`.
-pub async fn set_motor_calibration(curve: Option<&Curve>, scale: Option<DistanceScale>) {
+/// The values travel together because they come from one record. Passing `None`
+/// for the curve retires the applied calibration (a missing, corrupt,
+/// wrong-version or curve-less record) and clears the motor and distance parts,
+/// leaving the identity curve and nominal scales in force. A `Some(curve)`
+/// reports the Motor part `Loaded`; the Distance part is `Loaded` only when both
+/// direction scales are measured.
+pub async fn set_motor_calibration(curve: Option<&Curve>, scales: DirectionalDistanceScale) {
     let mut state = CALIBRATION_STATE.lock().await;
     state.motor_curve = curve.copied();
-    state.distance_scale = scale;
+    state.distance_scales = scales;
     state.motor_cal_status = if curve.is_some() {
         CalibrationStatus::Loaded
     } else {
         CalibrationStatus::NotAvailable
     };
+    state.distance_cal_status = distance_status(scales);
+}
+
+/// The overall Distance calibration status for a directional scale pair.
+///
+/// Only a pair with both directions measured reports `Loaded`; one measured
+/// direction leaves the other Missing and the overall status `NotAvailable`.
+const fn distance_status(scales: DirectionalDistanceScale) -> CalibrationStatus {
+    if scales.both_measured() {
+        CalibrationStatus::Loaded
+    } else {
+        CalibrationStatus::NotAvailable
+    }
 }
 
 /// Read the applied Motor Calibration Curve.
@@ -138,34 +156,33 @@ pub async fn get_motor_curve() -> Option<Curve> {
     CALIBRATION_STATE.lock().await.motor_curve
 }
 
-/// Read the encoder scale stored with the applied Motor Calibration record.
+/// Read the directional scales stored with the applied Motor Calibration record.
 ///
-/// `None` means Distance Calibration has not run (or its record was absent,
-/// corrupt or from another schema version), or the record carries only the
-/// inferred nominal scale a motor sweep substituted; the drive path then uses
-/// [`DistanceScale::nominal`](motor_cal::DistanceScale::nominal). The returned
-/// value is a copy, so no lock outlives this call.
-pub async fn get_distance_scale() -> Option<DistanceScale> {
-    CALIBRATION_STATE.lock().await.distance_scale
+/// An unmeasured direction resolves to
+/// [`DistanceScale::nominal`](motor_cal::DistanceScale::nominal) through the
+/// pair's `scale` method and never borrows the other direction's scale. The
+/// returned value is a copy, so no lock outlives this call.
+pub async fn get_directional_distance_scale() -> DirectionalDistanceScale {
+    CALIBRATION_STATE.lock().await.distance_scales
 }
 
 /// Read the run id of the applied Motor Calibration record.
 ///
-/// `0` means no sweep has produced the record (nothing loaded, or a scale-only
-/// record). A calibration adds one to this value before it builds the record; the
-/// flash task publishes the stored id once the record is durable, so the leaf
-/// names what is applied. It is not the save confirmation — the flash task's
-/// reply is. The returned value is a copy, so no lock outlives this call.
+/// `0` means no sweep has produced the record (nothing loaded). A calibration
+/// adds one to this value before it builds the record; the flash task publishes
+/// the stored id once the record is durable, so the leaf names what is applied.
+/// It is not the save confirmation — the flash task's reply is. The returned
+/// value is a copy, so no lock outlives this call.
 pub async fn get_motor_run_id() -> u32 {
     CALIBRATION_STATE.lock().await.motor_run_id
 }
 
 /// Publish the run id of the applied Motor Calibration record.
 ///
-/// Boot calls this with the id decoded from flash (`0` for a scale-only or
-/// absent record), and the flash save arm calls it only after the record is
-/// durable. Publishing it after the curve keeps a failed write from inventing a
-/// run that the curve leaf does not match.
+/// Boot calls this with the id decoded from flash (`0` for an absent or rejected
+/// record), and the flash save arm calls it only after the record is durable.
+/// Publishing it after the curve keeps a failed write from inventing a run that
+/// the curve leaf does not match.
 pub async fn set_motor_run_id(run_id: u32) {
     CALIBRATION_STATE.lock().await.motor_run_id = run_id;
 }
@@ -187,19 +204,15 @@ pub async fn get_calibration_summary() -> CalibrationSummary {
     CALIBRATION_STATE.lock().await.calibration_summary
 }
 
-/// Publish the measured encoder scale, or retire it when it is `None`.
+/// Publish the directional scales after a measurement, abort or save.
 ///
-/// The status travels with the value so `Loaded` always means "a scale is in
-/// force". A calibration's commit replaces the scale here and in flash; an
-/// abort restores the value that was backed up before the run.
-pub async fn set_distance_scale(scale: Option<DistanceScale>) {
+/// The status is derived from the pair so `Loaded` always means both directions
+/// are measured. A distance calibration's commit publishes the durable pair
+/// here; an abort restores only the direction it overrode.
+pub async fn set_distance_scales(scales: DirectionalDistanceScale) {
     let mut state = CALIBRATION_STATE.lock().await;
-    state.distance_scale = scale;
-    state.distance_cal_status = if scale.is_some() {
-        CalibrationStatus::Loaded
-    } else {
-        CalibrationStatus::NotAvailable
-    };
+    state.distance_scales = scales;
+    state.distance_cal_status = distance_status(scales);
 }
 
 /// Record the DMP Bias Snapshot status after the boot apply attempt.

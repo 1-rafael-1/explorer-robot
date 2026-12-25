@@ -72,6 +72,7 @@ pub mod attitude_cal;
 pub mod basic_motor;
 pub mod buffer;
 pub mod calibration;
+pub mod distance_cal;
 pub mod dmp_cal;
 pub mod geometry;
 pub mod hit;
@@ -94,9 +95,10 @@ pub use basic_motor::{
     Correction, Direction, StepIndex, SummaryRow, SummaryStatus, TestLeg, Track,
 };
 pub use calibration::{
-    AttitudeZeroSummary, CALIBRATION_LEGS, CALIBRATION_POINTS, CalibrationSummary, DistanceCalibrationSummary,
-    DmpBiasSummary, MotorCalibrationSummary,
+    AttitudeZeroSummary, CALIBRATION_LEGS, CALIBRATION_POINTS, CalibrationSummary, DirectionCalibrationSummary,
+    DistanceCalibrationSummary, DmpBiasSummary, MotorCalibrationSummary,
 };
+pub use distance_cal::{DistanceCalibrationResult, REPORT_ROWS as DISTANCE_CALIBRATION_REPORT_ROWS};
 pub use dmp_cal::{DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint};
 pub use embedded_graphics;
 pub use hit::{AttitudePromptAction, HeaderAction, Hit, LinkAction, PromptAction};

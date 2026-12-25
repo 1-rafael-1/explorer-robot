@@ -6,8 +6,8 @@
 //! the arithmetic the crate does.
 
 use motor_cal::{
-    DistanceScale, MAX_PLAUSIBLE_COUNTS_PER_CM, MIN_PLAUSIBLE_COUNTS_PER_CM, NOMINAL_COUNTS_PER_CM,
-    SPROCKET_CIRCUMFERENCE_CM, ScaleError,
+    Direction, DirectionalDistanceScale, DistanceScale, MAX_PLAUSIBLE_COUNTS_PER_CM, MIN_PLAUSIBLE_COUNTS_PER_CM,
+    NOMINAL_COUNTS_PER_CM, SPROCKET_CIRCUMFERENCE_CM, ScaleError,
 };
 
 /// The nominal Distance Calibration drive, in centimetres.
@@ -146,4 +146,73 @@ fn scale_failures_name_themselves_for_the_log() {
         ScaleError::Implausible { counts_per_cm: 4.99 }.label(),
         "implausible counts/cm - re-run"
     );
+}
+
+#[test]
+fn a_nominal_directional_pair_has_both_directions_unmeasured() {
+    let scales = DirectionalDistanceScale::nominal();
+
+    assert!(!scales.is_measured(Direction::Forward));
+    assert!(!scales.is_measured(Direction::Reverse));
+    assert!(!scales.both_measured());
+    assert_eq!(scales.measured(Direction::Forward), None);
+    assert_eq!(scales.measured(Direction::Reverse), None);
+    assert_eq!(scales.scale(Direction::Forward), DistanceScale::nominal());
+    assert_eq!(scales.scale(Direction::Reverse), DistanceScale::nominal());
+}
+
+#[test]
+fn each_direction_keeps_its_own_scale_and_measured_flag() {
+    let forward = DistanceScale::from_counts_per_cm(18.45);
+    let reverse = DistanceScale::from_counts_per_cm(17.6);
+    assert!(forward.is_ok() && reverse.is_ok());
+    if let (Ok(forward), Ok(reverse)) = (forward, reverse) {
+        let scales = DirectionalDistanceScale::nominal().with_scale(Direction::Forward, forward);
+
+        assert!(scales.is_measured(Direction::Forward));
+        assert!(!scales.is_measured(Direction::Reverse));
+        assert!(!scales.both_measured());
+        assert_eq!(scales.measured(Direction::Forward), Some(forward));
+        assert_eq!(scales.measured(Direction::Reverse), None);
+        assert_eq!(scales.scale(Direction::Forward), forward);
+        assert_eq!(scales.scale(Direction::Reverse), DistanceScale::nominal());
+
+        let both = scales.with_scale(Direction::Reverse, reverse);
+        assert!(both.is_measured(Direction::Forward));
+        assert!(both.is_measured(Direction::Reverse));
+        assert!(both.both_measured());
+        assert_eq!(both.measured(Direction::Forward), Some(forward));
+        assert_eq!(both.measured(Direction::Reverse), Some(reverse));
+    }
+}
+
+#[test]
+fn an_unmeasured_direction_never_mirrors_the_other_directions_scale() {
+    let forward = DistanceScale::from_counts_per_cm(18.45);
+    assert!(forward.is_ok());
+    if let Ok(forward) = forward {
+        let scales = DirectionalDistanceScale::nominal().with_scale(Direction::Forward, forward);
+
+        assert_eq!(
+            scales.scale(Direction::Reverse),
+            DistanceScale::nominal(),
+            "reverse must stay nominal rather than borrow forward's measured scale"
+        );
+        assert_ne!(scales.scale(Direction::Reverse), forward);
+    }
+}
+
+#[test]
+fn clearing_a_direction_restores_its_nominal_fallback_without_touching_the_other() {
+    let forward = DistanceScale::from_counts_per_cm(18.45);
+    let reverse = DistanceScale::from_counts_per_cm(17.6);
+    assert!(forward.is_ok() && reverse.is_ok());
+    if let (Ok(forward), Ok(reverse)) = (forward, reverse) {
+        let both = DirectionalDistanceScale::new(Some(forward), Some(reverse));
+        let forward_cleared = both.with_unmeasured(Direction::Forward);
+
+        assert!(!forward_cleared.is_measured(Direction::Forward));
+        assert_eq!(forward_cleared.scale(Direction::Forward), DistanceScale::nominal());
+        assert_eq!(forward_cleared.measured(Direction::Reverse), Some(reverse));
+    }
 }

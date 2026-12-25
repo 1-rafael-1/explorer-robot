@@ -40,7 +40,7 @@
 
 use drive_geometry::{SPROCKET_CIRCUMFERENCE_CM, TRACK_WIDTH_CM};
 use libm::roundf;
-use motor_cal::DistanceScale;
+use motor_cal::{Direction, DirectionalDistanceScale};
 
 use crate::{
     CompletionTelemetry, DriveDirection, DriveDistanceKind, DriveFault, DriveOutcome, EncoderSample, IntentAction,
@@ -259,10 +259,16 @@ impl DistanceState {
         kind: DriveDistanceKind,
         direction: DriveDirection,
         base_speed: u8,
-        scale: DistanceScale,
+        scales: DirectionalDistanceScale,
         started_at_ms: u64,
     ) -> Self {
-        let counts_per_cm = scale.counts_per_cm();
+        // Both tracks in one leg share the travel direction's scale; an
+        // unmeasured direction resolves to nominal and never borrows the other.
+        let travel = match direction {
+            DriveDirection::Forward => Direction::Forward,
+            DriveDirection::Reverse => Direction::Reverse,
+        };
+        let counts_per_cm = scales.scale(travel).counts_per_cm();
         // The target is `cm × counts/cm`; converting it to sprocket revolutions
         // divides by the counts per revolution the same scale implies. The
         // accumulated counts are divided by that same figure, so a wrong scale
@@ -354,7 +360,7 @@ impl DistanceState {
             DriveDistanceKind::Straight { distance_cm: 0.0 },
             direction,
             base_speed,
-            DistanceScale::nominal(),
+            DirectionalDistanceScale::nominal(),
             started_at_ms,
         );
         state.mode = Mode::Continuous;

@@ -20,6 +20,7 @@ use link_state::{ControlOutcome, ControlReply, ControlStatus, LinkPhase, SSID_CA
 use crate::{
     basic_motor::{BasicMotorReadout, BasicMotorSummary, SUMMARY_TABLE_ROWS},
     buffer::{TEXT_BUF_LEN, TextBuf},
+    distance_cal::{DistanceCalibrationResult, REPORT_ROWS as DISTANCE_CALIBRATION_REPORT_ROWS},
     geometry::{
         BUTTON_BORDER_W, BUTTON_PAD, DIVIDER_H, FB_W, HEADER_H, LINK_INFO_ROWS, PANEL_BORDER, SCROLL_MIN_THUMB_H,
         SCROLL_W, basic_motor_label_rect, basic_motor_readout_area, basic_motor_summary_area,
@@ -376,6 +377,7 @@ where
             Readout::StraightDriveSummary(summary) => draw_straight_drive_summary(d, summary)?,
             Readout::TurnsTest(readout) => draw_turns_test_readout(d, readout)?,
             Readout::TurnsTestSummary(summary) => draw_turns_test_summary(d, summary)?,
+            Readout::DistanceCalibration(result) => draw_distance_calibration_result(d, result)?,
         }
     } else {
         // With a bar, the body sits in the space above it so the two cannot overlap.
@@ -689,6 +691,37 @@ where
         draw_readout_line(
             &mut clipped,
             readout_row_rect(index, STRAIGHT_DRIVE_REPORT_ROWS),
+            line.as_str(),
+            style,
+        )?;
+    }
+    Ok(())
+}
+
+/// Draw the Distance Calibration Result Report's full-width rows in the readout
+/// area.
+///
+/// The rows come from the result model, so the direction, counts, measured
+/// distance, scale, counts per revolution and saved/not-saved status all stay in
+/// one place. Drawing is clipped to the readout area, so a hostile over-long
+/// value cannot paint over the panel border.
+///
+/// # Errors
+///
+/// Returns the draw target's error if the text fails to draw.
+pub fn draw_distance_calibration_result<D>(d: &mut D, result: &DistanceCalibrationResult) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    let area = readout_area();
+    let mut clipped = d.clipped(&area);
+    let style = MonoTextStyle::new(SMALL_FONT, TEXT);
+
+    for index in 0..DISTANCE_CALIBRATION_REPORT_ROWS {
+        let line = result.row(index);
+        draw_readout_line(
+            &mut clipped,
+            readout_row_rect(index, DISTANCE_CALIBRATION_REPORT_ROWS),
             line.as_str(),
             style,
         )?;

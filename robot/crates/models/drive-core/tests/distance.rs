@@ -13,8 +13,8 @@
 //! deadline of a `WaitUntil` before the next observation.
 
 use drive_core::{
-    CompletionTelemetry, DistanceScale, DriveDirection, DriveDistanceKind, DriveFault, DriveOutcome, EncoderSample,
-    Intent, IntentAction, IntentParams, Observation, TurnDirection, YawSample,
+    CompletionTelemetry, DirectionalDistanceScale, DistanceScale, DriveDirection, DriveDistanceKind, DriveFault,
+    DriveOutcome, EncoderSample, Intent, IntentAction, IntentParams, Observation, TurnDirection, YawSample,
 };
 
 /// Every scenario starts at this instant.
@@ -26,11 +26,21 @@ const REVERSE: DriveDirection = DriveDirection::Reverse;
 
 /// Ten counts per centimetre: one centimetre is ten counts, one revolution is
 /// 190.1 counts, so 100 cm is 5.2604 revolutions and 1000 counts.
-fn scale() -> DistanceScale {
-    match DistanceScale::from_counts_per_cm(10.0) {
+fn scale() -> DirectionalDistanceScale {
+    DirectionalDistanceScale::new(Some(single_scale(10.0)), Some(single_scale(10.0)))
+}
+
+/// One plausible counts-per-centimetre scale.
+fn single_scale(counts_per_cm: f32) -> DistanceScale {
+    match DistanceScale::from_counts_per_cm(counts_per_cm) {
         Ok(scale) => scale,
-        Err(error) => panic!("10 counts/cm must be inside the plausibility band: {error:?}"),
+        Err(error) => panic!("{counts_per_cm} counts/cm must be inside the plausibility band: {error:?}"),
     }
+}
+
+/// A directional pair with different Forward and Reverse scales.
+fn directional_scale() -> DirectionalDistanceScale {
+    DirectionalDistanceScale::new(Some(single_scale(10.0)), Some(single_scale(20.0)))
 }
 
 /// An absolute encoder sample.
@@ -47,23 +57,45 @@ const fn yaw(yaw_deg: f32, timestamp_ms: u64) -> Option<YawSample> {
     Some(YawSample { yaw_deg, timestamp_ms })
 }
 
-/// A straight distance parameter set.
+/// A straight distance parameter set with the shared ten-counts-per-cm pair.
 fn straight(distance_cm: f32, direction: DriveDirection, speed: u8) -> IntentParams {
+    straight_with_scale(distance_cm, direction, speed, scale())
+}
+
+/// A straight distance parameter set with an explicit directional pair.
+fn straight_with_scale(
+    distance_cm: f32,
+    direction: DriveDirection,
+    speed: u8,
+    scale: DirectionalDistanceScale,
+) -> IntentParams {
     IntentParams::DriveDistance {
         kind: DriveDistanceKind::Straight { distance_cm },
         direction,
         speed,
-        scale: scale(),
+        scale,
     }
 }
 
-/// A curve-arc parameter set.
+/// A curve-arc parameter set with the shared ten-counts-per-cm pair.
 fn curve(
     radius_cm: f32,
     arc_length_cm: f32,
     turn: TurnDirection,
     direction: DriveDirection,
     speed: u8,
+) -> IntentParams {
+    curve_with_scale(radius_cm, arc_length_cm, turn, direction, speed, scale())
+}
+
+/// A curve-arc parameter set with an explicit directional pair.
+fn curve_with_scale(
+    radius_cm: f32,
+    arc_length_cm: f32,
+    turn: TurnDirection,
+    direction: DriveDirection,
+    speed: u8,
+    scale: DirectionalDistanceScale,
 ) -> IntentParams {
     IntentParams::DriveDistance {
         kind: DriveDistanceKind::CurveArc {
@@ -73,7 +105,7 @@ fn curve(
         },
         direction,
         speed,
-        scale: scale(),
+        scale,
     }
 }
 
@@ -246,6 +278,97 @@ fn a_straight_reverse_drive_commands_negative_tracks() {
         (5.2604, 5.2604),
         (Some(0.0), Some(0.0)),
         60,
+    );
+}
+
+#[test]
+fn a_straight_drive_selects_the_travel_directions_scale() {
+    // Forward is 10 counts/cm and Reverse is 20 counts/cm, so 100 cm needs
+    // 1 000 counts forward and 2 000 counts in reverse.
+    let mut forward = Intent::new(straight_with_scale(100.0, FORWARD, 60, directional_scale()), START_MS);
+    assert_eq!(
+        start(&mut forward, 0.0),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+    assert_eq!(
+        step(&mut forward, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    // 1 000 forward counts is 5.2604 revs: the forward leg completes.
+    assert_eq!(
+        step(&mut forward, 1_040, enc(1_500, 1_500, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 0, right: 0 }
+    );
+
+    let mut reverse = Intent::new(straight_with_scale(100.0, REVERSE, 60, directional_scale()), START_MS);
+    assert_eq!(
+        start(&mut reverse, 0.0),
+        IntentAction::SetTracks { left: -60, right: -60 }
+    );
+    assert_eq!(
+        step(&mut reverse, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    // The same 1 000 counts is only 2.6302 reverse revs at 20 counts/cm, so the
+    // reverse leg keeps driving and reports the distance under its own scale.
+    assert_eq!(
+        step(&mut reverse, 1_040, enc(1_500, 1_500, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: -60, right: -60 }
+    );
+    assert_distance_telemetry(
+        reverse.cancellation_telemetry(1_040),
+        (2.6302, 2.6302),
+        (1_000, 1_000),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        40,
+    );
+    // Another 1 000 counts reaches the 2 000-count reverse target.
+    assert_eq!(
+        step(&mut reverse, 1_060, enc(2_500, 2_500, 1_060), yaw(0.0, 1_060)),
+        IntentAction::SetTracks { left: 0, right: 0 }
+    );
+    assert_eq!(
+        step(&mut reverse, 1_060, enc(2_500, 2_500, 1_060), yaw(0.0, 1_060)),
+        IntentAction::Finished
+    );
+    assert_distance_telemetry(
+        completed(reverse.outcome()),
+        (5.2604, 5.2604),
+        (2_000, 2_000),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        60,
+    );
+}
+
+#[test]
+fn an_unmeasured_direction_uses_the_nominal_scale_not_the_other_direction() {
+    // Forward is measured at 10 counts/cm; Reverse is unmeasured, so it uses the
+    // nominal 330 counts per sprocket revolution rather than mirroring Forward.
+    let scales = DirectionalDistanceScale::new(Some(single_scale(10.0)), None);
+    let mut reverse = Intent::new(straight_with_scale(100.0, REVERSE, 60, scales), START_MS);
+    assert_eq!(
+        start(&mut reverse, 0.0),
+        IntentAction::SetTracks { left: -60, right: -60 }
+    );
+    assert_eq!(
+        step(&mut reverse, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    // 1 000 counts over the nominal 330 counts/rev is 3.0303 revs, not the
+    // 5.2604 revs a mirrored 10 counts/cm scale would have reported.
+    assert_eq!(
+        step(&mut reverse, 1_040, enc(1_500, 1_500, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: -60, right: -60 }
+    );
+    assert_distance_telemetry(
+        reverse.cancellation_telemetry(1_040),
+        (3.0303, 3.0303),
+        (1_000, 1_000),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        40,
     );
 }
 
@@ -785,6 +908,37 @@ fn a_curve_completes_on_its_inner_track() {
         (1.6767, 3.5836),
         (Some(0.0), Some(0.0)),
         60,
+    );
+}
+
+#[test]
+fn a_curve_selects_the_travel_directions_scale_for_both_tracks() {
+    // Reverse uses 20 counts/cm while Forward uses 10. Both tracks in the reverse
+    // curve share the Reverse scale, so 100 counts on each is 0.2630 revs rather
+    // than the forward 0.5260 revs.
+    let mut reverse = Intent::new(
+        curve_with_scale(20.0, 50.0, TurnDirection::Left, REVERSE, 60, directional_scale()),
+        START_MS,
+    );
+    assert_eq!(
+        start(&mut reverse, 0.0),
+        IntentAction::SetTracks { left: -28, right: -60 }
+    );
+    assert_eq!(
+        step(&mut reverse, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    assert_eq!(
+        step(&mut reverse, 1_040, enc(200, 200, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: -28, right: -60 }
+    );
+    assert_distance_telemetry(
+        reverse.cancellation_telemetry(1_040),
+        (0.2630, 0.2630),
+        (100, 100),
+        (1.6767, 3.5836),
+        (Some(0.0), Some(0.0)),
+        40,
     );
 }
 

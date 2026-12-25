@@ -42,12 +42,19 @@ pub mod motor;
 use defmt::{error, warn};
 use embassy_executor::Spawner;
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
-use touch_ui::Procedure;
+use touch_ui::{Procedure, SummaryStatus};
 
 use self::distance::{DistanceDecision, DriveOutcome};
-use crate::task::{
-    procedure::Claim,
-    ui::{UiEvent, send_ui_event},
+use crate::{
+    system::state::{
+        calibration,
+        drive_test_readout::{self, DriveTestSummary},
+    },
+    task::{
+        drive::DriveDirection,
+        procedure::Claim,
+        ui::{UiEvent, send_ui_event},
+    },
 };
 
 /// A calibration the controller can spawn.
@@ -187,16 +194,32 @@ async fn attitude_calibration_task(claim: Claim) {
 ///
 /// The task owns the claim across both, so the slot stays held while the operator
 /// measures and no other Procedure can start with the nominal scale in force. The
-/// drive step makes its own terminal call when it stops or fails; on success it
-/// returns the leg's raw counts, the task publishes the value screen's phase,
-/// tells the UI to show it, and makes the terminal call once the operator's
-/// [`DistanceDecision`] arrives. An out-of-band measurement fails the claim and
-/// saves nothing.
+/// distance leg requires a loaded Motor Calibration Curve and fails fast with an
+/// operator-visible reason without one. The drive step makes its own terminal
+/// call when it stops or fails; on success it returns the leg's raw counts, the
+/// task publishes the value screen's phase, tells the UI to show it, and makes the
+/// terminal call once the operator's [`DistanceDecision`] arrives. A rejected or
+/// unsaved commit restores the previous direction scale and holds its Result
+/// Report; cancelling or stopping restores it without a report.
 #[embassy_executor::task]
 async fn distance_calibration_task(claim: Claim) {
-    distance::begin().await;
+    // A new run never shows the previous run's Result Report.
+    drive_test_readout::clear().await;
 
-    let (left_counts, right_counts) = match distance::run_drive_step(&claim).await {
+    // Distance Calibration measures track physics, so the motor curve must be
+    // loaded; refuse before any motion without one.
+    if calibration::get_motor_curve().await.is_none() {
+        warn!("Distance calibration refused: no motor calibration curve loaded");
+        claim.fail("Run Motor Calibration first").await;
+        return;
+    }
+
+    // Ticket 02 delivers the Forward procedure; the reverse direction keeps the
+    // same parameterised flow for its own procedure.
+    let direction = DriveDirection::Forward;
+    distance::begin(direction).await;
+
+    let (left_counts, right_counts) = match distance::run_drive_step(&claim, direction).await {
         DriveOutcome::Complete {
             left_counts,
             right_counts,
@@ -204,7 +227,10 @@ async fn distance_calibration_task(claim: Claim) {
         // The step already restored the scale and finished the claim, or failed
         // it with the reason on the running screen: a second terminal call here
         // would be a stale no-op, so the task simply ends.
-        DriveOutcome::Stopped | DriveOutcome::Failed => return,
+        DriveOutcome::Stopped | DriveOutcome::Failed => {
+            drive_test_readout::clear().await;
+            return;
+        }
     };
 
     claim.phase("Enter measured distance", None).await;
@@ -212,17 +238,29 @@ async fn distance_calibration_task(claim: Claim) {
 
     match distance::wait_for_decision_or_stop(&claim).await {
         Some(DistanceDecision::Commit(measured_cm)) => {
-            if let Err(error) = distance::commit(measured_cm, left_counts, right_counts).await {
-                // The model rejected the measurement: save nothing and put the
-                // previous scale back, then report why on the Result screen.
-                warn!("Distance calibration rejected: {}", error.label());
-                distance::abort().await;
-                claim.fail(error.label()).await;
-                return;
+            let outcome = distance::commit(direction, measured_cm, left_counts, right_counts).await;
+            let result = distance::result_summary(direction, &outcome);
+            match outcome.status {
+                SummaryStatus::Saved => {
+                    drive_test_readout::publish_summary(DriveTestSummary::DistanceCalibration(result)).await;
+                    claim.complete("Calibration saved").await;
+                }
+                SummaryStatus::NotSaved(reason) | SummaryStatus::Unconfirmed(reason) => {
+                    // The measurement was rejected or the write was not confirmed:
+                    // restore the previous direction scale, hold the Result Report
+                    // and fail with the reason the operator needs to see.
+                    drive_test_readout::publish_summary(DriveTestSummary::DistanceCalibration(result)).await;
+                    distance::abort().await;
+                    claim.fail(reason).await;
+                }
             }
         }
-        // A cancel or a stop both restore the scale the run overrode.
-        Some(DistanceDecision::Cancel) | None => distance::abort().await,
+        // A cancel or a stop both restore the direction scale the run overrode;
+        // the cancelled run holds no Result Report.
+        Some(DistanceDecision::Cancel) | None => {
+            distance::abort().await;
+            drive_test_readout::clear().await;
+            claim.finish().await;
+        }
     }
-    claim.finish().await;
 }

@@ -21,7 +21,9 @@
 //! full order.
 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
-use touch_ui::{StraightDriveReadout, StraightDriveSummary, TurnsTestReadout, TurnsTestSummary};
+use touch_ui::{
+    DistanceCalibrationResult, StraightDriveReadout, StraightDriveSummary, TurnsTestReadout, TurnsTestSummary,
+};
 
 /// The live panel readout a drive test Procedure publishes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +41,8 @@ pub enum DriveTestSummary {
     StraightDrive(StraightDriveSummary),
     /// Turns Test's held Result Report.
     TurnsTest(TurnsTestSummary),
+    /// Distance Calibration's held Result Report.
+    DistanceCalibration(DistanceCalibrationResult),
 }
 
 /// The panel-only drive test values a Procedure publishes.

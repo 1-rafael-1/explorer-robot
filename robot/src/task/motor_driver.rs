@@ -106,7 +106,7 @@ pub const TARGET_MOTOR_VOLTAGE: f32 = 6.0;
 /// The inversion is applied only to the left hardware output, after the curve
 /// and voltage compensation are resolved, so the logical speeds, the curve and
 /// the reported correction all stay logical. A curve saved under the old
-/// polarity must be re-derived; the v4 pair calibration does that on its next
+/// polarity must be re-derived; the v5 pair calibration does that on its next
 /// run.
 const LEFT_MOTOR_INVERTED: bool = true;
 

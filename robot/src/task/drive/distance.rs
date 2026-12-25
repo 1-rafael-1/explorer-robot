@@ -22,7 +22,7 @@ use drive_core::{
     DriveDirection, DriveDistanceKind, EncoderSample, Intent, IntentAction, IntentParams, Observation, YawSample,
 };
 use embassy_time::Instant;
-use motor_cal::DistanceScale;
+use motor_cal::{Direction, DirectionalDistanceScale};
 
 use crate::{
     system::state::calibration,
@@ -73,14 +73,14 @@ pub(super) async fn init(
     speed: u8,
     completion_requested: bool,
 ) -> Option<ActiveIntent> {
-    let scale = drive_scale().await;
+    let scales = drive_scales(direction).await;
     let started_at_ms = Instant::now().as_millis();
     let mut model = Intent::new(
         IntentParams::DriveDistance {
             kind,
             direction,
             speed,
-            scale,
+            scale: scales,
         },
         started_at_ms,
     );
@@ -220,18 +220,34 @@ async fn finish_without_controller(model: &Intent, completion_requested: bool) {
     api::send_completion(completion_requested, DriveCompletion { status, telemetry }).await;
 }
 
-/// The encoder scale a new distance drive uses.
+/// The directional scales a new distance drive uses.
 ///
-/// A measured scale published to the calibration leaf wins; without one, the
-/// drive uses the inferred nominal counts/cm so a fresh robot still drives the
-/// distance it was asked for. The log names the fallback once per drive.
-async fn drive_scale() -> DistanceScale {
-    calibration::get_distance_scale().await.unwrap_or_else(|| {
-        let scale = DistanceScale::nominal();
+/// The travel direction's measured scale wins; without one, that direction uses
+/// the inferred nominal scale and never borrows the other direction's measured
+/// scale. The log names the scale in force once per drive.
+async fn drive_scales(direction: DriveDirection) -> DirectionalDistanceScale {
+    let scales = calibration::get_directional_distance_scale().await;
+    let travel = match direction {
+        DriveDirection::Forward => Direction::Forward,
+        DriveDirection::Reverse => Direction::Reverse,
+    };
+    let scale = scales.scale(travel);
+    let direction_label = match direction {
+        DriveDirection::Forward => "forward",
+        DriveDirection::Reverse => "reverse",
+    };
+    if scales.is_measured(travel) {
         info!(
-            "Distance drive: no measured scale - using nominal {=f32} counts/cm",
+            "Distance drive: using measured {=str} scale {=f32} counts/cm",
+            direction_label,
             scale.counts_per_cm()
         );
-        scale
-    })
+    } else {
+        info!(
+            "Distance drive: no measured {=str} scale - using nominal {=f32} counts/cm",
+            direction_label,
+            scale.counts_per_cm()
+        );
+    }
+    scales
 }
