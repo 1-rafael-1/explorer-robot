@@ -20,7 +20,9 @@ use embassy_rp::{
 };
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, mutex::Mutex};
 use embassy_time::{Duration, Instant, Timer};
-use motor_cal::{Direction, DirectionalDistanceScale, DistanceScale, MotorCalibrationRecord, RECORD_ENCODED_LEN};
+use motor_cal::{
+    Direction, DirectionSpeedTrim, DirectionalDistanceScale, DistanceScale, MotorCalibrationRecord, RECORD_ENCODED_LEN,
+};
 use sequential_storage::{
     cache::NoCache,
     map::{Key, MapConfig, MapStorage, SerializationError, Value},
@@ -533,15 +535,22 @@ pub struct DistanceScalesSummary {
     pub forward_measured: bool,
     /// Whether Reverse's scale came from Distance Calibration.
     pub reverse_measured: bool,
+    /// The Forward Direction Speed Trim derived from the pair.
+    pub forward_speed_trim: f32,
+    /// The Reverse Direction Speed Trim derived from the pair.
+    pub reverse_speed_trim: f32,
 }
 
 impl From<DirectionalDistanceScale> for DistanceScalesSummary {
     fn from(scales: DirectionalDistanceScale) -> Self {
+        let trim = DirectionSpeedTrim::from_scales(scales);
         Self {
             forward_counts_per_cm: scales.scale(Direction::Forward).counts_per_cm(),
             reverse_counts_per_cm: scales.scale(Direction::Reverse).counts_per_cm(),
             forward_measured: scales.is_measured(Direction::Forward),
             reverse_measured: scales.is_measured(Direction::Reverse),
+            forward_speed_trim: trim.trim(Direction::Forward),
+            reverse_speed_trim: trim.trim(Direction::Reverse),
         }
     }
 }
@@ -852,7 +861,8 @@ const fn direction_label(direction: Direction) -> &'static str {
 ///
 async fn publish_motor_summary(record: Option<&MotorCalibrationRecord>) {
     let current = calibration::get_calibration_summary().await;
-    calibration::set_calibration_summary(current.with_motor_record(record)).await;
+    let summary = current.with_motor_record(record);
+    calibration::set_calibration_summary(&summary).await;
 }
 
 /// Publish the distance part of a record without disturbing the applied motor part.
@@ -861,7 +871,8 @@ async fn publish_motor_summary(record: Option<&MotorCalibrationRecord>) {
 /// keep showing the curve the driver is actually using.
 async fn publish_distance_summary(record: Option<&MotorCalibrationRecord>) {
     let current = calibration::get_calibration_summary().await;
-    calibration::set_calibration_summary(current.with_distance_record(record)).await;
+    let summary = current.with_distance_record(record);
+    calibration::set_calibration_summary(&summary).await;
 }
 
 /// Publish the DMP summary part for `words`, or clear it.
@@ -869,13 +880,15 @@ async fn publish_distance_summary(record: Option<&MotorCalibrationRecord>) {
 async fn publish_dmp_summary(words: Option<DmpBiasWords>) {
     let snapshot = words.map(DmpBiasSnapshot::from);
     let current = calibration::get_calibration_summary().await;
-    calibration::set_calibration_summary(current.with_dmp_snapshot(snapshot.as_ref())).await;
+    let summary = current.with_dmp_snapshot(snapshot.as_ref());
+    calibration::set_calibration_summary(&summary).await;
 }
 
 /// Publish the Attitude Zero summary part for `zero`, or clear it.
 async fn publish_attitude_zero_summary(zero: Option<&AttitudeZero>) {
     let current = calibration::get_calibration_summary().await;
-    calibration::set_calibration_summary(current.with_attitude_zero(zero)).await;
+    let summary = current.with_attitude_zero(zero);
+    calibration::set_calibration_summary(&summary).await;
 }
 
 // ── Flash storage task ──────────────────────────────────────────────────────────
@@ -923,14 +936,17 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                         Ok(Some(record)) => {
                             let curve = record.curve();
                             let scales = record.scales();
+                            let trim = DirectionSpeedTrim::from_scales(scales);
                             info!(
-                                "Motor calibration curve loaded: run={}, floor={}%, fwd={} (measured={}), rev={} (measured={})",
+                                "Motor calibration curve loaded: run={}, floor={}%, fwd={} (measured={}) trim_fwd={}, rev={} (measured={}) trim_rev={}",
                                 record.run_id(),
                                 curve.floor_percent(),
                                 scales.scale(Direction::Forward).counts_per_cm(),
                                 scales.is_measured(Direction::Forward),
+                                trim.trim(Direction::Forward),
                                 scales.scale(Direction::Reverse).counts_per_cm(),
-                                scales.is_measured(Direction::Reverse)
+                                scales.is_measured(Direction::Reverse),
+                                trim.trim(Direction::Reverse)
                             );
 
                             // Publish the derived curve and directional scales to the one
@@ -967,12 +983,15 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                     match fetch_motor_record(&mut storage, &mut data_buffer).await {
                         Ok(Some(record)) => {
                             let scales = record.scales();
+                            let trim = DirectionSpeedTrim::from_scales(scales);
                             info!(
-                                "Distance calibration loaded: fwd={} counts/cm (measured={}), rev={} counts/cm (measured={})",
+                                "Distance calibration loaded: fwd={} counts/cm (measured={}) trim_fwd={}, rev={} counts/cm (measured={}) trim_rev={}",
                                 scales.scale(Direction::Forward).counts_per_cm(),
                                 scales.is_measured(Direction::Forward),
+                                trim.trim(Direction::Forward),
                                 scales.scale(Direction::Reverse).counts_per_cm(),
-                                scales.is_measured(Direction::Reverse)
+                                scales.is_measured(Direction::Reverse),
+                                trim.trim(Direction::Reverse)
                             );
                             publish_loaded_record(Some(&record)).await;
                             raise_event(Events::CalibrationDataLoaded(
@@ -1114,7 +1133,12 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                             calibration::set_motor_calibration(Some(record.curve()), record.scales()).await;
                             calibration::set_motor_run_id(record.run_id()).await;
                             publish_motor_summary(Some(record)).await;
-                            info!("Motor calibration curve saved successfully");
+                            let trim = DirectionSpeedTrim::from_scales(record.scales());
+                            info!(
+                                "Motor calibration curve saved successfully: trim_fwd={} trim_rev={}",
+                                trim.trim(Direction::Forward),
+                                trim.trim(Direction::Reverse)
+                            );
                         } else {
                             info!(
                                 "Motor calibration curve saved to flash but the caller is gone; applied curve unchanged"
@@ -1166,10 +1190,13 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                                     // save leaves the previous scales in force.
                                     calibration::set_distance_scales(record.scales()).await;
                                     publish_distance_summary(Some(record)).await;
+                                    let trim = DirectionSpeedTrim::from_scales(record.scales());
                                     info!(
-                                        "Distance calibration saved: fwd={} counts/cm, rev={} counts/cm",
+                                        "Distance calibration saved: fwd={} counts/cm trim_fwd={}, rev={} counts/cm trim_rev={}",
                                         record.scales().scale(Direction::Forward).counts_per_cm(),
-                                        record.scales().scale(Direction::Reverse).counts_per_cm()
+                                        trim.trim(Direction::Forward),
+                                        record.scales().scale(Direction::Reverse).counts_per_cm(),
+                                        trim.trim(Direction::Reverse)
                                     );
                                 } else {
                                     info!(

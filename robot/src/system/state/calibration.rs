@@ -26,7 +26,7 @@
 
 use attitude_cal::AttitudeZero;
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
-use motor_cal::{Curve, DirectionalDistanceScale};
+use motor_cal::{Curve, DirectionSpeedTrim, DirectionalDistanceScale};
 use touch_ui::CalibrationSummary;
 
 use crate::system::state::CalibrationStatus;
@@ -166,6 +166,16 @@ pub async fn get_directional_distance_scale() -> DirectionalDistanceScale {
     CALIBRATION_STATE.lock().await.distance_scales
 }
 
+/// Derive the applied Direction Speed Trim from the current Directional Distance
+/// Scale.
+///
+/// The trim is not stored: it always follows the loaded scales, so publishing a
+/// saved distance scale updates it immediately. The returned value is a copy, so
+/// no lock outlives this call.
+pub async fn get_direction_speed_trim() -> DirectionSpeedTrim {
+    DirectionSpeedTrim::from_scales(CALIBRATION_STATE.lock().await.distance_scales)
+}
+
 /// Read the run id of the applied Motor Calibration record.
 ///
 /// `0` means no sweep has produced the record (nothing loaded). A calibration
@@ -191,8 +201,8 @@ pub async fn set_motor_run_id(run_id: u32) {
 ///
 /// The flash task calls this after a boot load or a successful save. The value
 /// is [`Copy`], so the lock is held only for the assignment.
-pub async fn set_calibration_summary(summary: CalibrationSummary) {
-    CALIBRATION_STATE.lock().await.calibration_summary = summary;
+pub async fn set_calibration_summary(summary: &CalibrationSummary) {
+    CALIBRATION_STATE.lock().await.calibration_summary = *summary;
 }
 
 /// Read the retained calibration summary.

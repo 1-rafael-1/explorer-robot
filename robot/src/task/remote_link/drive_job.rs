@@ -185,6 +185,7 @@ fn build_queue(action: RemoteDriveAction) -> Result<DriveQueueBuilder, DriveQueu
                     DriveDirection::Reverse
                 },
                 speed,
+                motor_only: false,
             }))?;
         }
         RemoteDriveAction::Rotate { cdeg, speed } => {

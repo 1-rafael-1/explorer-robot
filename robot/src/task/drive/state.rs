@@ -49,6 +49,8 @@ pub(super) enum ActiveIntent {
         model: Intent,
         /// Whether this intent should emit a completion event when finished.
         completion_requested: bool,
+        /// Whether its `SetTracks` actions use the motor-only calibration path.
+        motor_only: bool,
     },
     /// A continuous drive: a speed and heading held until interrupted.
     DriveContinuous {

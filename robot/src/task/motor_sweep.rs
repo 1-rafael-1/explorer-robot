@@ -94,7 +94,8 @@ pub const DIRECTIONS: [Direction; 2] = [Direction::Forward, Direction::Reverse];
 pub enum SweepMode {
     /// Raw `SetTracksRaw`: measure the drivetrain with the curve bypassed.
     Raw,
-    /// Curve-applied `SetTracks`: measure the corrected pair the robot drives.
+    /// Curve-applied motor-only `SetTracksMotorOnly`: measure the corrected pair
+    /// without Direction Speed Trim.
     Corrected,
 }
 
@@ -452,7 +453,7 @@ where
             let signed = signed_speed(direction, power);
             (rail_volts, compensation) = rail_at_command();
             let command = if mode.applies_curve() {
-                MotorCommand::SetTracks {
+                MotorCommand::SetTracksMotorOnly {
                     left_speed: signed,
                     right_speed: signed,
                 }

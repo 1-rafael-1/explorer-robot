@@ -265,6 +265,7 @@ pub async fn attempt_straight_line_task(target_distance_cm: u16) {
                         },
                         direction: DriveDirection::Forward,
                         speed: DRIVE_SPEED,
+                        motor_only: false,
                     }))
                     .is_err()
                 {

@@ -149,6 +149,71 @@ impl DistanceScale {
     }
 }
 
+/// The runtime **Direction Speed Trim** derived from a [`DirectionalDistanceScale`].
+///
+/// The larger direction scale is the reference (the direction with more encoder
+/// counts per centimetre, and therefore the slower ground speed for a given
+/// motor speed). Each direction's trim is its scale divided by that reference,
+/// so every trim is in `0.0..=1.0` and both are `1.0` when the scales are equal
+/// or both nominal. An unmeasured direction contributes its nominal fallback to
+/// the reference and never borrows the other direction's measured scale.
+///
+/// The trim scales the common **Target Speed** before the Motor Calibration
+/// Curve's leg inversion, so equal requested track speeds produce equal ground
+/// speed. The identity trim is the motor-only factor: the curve is applied with
+/// no trim.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DirectionSpeedTrim {
+    /// The Forward trim factor, in `0.0..=1.0`.
+    forward: f32,
+    /// The Reverse trim factor, in `0.0..=1.0`.
+    reverse: f32,
+}
+
+impl DirectionSpeedTrim {
+    /// Derive the trim from `scales`.
+    ///
+    /// The reference is the larger of the Forward and Reverse scales in force,
+    /// where an unmeasured direction resolves to [`DistanceScale::nominal`].
+    /// Both trims are `1.0` when the scales are equal, including when both are
+    /// nominal.
+    #[must_use]
+    pub fn from_scales(scales: DirectionalDistanceScale) -> Self {
+        let forward = scales.scale(Direction::Forward).counts_per_cm();
+        let reverse = scales.scale(Direction::Reverse).counts_per_cm();
+        let reference = if forward >= reverse { forward } else { reverse };
+        if reference.is_finite() && reference > 0.0 {
+            Self {
+                forward: (forward / reference).clamp(0.0, 1.0),
+                reverse: (reverse / reference).clamp(0.0, 1.0),
+            }
+        } else {
+            Self::identity()
+        }
+    }
+
+    /// The identity trim: `1.0` for both directions.
+    ///
+    /// This is the motor-only resolution factor: the Motor Calibration Curve is
+    /// applied with no Direction Speed Trim.
+    #[must_use]
+    pub const fn identity() -> Self {
+        Self {
+            forward: 1.0,
+            reverse: 1.0,
+        }
+    }
+
+    /// The trim factor for `direction`, in `0.0..=1.0`.
+    #[must_use]
+    pub const fn trim(self, direction: Direction) -> f32 {
+        match direction {
+            Direction::Forward => self.forward,
+            Direction::Reverse => self.reverse,
+        }
+    }
+}
+
 /// Why a Distance Calibration scale was rejected.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScaleError {

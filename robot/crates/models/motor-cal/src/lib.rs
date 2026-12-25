@@ -66,8 +66,9 @@ pub use payload::{
     DecodeError, EncodeError, MotorCalibrationRecord, RECORD_ENCODED_LEN, RECORD_FORMAT_VERSION, StepMeasurement,
 };
 pub use scale::{
-    DirectionalDistanceScale, DistanceScale, INFERRED_COUNTS_PER_SPROCKET_REV, MAX_PLAUSIBLE_COUNTS_PER_CM,
-    MIN_PLAUSIBLE_COUNTS_PER_CM, NOMINAL_COUNTS_PER_CM, SPROCKET_CIRCUMFERENCE_CM, ScaleError,
+    DirectionSpeedTrim, DirectionalDistanceScale, DistanceScale, INFERRED_COUNTS_PER_SPROCKET_REV,
+    MAX_PLAUSIBLE_COUNTS_PER_CM, MIN_PLAUSIBLE_COUNTS_PER_CM, NOMINAL_COUNTS_PER_CM, SPROCKET_CIRCUMFERENCE_CM,
+    ScaleError,
 };
 pub use verification::{
     AllLegMax, VERIFICATION_INFO_POWER, VERIFICATION_MIN_POWER, VERIFICATION_REPEATS, Verification, VerificationMax,

@@ -323,6 +323,7 @@ fn build_manoeuvre(degrees: f32, direction: RotationDirection) -> Result<DriveQu
         },
         direction: DriveDirection::Reverse,
         speed: REVERSE_SPEED,
+        motor_only: false,
     }))?;
     queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::RotateExact {
         degrees,

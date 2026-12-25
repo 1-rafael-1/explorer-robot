@@ -118,6 +118,7 @@ fn build_arc_queue() -> Result<DriveQueueBuilder, DriveQueueBuildError> {
         },
         direction: DriveDirection::Forward,
         speed: ARC_SPEED,
+        motor_only: false,
     }))?;
 
     Ok(queue)

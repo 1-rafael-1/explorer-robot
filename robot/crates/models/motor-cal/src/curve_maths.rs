@@ -316,13 +316,29 @@ impl Curve {
     /// rounded once to the nearest per-mille and clamped to the Calibration Floor,
     /// `0..=magnitude * 10` and `0..=1000`. The corrected path is only taken at
     /// or above the floor, so the floor never lifts the result above the request.
+    ///
+    /// This is the motor-only resolution: it is [`Self::resolve_with_trim`] with
+    /// a trim of `1.0`.
     #[must_use]
     pub fn resolve(&self, track: Track, direction: Direction, magnitude: u8) -> CurveCommand {
+        self.resolve_with_trim(track, direction, magnitude, 1.0)
+    }
+
+    /// Resolve a requested magnitude for `track` and `direction` with a
+    /// **Direction Speed Trim** applied to the common Target Speed before the
+    /// leg's speed series is inverted.
+    ///
+    /// `trim` is the direction's factor in `0.0..=1.0`; `1.0` is the motor-only
+    /// resolution. The raw, floor, attenuation and rounding rules are the same as
+    /// [`Self::resolve`]: `trim` never raises the command above the requested
+    /// magnitude because it only lowers the Target Speed.
+    #[must_use]
+    pub fn resolve_with_trim(&self, track: Track, direction: Direction, magnitude: u8, trim: f32) -> CurveCommand {
         let raw = u16::from(magnitude) * 10;
         if magnitude == 0 || magnitude < self.floor_percent {
             return CurveCommand::Raw(raw);
         }
-        let Some(command) = self.command_for(track, direction, magnitude) else {
+        let Some(command) = self.command_for_trimmed(track, direction, magnitude, trim) else {
             return CurveCommand::Raw(raw);
         };
         CurveCommand::Corrected(
@@ -339,7 +355,13 @@ impl Curve {
     /// `None` means the curve has no target at `magnitude`; callers treat that as
     /// "no command" and fall back to their respective defaults.
     fn command_for(&self, track: Track, direction: Direction, magnitude: u8) -> Option<f32> {
-        let target = self.target_speed(magnitude)?;
+        self.command_for_trimmed(track, direction, magnitude, 1.0)
+    }
+
+    /// The un-rounded command in percent that produces the common Target Speed
+    /// scaled by `trim` for `track` and `direction` at `magnitude`.
+    fn command_for_trimmed(&self, track: Track, direction: Direction, magnitude: u8, trim: f32) -> Option<f32> {
+        let target = self.target_speed(magnitude)? * trim;
         let leg_index = TestLeg::new(track, direction).index();
         Some(inverse_command(&self.speeds[leg_index], target))
     }

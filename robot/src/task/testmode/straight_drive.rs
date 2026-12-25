@@ -238,6 +238,7 @@ fn build_leg(direction: DriveDirection) -> Result<DriveQueueBuilder, DriveQueueB
         },
         direction,
         speed: LEG_SPEED,
+        motor_only: false,
     }))?;
     Ok(queue)
 }

@@ -30,16 +30,23 @@
 //! # Calibration
 //!
 //! `SetTracks` resolves each requested track through the loaded Motor
-//! Calibration Curve published in the calibration state leaf. Zero stays zero, a
+//! Calibration Curve published in the calibration state leaf, applying the
+//! direction's **Direction Speed Trim** derived from the Directional Distance
+//! Scale to the common Target Speed before inversion. Zero stays zero, a
 //! magnitude below the Calibration Floor is passed through raw, and everything
 //! else is the interpolated per-track, per-direction correction. An absent curve
 //! is the identity, so an uncalibrated robot drives on the raw request. Voltage
 //! compensation is applied afterwards.
 //!
-//! `SetTracksRaw` takes the same path but never reads the curve. The Motor
-//! Calibration sweep uses it so it measures the raw drivetrain: a sweep that ran
-//! through the loaded curve would measure the corrected duty and re-derive a
-//! near-identity curve.
+//! `SetTracksMotorOnly` applies the curve with no Direction Speed Trim (the
+//! trim is `1.0` for both directions). The Basic Motor Test corrected
+//! verification, the bench precision regression and both Distance Calibration
+//! legs use it so those measurement contexts never depend on distance scales.
+//!
+//! `SetTracksRaw` bypasses both the curve and the trim. The Motor Calibration
+//! sweep uses it so it measures the raw drivetrain: a sweep that ran through the
+//! loaded curve would measure the corrected duty and re-derive a near-identity
+//! curve.
 //!
 //! # Motor Output Stage
 //!
@@ -91,7 +98,7 @@ use embassy_rp::{
 };
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 use embassy_time::{Duration, Instant, Ticker, Timer};
-use motor_cal::{Track as CurveTrack, resolve_track_speed};
+use motor_cal::{Curve, DirectionSpeedTrim, Track as CurveTrack, resolve_track_speed};
 use motor_inrush_guard::TrackOutput;
 use motor_output_stage::{MotorOutputStage, StopKind};
 
@@ -153,17 +160,27 @@ pub enum MotorDirection {
 
 /// Motor control commands.
 ///
-/// `SetTracks` is the primary calibrated command for normal operation.
-/// `SetTracksRaw` is the same command without the curve resolution, for a
-/// procedure that must measure the raw drivetrain.
+/// `SetTracks` is the primary calibrated command for normal operation: the
+/// Motor Calibration Curve and Direction Speed Trim are applied.
+/// `SetTracksMotorOnly` applies the curve with the trim skipped for measurement
+/// paths that must not depend on distance scales.
+/// `SetTracksRaw` bypasses both the curve and the trim, for a procedure that
+/// must measure the raw drivetrain.
 /// `BrakeAll`, `CoastAll` are raw/safety commands.
 #[derive(Debug, Clone, Copy, Format)]
 pub enum MotorCommand {
-    /// Set both tracks at once (calibrated + voltage compensated).
-    /// Speed range: -100 (full backward) to +100 (full forward).
+    /// Set both tracks at once (calibrated with Direction Speed Trim + voltage
+    /// compensated). Speed range: -100 (full backward) to +100 (full forward).
     SetTracks { left_speed: i8, right_speed: i8 },
 
-    /// Set both tracks at once without consulting the calibration curve
+    /// Set both tracks at once through the calibration curve with no Direction
+    /// Speed Trim (motor-only + voltage compensated). Speed range: -100 to +100.
+    ///
+    /// Used by the Basic Motor Test corrected verification, the bench precision
+    /// regression and the Distance Calibration legs.
+    SetTracksMotorOnly { left_speed: i8, right_speed: i8 },
+
+    /// Set both tracks at once without consulting the calibration curve or trim
     /// (raw + voltage compensated). Speed range: -100 to +100.
     ///
     /// This is the sweep's command: the Motor Calibration must measure the raw
@@ -348,8 +365,19 @@ fn calculate_voltage_compensation(rail_voltage: f32) -> f32 {
 
 // ── Command processing ───────────────────────────────────────────────────────────
 
+/// Which calibration layers a `SetTracks`-family command applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CalibrationLayers {
+    /// Neither curve nor trim: `SetTracksRaw`.
+    Raw,
+    /// Curve and Direction Speed Trim: `SetTracks`.
+    Trimmed,
+    /// Curve only, trim skipped: `SetTracksMotorOnly`.
+    MotorOnly,
+}
+
 /// Process a `SetTracks`-family command: resolve each track through the loaded
-/// curve when `apply_curve` is set, apply voltage compensation, hand the resolved
+/// curve and trim `layers` selects, apply voltage compensation, hand the resolved
 /// target to the Motor Output Stage, publish the requested speeds to motion
 /// state, then write the shaped pair the stage returns.
 ///
@@ -361,21 +389,25 @@ async fn process_set_tracks(
     outputs: &mut Outputs<'_>,
     stage: &mut MotorOutputStage,
     voltage_comp: f32,
-    apply_curve: bool,
+    layers: CalibrationLayers,
     left: i8,
     right: i8,
 ) {
-    // Copy the curve out of the leaf; the lock is released before motion state
-    // is touched, so the documented lock order is never inverted. A raw command
-    // never consults the curve at all, so a calibration sweep measures the
-    // drivetrain rather than the curve it is about to replace.
-    let curve = if apply_curve {
-        calibration::get_motor_curve().await
-    } else {
-        None
+    // Copy the calibration out of the leaves; the locks are released before
+    // motion state is touched, so the documented lock order is never inverted. A
+    // raw command never consults the curve or scales at all, and a motor-only
+    // command never consults the scales, so a calibration sweep or measurement
+    // never depends on distance trim.
+    let (curve, trim): (Option<Curve>, DirectionSpeedTrim) = match layers {
+        CalibrationLayers::Raw => (None, DirectionSpeedTrim::identity()),
+        CalibrationLayers::MotorOnly => (calibration::get_motor_curve().await, DirectionSpeedTrim::identity()),
+        CalibrationLayers::Trimmed => (
+            calibration::get_motor_curve().await,
+            calibration::get_direction_speed_trim().await,
+        ),
     };
-    let final_left = resolve_track_speed(curve.as_ref(), CurveTrack::Left, left, voltage_comp);
-    let final_right = resolve_track_speed(curve.as_ref(), CurveTrack::Right, right, voltage_comp);
+    let final_left = resolve_track_speed(curve.as_ref(), CurveTrack::Left, left, trim, voltage_comp);
+    let final_right = resolve_track_speed(curve.as_ref(), CurveTrack::Right, right, trim, voltage_comp);
 
     // The left leads are reversed relative to the right, so the physical output is
     // the negation of the logically resolved command. The log's hardware duty uses
@@ -385,7 +417,11 @@ async fn process_set_tracks(
 
     debug!(
         "SetTracks{}: logical [{}, {}] -> resolved_permille [{}, {}] (vcomp: {}); hardware_permille left {} (inverted={})",
-        if apply_curve { "" } else { " (raw)" },
+        match layers {
+            CalibrationLayers::Raw => " (raw)",
+            CalibrationLayers::MotorOnly => " (motor-only)",
+            CalibrationLayers::Trimmed => "",
+        },
         left,
         right,
         final_left,
@@ -439,13 +475,43 @@ async fn process_command(
             left_speed,
             right_speed,
         } => {
-            process_set_tracks(outputs, stage, voltage_comp, true, left_speed, right_speed).await;
+            process_set_tracks(
+                outputs,
+                stage,
+                voltage_comp,
+                CalibrationLayers::Trimmed,
+                left_speed,
+                right_speed,
+            )
+            .await;
+        }
+        MotorCommand::SetTracksMotorOnly {
+            left_speed,
+            right_speed,
+        } => {
+            process_set_tracks(
+                outputs,
+                stage,
+                voltage_comp,
+                CalibrationLayers::MotorOnly,
+                left_speed,
+                right_speed,
+            )
+            .await;
         }
         MotorCommand::SetTracksRaw {
             left_speed,
             right_speed,
         } => {
-            process_set_tracks(outputs, stage, voltage_comp, false, left_speed, right_speed).await;
+            process_set_tracks(
+                outputs,
+                stage,
+                voltage_comp,
+                CalibrationLayers::Raw,
+                left_speed,
+                right_speed,
+            )
+            .await;
         }
         MotorCommand::BrakeAll => {
             debug!("Braking all motors");
@@ -616,6 +682,10 @@ pub async fn motor_driver(
         let was_motors_active = motors_active;
         let next_motors_active = match &command {
             MotorCommand::SetTracks {
+                left_speed,
+                right_speed,
+            }
+            | MotorCommand::SetTracksMotorOnly {
                 left_speed,
                 right_speed,
             }

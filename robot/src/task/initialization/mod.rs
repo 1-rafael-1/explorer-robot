@@ -181,11 +181,13 @@ fn load_attitude_zero_calibration(data: Option<CalibrationDataKind>) {
 async fn load_distance_calibration(data: Option<CalibrationDataKind>) {
     if let Some(CalibrationDataKind::Distance(scales)) = data {
         info!(
-            "Distance calibration loaded: fwd={} (measured={}), rev={} (measured={})",
+            "Distance calibration loaded: fwd={} (measured={}) trim_fwd={}, rev={} (measured={}) trim_rev={}",
             scales.forward_counts_per_cm,
             scales.forward_measured,
+            scales.forward_speed_trim,
             scales.reverse_counts_per_cm,
-            scales.reverse_measured
+            scales.reverse_measured,
+            scales.reverse_speed_trim
         );
         if !(scales.forward_measured && scales.reverse_measured) {
             publish_phase("Need calibration", None).await;

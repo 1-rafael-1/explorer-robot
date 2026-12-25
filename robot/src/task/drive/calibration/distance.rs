@@ -377,8 +377,9 @@ async fn failed(claim: &Claim, reason: &'static str) -> DriveOutcome {
     DriveOutcome::Failed
 }
 
-/// Build the drive queue: the fixed distance alone, so its telemetry is the
-/// queue's last step.
+/// Build the drive queue: the fixed distance alone, on the motor-only path so
+/// the scales being measured cannot influence the calibration drive, so its
+/// telemetry is the queue's last step.
 fn build_drive_queue(direction: DriveDirection) -> Result<DriveQueueBuilder, DriveQueueBuildError> {
     let mut queue = DriveQueueBuilder::new();
     queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::DriveDistance {
@@ -387,6 +388,7 @@ fn build_drive_queue(direction: DriveDirection) -> Result<DriveQueueBuilder, Dri
         },
         direction,
         speed: DRIVE_SPEED,
+        motor_only: true,
     }))?;
     Ok(queue)
 }

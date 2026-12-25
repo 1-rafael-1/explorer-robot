@@ -247,8 +247,9 @@ basic-motor: Right forward 40% count=568 speed=284/s
 basic-motor: Left forward 50% invalid: stale sample
 ```
 
-When a curve is loaded it then runs two curve-applied verification passes and
-logs each corrected pair plus the averaged result:
+When a curve is loaded it then runs two curve-applied verification passes on the
+motor-only `SetTracksMotorOnly` path (Direction Speed Trim skipped) and logs each
+corrected pair plus the averaged result:
 
 ```text
 basic-motor: corrected pass 1/2
@@ -282,8 +283,9 @@ cycles — so it advances once instead of resetting per stage. Rows read like
 pass the `Step` and `Last` rows carry a `Corr` prefix, e.g. `Corr Fwd 40%`.
 
 The Motor Calibration logs the same per-track counts and speeds; on success it
-logs `Motor calibration curve saved successfully`, and the boot load logs
-`Motor calibration curve loaded: run=N, floor=...%, counts_per_cm=...`.
+logs `Motor calibration curve saved successfully: trim_fwd=... trim_rev=...`, and
+the boot load logs `Motor calibration curve loaded: run=N, floor=...%, fwd=...
+(measured=...) trim_fwd=..., rev=... (measured=...) trim_rev=...`.
 
 Useful greps:
 
@@ -322,8 +324,9 @@ already show the same condition normal driving uses. The `Raw cnt` and `Corr`
 tables show the raw counts and the curve in force for each track.
 
 **Do not use the raw counts to judge calibration accuracy.** To judge the curve,
-the test then runs **two curve-applied verification cycles** through normal
-`SetTracks`. Each corrected pair's counts give a Track Divergence and each
+the test then runs **two curve-applied verification cycles** through the
+motor-only `SetTracksMotorOnly` path (the curve with Direction Speed Trim
+skipped). Each corrected pair's counts give a Track Divergence and each
 repeat's four corrected Test Leg counts give an All-Leg Divergence
 `(max − min) / min`; the two passes are averaged per point. The worst gated
 Track Divergence mean (30–100 %) appears in the Result Report footer as
@@ -331,9 +334,9 @@ Track Divergence mean (30–100 %) appears in the Result Report footer as
 `All-leg max 2.1% 80%`. The 20 % band is informational for both; the `Raw spread`
 line is the raw four-leg spread at 100 % and includes forward-versus-reverse, so
 it is not the calibration error. The automated bench regression
-(`bench_motor_measure`) applies the same curve and gates PASS at 30–90 % for both
-Track Divergence and All-Leg Divergence; it is the repeatable CI-side check,
-while this footer is the on-robot verification.
+(`bench_motor_measure`) applies the same motor-only curve path and gates PASS at
+30–90 % for both Track Divergence and All-Leg Divergence; it is the repeatable
+CI-side check, while this footer is the on-robot verification.
 
 Target: **< 3 % optimal, < 5 % minimal** on `Corr max` and `All-leg max`. The
 observed 2026-11-22 runs were 1.6–2.9 % gated in the two-boot bench; the in-boot
@@ -360,8 +363,11 @@ per second, so corrections are attenuation-only (≤ 1.0) and the slowest leg se
 the target. No target exists at a step where any leg did not sustain motion. The
 **Calibration Floor** remains the highest Breakaway across all four Test Legs, and
 requests below it pass through raw. The curve is motor-only and never consults the
-Directional Distance Scale; the record carries whatever direction scales and
-measured flags are in force so a later distance save cannot lose the curve. The
+Directional Distance Scale; saving a distance scale updates the scales and the
+derived Direction Speed Trim immediately after flash confirmation without
+re-deriving the curve. Boot and save logs report both scales and the derived
+trims. The record carries whatever direction scales and measured flags are in
+force so a later distance save cannot lose the curve. The
 storage task publishes the saved curve as soon as flash confirms the write, and
 the record is loaded again on the next boot. Two runs on the same robot should have
 the same floor and target legs; per-point corrections may move a few percent
@@ -383,7 +389,8 @@ polarity.
 Direction Distance Calibrations, one per travel direction. Each requires a loaded
 Motor Calibration Curve (failing fast with `Run Motor Calibration first`
 otherwise), drives the fixed 150 cm leg at speed 80 in its own direction on the
-nominal scale, and on commit saves only that direction's scale and measured flag
+nominal scale through the motor-only path (Direction Speed Trim skipped), and on
+commit saves only that direction's scale and measured flag
 with flash confirmation, preserving the motor curve, run id and the other
 direction. Each holds a Result Report with the direction, counts, measured cm,
 counts/cm, counts/rev and saved/not-saved status; cancelling restores only that
@@ -408,8 +415,8 @@ Test Leg counts are available:
 
 1. brake both tracks and wait for Quiescence;
 2. reset both counters;
-3. command both tracks at the same signed power with normal `SetTracks` (curve
-   applied);
+3. command both tracks at the same signed power with motor-only
+   `SetTracksMotorOnly` (curve applied, Direction Speed Trim skipped);
 4. discard 500 ms, then measure both encoder deltas over 2 000 ms;
 5. log
    `bench-precision: dir=Forward p=40 rep=1 L=552 R=558 div=1.1`;
@@ -427,8 +434,9 @@ bench-precision: max=8.40 all-leg=11.20 FAIL
 
 Pass requires **both `max` and `all-leg` < 5.0 % at 30–90 %; 20 % is
 informational.** The measure-phase boot loads the v5 curve saved by phase 1, so
-`SetTracks` uses it. Run it on a charged pack; voltage compensation and the
-loaded rail affect both tracks together but a sagging pack makes the point noisy.
+the motor-only path uses it. Run it on a charged pack; voltage compensation and
+the loaded rail affect both tracks together but a sagging pack makes the point
+noisy.
 
 ### Full-power measurement variant
 

@@ -104,7 +104,7 @@ async fn run_model_poll(model: &mut Intent, watch_encoder: bool, label: &'static
                 return IntentPoll::Step(adapter::terminal(model, OUTCOME_MISSING_LABEL));
             }
             action => {
-                adapter::execute_non_blocking(action).await;
+                adapter::execute_non_blocking(action, false).await;
                 if !guard.record() {
                     return IntentPoll::Step(adapter::adapter_failure(model, ACTION_LOOP_LABEL));
                 }

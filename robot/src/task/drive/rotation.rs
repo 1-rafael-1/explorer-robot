@@ -127,7 +127,7 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
                 return IntentPoll::Step(adapter::terminal(model, DriveFault::RotationTimeout.label()));
             }
             action => {
-                adapter::execute_non_blocking(action).await;
+                adapter::execute_non_blocking(action, false).await;
                 if !guard.record() {
                     defmt::error!(
                         "rotate_exact: more than {} non-blocking actions per observation",

@@ -15,7 +15,8 @@
 use attitude_cal::AttitudeZero;
 use dmp_cal::DmpBiasSnapshot;
 use motor_cal::{
-    Direction, MotorCalibrationRecord, POWER_STEPS, RECORD_FORMAT_VERSION, SPROCKET_CIRCUMFERENCE_CM, StepMeasurement,
+    Direction, DirectionSpeedTrim, MotorCalibrationRecord, POWER_STEPS, RECORD_FORMAT_VERSION,
+    SPROCKET_CIRCUMFERENCE_CM, StepMeasurement,
 };
 
 use crate::basic_motor::{Correction, SUMMARY_POWERS};
@@ -70,6 +71,11 @@ pub struct DirectionCalibrationSummary {
     /// Whether this direction's scale came from Distance Calibration rather than
     /// the nominal fallback.
     pub measured: bool,
+    /// The applied Direction Speed Trim factor for this direction, in `0..=1`,
+    /// or `None` when no record is loaded. It is derived from both direction
+    /// scales, so an unmeasured direction still carries its nominal-fallback
+    /// trim when any record is present.
+    pub speed_trim: Option<f32>,
 }
 
 impl DirectionCalibrationSummary {
@@ -78,6 +84,7 @@ impl DirectionCalibrationSummary {
         counts_per_cm: None,
         counts_per_rev: None,
         measured: false,
+        speed_trim: None,
     };
 }
 
@@ -263,9 +270,10 @@ fn motor_summary(record: &MotorCalibrationRecord) -> MotorCalibrationSummary {
 /// Build the Distance Calibration part from a decoded record.
 fn distance_summary(record: &MotorCalibrationRecord) -> DistanceCalibrationSummary {
     let scales = record.scales();
+    let trim = DirectionSpeedTrim::from_scales(scales);
     DistanceCalibrationSummary {
-        forward: direction_summary(&scales, Direction::Forward),
-        reverse: direction_summary(&scales, Direction::Reverse),
+        forward: direction_summary(&scales, &trim, Direction::Forward),
+        reverse: direction_summary(&scales, &trim, Direction::Reverse),
         record_version: Some(RECORD_FORMAT_VERSION),
     }
 }
@@ -273,17 +281,23 @@ fn distance_summary(record: &MotorCalibrationRecord) -> DistanceCalibrationSumma
 /// Build one direction's Distance Calibration part.
 fn direction_summary(
     scales: &motor_cal::DirectionalDistanceScale,
+    trim: &DirectionSpeedTrim,
     direction: Direction,
 ) -> DirectionCalibrationSummary {
     let measured = scales.is_measured(direction);
+    let speed_trim = Some(trim.trim(direction));
     if !measured {
-        return DirectionCalibrationSummary::UNMEASURED;
+        return DirectionCalibrationSummary {
+            speed_trim,
+            ..DirectionCalibrationSummary::UNMEASURED
+        };
     }
     let scale = scales.scale(direction);
     DirectionCalibrationSummary {
         counts_per_cm: Some(scale.counts_per_cm()),
         counts_per_rev: scale.counts_per_rev(SPROCKET_CIRCUMFERENCE_CM),
         measured,
+        speed_trim,
     }
 }
 

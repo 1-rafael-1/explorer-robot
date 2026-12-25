@@ -17,8 +17,8 @@ use link_state::{
     Presence, STALE_AFTER_MS, SetupCredentials, Station, StationSsid,
 };
 use motor_cal::{
-    DirectionalDistanceScale, DistanceScale, MotorCalibrationRecord, POWER_STEPS, RECORD_FORMAT_VERSION,
-    SPROCKET_CIRCUMFERENCE_CM, StepMeasurement, TEST_LEGS,
+    DirectionalDistanceScale, DistanceScale, MotorCalibrationRecord, NOMINAL_COUNTS_PER_CM, POWER_STEPS,
+    RECORD_FORMAT_VERSION, SPROCKET_CIRCUMFERENCE_CM, StepMeasurement, TEST_LEGS,
 };
 use touch_ui::{
     AllLegMax, AttitudeZeroSummary, BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, BuildIdentity,
@@ -1063,11 +1063,13 @@ fn sample_calibration() -> CalibrationSummary {
                 counts_per_cm: Some(17.4),
                 counts_per_rev: Some(1740.0),
                 measured: true,
+                speed_trim: Some(17.4 / 17.6),
             },
             reverse: DirectionCalibrationSummary {
                 counts_per_cm: Some(17.6),
                 counts_per_rev: Some(1760.0),
                 measured: true,
+                speed_trim: Some(1.0),
             },
             record_version: Some(RECORD_FORMAT_VERSION),
         },
@@ -1267,9 +1269,11 @@ fn distance_page_names_the_applied_scale() {
             ("Fwd counts/cm".to_owned(), "17.4".to_owned()),
             ("Fwd counts/rev".to_owned(), "1740".to_owned()),
             ("Fwd measured".to_owned(), "measured".to_owned()),
+            ("Fwd trim".to_owned(), "0.989".to_owned()),
             ("Rev counts/cm".to_owned(), "17.6".to_owned()),
             ("Rev counts/rev".to_owned(), "1760".to_owned()),
             ("Rev measured".to_owned(), "measured".to_owned()),
+            ("Rev trim".to_owned(), "1.000".to_owned()),
             ("Record ver".to_owned(), RECORD_FORMAT_VERSION.to_string()),
         ]
     );
@@ -1641,8 +1645,10 @@ fn calibration_summary_maps_a_symmetric_record() {
     assert!(!summary.distance.is_loaded());
     assert_eq!(summary.distance.forward.counts_per_cm, None);
     assert_eq!(summary.distance.forward.counts_per_rev, None);
+    assert_eq!(summary.distance.forward.speed_trim, Some(1.0));
     assert_eq!(summary.distance.reverse.counts_per_cm, None);
     assert_eq!(summary.distance.reverse.counts_per_rev, None);
+    assert_eq!(summary.distance.reverse.speed_trim, Some(1.0));
 
     assert_eq!(summary.dmp.snapshot_version, None);
     assert_eq!(summary.dmp.bias, None);
@@ -1669,6 +1675,8 @@ fn calibration_summary_maps_a_measured_scale() {
         summary.distance.reverse.counts_per_rev,
         Some(17.36 * SPROCKET_CIRCUMFERENCE_CM)
     );
+    assert_eq!(summary.distance.forward.speed_trim, Some(1.0));
+    assert_eq!(summary.distance.reverse.speed_trim, Some(1.0));
 }
 
 /// Test that Forward and Reverse map independently and a one-direction record
@@ -1725,6 +1733,8 @@ fn a_distance_only_update_preserves_the_applied_motor_part() {
     assert!(saved.distance.is_loaded(), "the distance rows take the new scales");
     assert_eq!(saved.distance.forward.counts_per_cm, Some(17.36));
     assert_eq!(saved.distance.reverse.counts_per_cm, Some(17.36));
+    assert_eq!(saved.distance.forward.speed_trim, Some(1.0));
+    assert_eq!(saved.distance.reverse.speed_trim, Some(1.0));
 
     let cleared = saved.with_distance_record(None);
     assert_eq!(cleared.motor, applied.motor, "a distance failure keeps the motor part");
@@ -1752,6 +1762,46 @@ fn calibration_summary_maps_a_one_direction_record() {
     assert!(!summary.distance.is_loaded());
 }
 
+/// Test that the summary carries the derived Direction Speed Trim for both
+/// directions from the record's scales.
+#[test]
+fn calibration_summary_maps_direction_speed_trim() {
+    let forward = match DistanceScale::from_counts_per_cm(20.0) {
+        Ok(scale) => scale,
+        Err(error) => unreachable!("20.0 counts/cm is inside the band: {error:?}"),
+    };
+    let reverse = match DistanceScale::from_counts_per_cm(10.0) {
+        Ok(scale) => scale,
+        Err(error) => unreachable!("10.0 counts/cm is inside the band: {error:?}"),
+    };
+    let scales = DirectionalDistanceScale::new(Some(forward), Some(reverse));
+    let summary = CalibrationSummary::from_record(&symmetric_record_with(scales));
+
+    assert_eq!(summary.distance.forward.speed_trim, Some(1.0));
+    assert_eq!(summary.distance.reverse.speed_trim, Some(0.5));
+}
+
+/// Test that a partial record derives the unmeasured direction's trim from the
+/// nominal fallback rather than from the measured direction's scale.
+#[test]
+fn calibration_summary_maps_partial_direction_speed_trim_with_nominal_fallback() {
+    let forward = match DistanceScale::from_counts_per_cm(20.0) {
+        Ok(scale) => scale,
+        Err(error) => unreachable!("20.0 counts/cm is inside the band: {error:?}"),
+    };
+    let scales = DirectionalDistanceScale::new(Some(forward), None);
+    let summary = CalibrationSummary::from_record(&symmetric_record_with(scales));
+
+    assert_eq!(summary.distance.forward.speed_trim, Some(1.0));
+    let reverse_trim = summary.distance.reverse.speed_trim.unwrap_or(f32::NAN);
+    let expected = NOMINAL_COUNTS_PER_CM / 20.0;
+    assert!(
+        (reverse_trim - expected).abs() < 1e-6,
+        "expected {expected}, got {reverse_trim}"
+    );
+    assert_eq!(summary.distance.reverse.counts_per_cm, None);
+}
+
 /// Test that the Distance page reports Loaded only when both directions are
 /// measured, and a reverse-only record still leaves Forward Missing.
 #[test]
@@ -1762,24 +1812,26 @@ fn distance_page_reports_loaded_only_when_both_directions_are_measured() {
         counts_per_cm: None,
         counts_per_rev: None,
         measured: false,
+        speed_trim: Some(0.989),
     };
 
     let rows = info_rows(InfoPage::Distance, &info);
     assert_eq!(rows[0], ("Status".to_owned(), "Missing".to_owned()));
     assert_eq!(rows[3], ("Fwd measured".to_owned(), "Missing".to_owned()));
-    assert_eq!(rows[4], ("Rev counts/cm".to_owned(), "17.6".to_owned()));
-    assert_eq!(rows[6], ("Rev measured".to_owned(), "measured".to_owned()));
+    assert_eq!(rows[5], ("Rev counts/cm".to_owned(), "17.6".to_owned()));
+    assert_eq!(rows[7], ("Rev measured".to_owned(), "measured".to_owned()));
 
     info.distance_calibration = CalibrationStatus::Loaded;
     info.calibration.distance.forward = DirectionCalibrationSummary {
         counts_per_cm: Some(17.4),
         counts_per_rev: Some(1740.0),
         measured: true,
+        speed_trim: Some(17.4 / 17.6),
     };
     let rows = info_rows(InfoPage::Distance, &info);
     assert_eq!(rows[0], ("Status".to_owned(), "Loaded".to_owned()));
     assert_eq!(rows[3], ("Fwd measured".to_owned(), "measured".to_owned()));
-    assert_eq!(rows[6], ("Rev measured".to_owned(), "measured".to_owned()));
+    assert_eq!(rows[7], ("Rev measured".to_owned(), "measured".to_owned()));
 }
 
 /// Test the Distance page's separate Forward and Reverse rows when only one
@@ -1794,11 +1846,13 @@ fn distance_page_shows_each_directions_measured_status() {
             counts_per_cm: Some(17.36),
             counts_per_rev: Some(330.0),
             measured: true,
+            speed_trim: Some(1.0),
         },
         reverse: DirectionCalibrationSummary {
             counts_per_cm: None,
             counts_per_rev: None,
             measured: false,
+            speed_trim: Some(1.0),
         },
         record_version: Some(RECORD_FORMAT_VERSION),
     };
@@ -1810,9 +1864,11 @@ fn distance_page_shows_each_directions_measured_status() {
             ("Fwd counts/cm".to_owned(), "17.4".to_owned()),
             ("Fwd counts/rev".to_owned(), "330".to_owned()),
             ("Fwd measured".to_owned(), "measured".to_owned()),
+            ("Fwd trim".to_owned(), "1.000".to_owned()),
             ("Rev counts/cm".to_owned(), UNKNOWN.to_owned()),
             ("Rev counts/rev".to_owned(), UNKNOWN.to_owned()),
             ("Rev measured".to_owned(), "Missing".to_owned()),
+            ("Rev trim".to_owned(), "1.000".to_owned()),
             ("Record ver".to_owned(), RECORD_FORMAT_VERSION.to_string()),
         ]
     );

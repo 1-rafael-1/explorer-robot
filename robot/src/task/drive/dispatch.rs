@@ -81,8 +81,13 @@ impl DriveLoop {
                 self.handle_rotate_exact(degrees, direction, motion, completion_requested)
                     .await;
             }
-            DriveAction::DriveDistance { kind, direction, speed } => {
-                self.handle_drive_distance(kind, direction, speed, completion_requested)
+            DriveAction::DriveDistance {
+                kind,
+                direction,
+                speed,
+                motor_only,
+            } => {
+                self.handle_drive_distance(kind, direction, speed, motor_only, completion_requested)
                     .await;
             }
             DriveAction::DriveContinuous { direction, speed } => {
@@ -215,9 +220,10 @@ impl DriveLoop {
         kind: types::DriveDistanceKind,
         direction: types::DriveDirection,
         speed: u8,
+        motor_only: bool,
         completion_requested: bool,
     ) {
-        if let Some(intent) = distance::init(kind, direction, speed, completion_requested).await {
+        if let Some(intent) = distance::init(kind, direction, speed, motor_only, completion_requested).await {
             self.active_intent = Some(intent);
         }
     }

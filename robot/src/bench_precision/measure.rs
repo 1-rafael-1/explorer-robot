@@ -192,8 +192,8 @@ async fn run_regression() {
     }
 }
 
-/// Brake, quiesce, reset both counters, command the curve-applied pair, and
-/// measure both deltas over the settle-excluded window.
+/// Brake, quiesce, reset both counters, command the motor-only curve-applied
+/// pair, and measure both deltas over the settle-excluded window.
 async fn measure_point(direction: Direction, power: u8) -> Option<PointReading> {
     if !quiesce().await {
         return None;
@@ -207,10 +207,10 @@ async fn measure_point(direction: Direction, power: u8) -> Option<PointReading> 
     Timer::after(Duration::from_millis(2 * SAMPLE_INTERVAL_MS)).await;
     clear_encoder_measurement().await;
 
-    // Both tracks at the same requested power, through the normal command so the
-    // Motor Calibration Curve is applied.
+    // Both tracks at the same requested power, through the motor-only command so
+    // the Motor Calibration Curve is applied with Direction Speed Trim skipped.
     let signed = signed_speed(direction, power);
-    motor_driver::send_motor_command(MotorCommand::SetTracks {
+    motor_driver::send_motor_command(MotorCommand::SetTracksMotorOnly {
         left_speed: signed,
         right_speed: signed,
     })

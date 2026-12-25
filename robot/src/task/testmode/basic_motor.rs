@@ -7,9 +7,10 @@
 //!
 //! - the **raw** cycle commands `SetTracksRaw`, so it measures the drivetrain and
 //!   is the same sweep the Motor Calibration measures;
-//! - the **corrected** cycles command `SetTracks`, so the loaded curve is applied,
-//!   and the worst mean Track Divergence and All-Leg Divergence at 30–100 % are
-//!   the accuracy the operator can actually expect.
+//! - the **corrected** cycles command `SetTracksMotorOnly`, so the loaded curve is
+//!   applied with Direction Speed Trim skipped, and the worst mean Track
+//!   Divergence and All-Leg Divergence at 30–100 % are the motor-curve accuracy
+//!   the operator can actually expect.
 //!
 //! The cycle itself is [`crate::task::motor_sweep::run_sweep`]; every pair step is
 //! driven end to end by two [`motor_cal::MeasurementEngine`]s through
@@ -143,11 +144,11 @@ async fn basic_motor_test_task(claim: Claim) {
     }
     progress = progress.after(motor_sweep::TOTAL_STEPS);
 
-    // Second and third cycles: the same pairs through `SetTracks`, so the saved
-    // curve is applied. Two repeats make the reported divergence robust against a
-    // single noisy window. This is the number the operator can use to judge the
-    // calibration, while the raw counts above are the drivetrain, not the
-    // calibration error.
+    // Second and third cycles: the same pairs through the motor-only `SetTracks`
+    // path, so the saved curve is applied without Direction Speed Trim. Two
+    // repeats make the reported divergence robust against a single noisy window.
+    // This is the number the operator can use to judge the calibration, while the
+    // raw counts above are the drivetrain, not the calibration error.
     let corrected = if curve.is_some() {
         let mut verification = Verification::new();
         for pass in 1..=VERIFICATION_REPEATS {
@@ -320,10 +321,11 @@ fn log_step(leg: touch_ui::TestLeg, power: u8, result: PointResult) {
 
 /// Draws and measures the curve-applied verification cycle.
 ///
-/// This is the same sweep through the normal `SetTracks` command, so the loaded
-/// curve is applied. Its purpose is not to measure the drivetrain — the raw cycle
-/// already did that — but to measure how closely the two tracks and both
-/// directions actually match once the calibration has corrected them. Each pass
+/// This is the same sweep through the motor-only `SetTracks` command, so the
+/// loaded curve is applied with Direction Speed Trim skipped. Its purpose is not
+/// to measure the drivetrain — the raw cycle already did that — but to measure
+/// how closely the two tracks and both directions actually match once the
+/// calibration has corrected them. Each pass
 /// records every gated pair in [`Verification`] and collects the four corrected
 /// Test Leg counts so it can also record the All-Leg Divergence; the model
 /// averages the repeats for the Result Report's `Corr max` and `All-leg max`

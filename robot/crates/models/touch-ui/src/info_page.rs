@@ -142,7 +142,8 @@ impl InfoPage {
         match self {
             Self::Firmware => 9,
             Self::Power | Self::Runtime | Self::Sensors => 5,
-            Self::Distance | Self::MotorCal => 8,
+            Self::MotorCal => 8,
+            Self::Distance => 10,
             Self::Attitude => 3,
             // The Motor Curve table has eleven rows. The DMP page also needs eleven:
             // status and snapshot version plus nine bias words, one per row, because
@@ -317,8 +318,9 @@ fn motor_curve_row(info: &SystemInfo, index: usize) -> InfoRow {
 
 /// Build the Distance page's row `index`.
 ///
-/// Each direction has its own counts/cm, counts/rev and measured status; the
-/// overall Status reads Loaded only when both directions are measured.
+/// Each direction has its own counts/cm, counts/rev, measured status and applied
+/// Direction Speed Trim; the overall Status reads Loaded only when both
+/// directions are measured.
 fn distance_row(info: &SystemInfo, index: usize) -> InfoRow {
     let distance = &info.calibration.distance;
     let present = distance.record_version.is_some();
@@ -327,10 +329,12 @@ fn distance_row(info: &SystemInfo, index: usize) -> InfoRow {
         1 => info_row("Fwd counts/cm", decimal_text(distance.forward.counts_per_cm)),
         2 => info_row("Fwd counts/rev", whole_text(distance.forward.counts_per_rev)),
         3 => info_row("Fwd measured", measured_status_text(present, distance.forward.measured)),
-        4 => info_row("Rev counts/cm", decimal_text(distance.reverse.counts_per_cm)),
-        5 => info_row("Rev counts/rev", whole_text(distance.reverse.counts_per_rev)),
-        6 => info_row("Rev measured", measured_status_text(present, distance.reverse.measured)),
-        7 => info_row("Record ver", number_text(distance.record_version.map(u32::from))),
+        4 => info_row("Fwd trim", trim_text(distance.forward.speed_trim)),
+        5 => info_row("Rev counts/cm", decimal_text(distance.reverse.counts_per_cm)),
+        6 => info_row("Rev counts/rev", whole_text(distance.reverse.counts_per_rev)),
+        7 => info_row("Rev measured", measured_status_text(present, distance.reverse.measured)),
+        8 => info_row("Rev trim", trim_text(distance.reverse.speed_trim)),
+        9 => info_row("Record ver", number_text(distance.record_version.map(u32::from))),
         _ => placeholder_row(),
     }
 }
@@ -490,6 +494,12 @@ fn percent_text(percent: Option<u8>) -> TextBuf {
 /// Format an optional value to one decimal, or the unknown marker.
 fn decimal_text(value: Option<f32>) -> TextBuf {
     value.map_or_else(unknown, |value| text(format_args!("{value:.1}")))
+}
+
+/// Format an optional Direction Speed Trim factor to three decimals, or the
+/// unknown marker.
+fn trim_text(value: Option<f32>) -> TextBuf {
+    value.map_or_else(unknown, |value| text(format_args!("{value:.3}")))
 }
 
 /// Format an optional angle to two decimals in degrees, or the unknown marker.
