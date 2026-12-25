@@ -123,11 +123,12 @@ pub const BASIC_MOTOR_LABEL_W: u32 = 88;
 pub const BASIC_MOTOR_SUMMARY_LABEL_W: u32 = 48;
 
 /// The number of rows the Basic Motor Test Result Report draws: the two tables,
-/// the Floor/Spread line and the optional saved/not-saved footer.
+/// the Floor/Spread line and the two footer lines (`Corr max` and `All-leg max`,
+/// or the saved/not-saved status).
 ///
-/// The footer row is reserved even when the summary carries no footer, so the
-/// Basic Motor Test and a Motor Calibration place their tables identically.
-pub const BASIC_MOTOR_SUMMARY_ROWS: usize = SUMMARY_TABLE_ROWS + 2;
+/// Both footer rows are reserved even when one is empty, so the Basic Motor Test
+/// and a Motor Calibration place their tables identically.
+pub const BASIC_MOTOR_SUMMARY_ROWS: usize = SUMMARY_TABLE_ROWS + 3;
 
 /// Vertical gap between the Basic Motor Test Readout and the progress bar, in
 /// pixels.
@@ -153,8 +154,8 @@ pub const INFO_PAGE_ROWS: usize = 12;
 
 /// Height of one System Info detail-page row, in pixels.
 ///
-/// This is the Basic Motor Test Result Report's density: twelve rows at an
-/// eleven-pixel pitch fit the space below the header without scrolling.
+/// Twelve rows at an eleven-pixel pitch fit the space below the header without
+/// scrolling.
 pub const INFO_PAGE_ROW_H: u32 = 11;
 
 /// Width of a detail-page row's label column, in pixels.
@@ -599,10 +600,10 @@ pub const fn basic_motor_summary_area() -> Rectangle {
 
 /// The on-screen rectangle of Result Report row `index`.
 ///
-/// The twelve rows share [`basic_motor_summary_area`] at an even pitch, and the
+/// The thirteen rows share [`basic_motor_summary_area`] at an even pitch, and the
 /// block is centred, so every row fits between the panel's top and bottom edges
-/// and no two rows overlap. The 136-pixel band compresses the pitch to eleven
-/// pixels, which still clears the ten-pixel glyph.
+/// and no two rows overlap. The 136-pixel band compresses the pitch to ten
+/// pixels, matching the ten-pixel glyph.
 #[must_use]
 pub const fn basic_motor_summary_row_rect(index: usize) -> Rectangle {
     row_rect_in(basic_motor_summary_area(), index, BASIC_MOTOR_SUMMARY_ROWS)

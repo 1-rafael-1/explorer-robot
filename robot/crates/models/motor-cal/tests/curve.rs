@@ -142,12 +142,13 @@ fn measured_400_counts() -> PointResult {
 }
 
 /// The simultaneous-pair sweep from the bench run: both forward legs are the
-/// measured pair, both reverse legs are the linear identity.
+/// measured pair, and the reverse legs match the slower forward leg so they do
+/// not cap the common Target Speed.
 fn pair_curve() -> Result<motor_cal::Curve, CurveError> {
     let left_forward = moving_leg(PAIR_LEFT);
     let right_forward = moving_leg(PAIR_RIGHT);
-    let left_reverse = moving_leg(LINEAR);
-    let right_reverse = moving_leg(LINEAR);
+    let left_reverse = moving_leg(PAIR_RIGHT);
+    let right_reverse = moving_leg(PAIR_RIGHT);
     derive_curve(sweep(&left_forward, &left_reverse, &right_forward, &right_reverse))
 }
 
@@ -227,7 +228,7 @@ fn identical_legs_produce_identity_corrections() {
 }
 
 #[test]
-fn the_slower_track_is_the_target_and_the_faster_is_attenuated() {
+fn the_slowest_leg_is_the_common_target_and_every_faster_leg_is_attenuated() {
     let left_forward = moving_leg(LINEAR);
     let left_reverse = moving_leg(LINEAR);
     let right_forward = moving_leg(SLOW);
@@ -237,18 +238,18 @@ fn the_slower_track_is_the_target_and_the_faster_is_attenuated() {
 
     assert!(curve.is_ok());
     if let Ok(curve) = curve {
-        // At the 10 % Calibration Floor the faster leg's ideal 8 % command would be
+        // At the 10 % Calibration Floor the faster legs' ideal commands would be
         // below the floor, so the applied command is floored and the correction in
-        // force is the identity. Above the floor it is attenuated to 0.8.
-        assert_correction(curve.correction(Track::Left, Direction::Forward, 10), 1.0);
-        assert_correction(curve.correction(Track::Right, Direction::Forward, 10), 1.0);
-        assert_correction(curve.correction(Track::Left, Direction::Reverse, 10), 1.0);
-        assert_correction(curve.correction(Track::Right, Direction::Reverse, 10), 1.0);
+        // force is the identity. Above the floor every faster leg, including the
+        // reverse legs, is attenuated to the slow right-forward leg's 0.8.
+        for leg in ALL_LEGS {
+            assert_correction(curve.correction(leg.track, leg.direction, 10), 1.0);
+        }
         for percent in PERCENTS.iter().copied().skip(1) {
             assert_correction(curve.correction(Track::Left, Direction::Forward, percent), 0.8);
             assert_correction(curve.correction(Track::Right, Direction::Forward, percent), 1.0);
-            assert_correction(curve.correction(Track::Left, Direction::Reverse, percent), 1.0);
-            assert_correction(curve.correction(Track::Right, Direction::Reverse, percent), 1.0);
+            assert_correction(curve.correction(Track::Left, Direction::Reverse, percent), 0.8);
+            assert_correction(curve.correction(Track::Right, Direction::Reverse, percent), 0.8);
         }
         for leg in ALL_LEGS {
             for percent in PERCENTS {
@@ -257,7 +258,7 @@ fn the_slower_track_is_the_target_and_the_faster_is_attenuated() {
                 }
             }
         }
-        // The faster track is commanded to the slower track's speed.
+        // The faster tracks in both directions are commanded to the slowest leg's speed.
         assert_eq!(
             curve.resolve(Track::Left, Direction::Forward, 50),
             CurveCommand::Corrected(400)
@@ -266,24 +267,163 @@ fn the_slower_track_is_the_target_and_the_faster_is_attenuated() {
             curve.resolve(Track::Right, Direction::Forward, 50),
             CurveCommand::Corrected(500)
         );
+        assert_eq!(
+            curve.resolve(Track::Left, Direction::Reverse, 50),
+            CurveCommand::Corrected(400)
+        );
     }
 }
 
 #[test]
-fn corrections_are_independent_per_direction() {
+fn the_slowest_of_the_four_legs_sets_the_common_target() {
+    let faster = [120, 240, 360, 480, 600, 720, 840, 960, 1080, 1200];
+    let slowest = [60, 120, 180, 240, 300, 360, 420, 480, 540, 600];
     let left_forward = moving_leg(LINEAR);
     let left_reverse = moving_leg(SLOW);
-    let right_forward = moving_leg(LINEAR);
+    let right_forward = moving_leg(faster);
+    let right_reverse = moving_leg(slowest);
+
+    let curve = derive_curve(sweep(&left_forward, &left_reverse, &right_forward, &right_reverse));
+
+    assert!(curve.is_ok());
+    if let Ok(curve) = curve {
+        for percent in PERCENTS.iter().copied().skip(1) {
+            assert_correction(curve.correction(Track::Left, Direction::Forward, percent), 0.6);
+            assert_correction(curve.correction(Track::Left, Direction::Reverse, percent), 0.75);
+            assert_correction(curve.correction(Track::Right, Direction::Forward, percent), 0.5);
+            assert_correction(curve.correction(Track::Right, Direction::Reverse, percent), 1.0);
+        }
+        // At 50 % the slowest leg produces 300 counts/s; every leg is resolved to it.
+        assert_eq!(
+            curve.resolve(Track::Left, Direction::Forward, 50),
+            CurveCommand::Corrected(300)
+        );
+        assert_eq!(
+            curve.resolve(Track::Left, Direction::Reverse, 50),
+            CurveCommand::Corrected(375)
+        );
+        assert_eq!(
+            curve.resolve(Track::Right, Direction::Forward, 50),
+            CurveCommand::Corrected(250)
+        );
+        assert_eq!(
+            curve.resolve(Track::Right, Direction::Reverse, 50),
+            CurveCommand::Corrected(500)
+        );
+    }
+}
+
+#[test]
+fn a_step_where_any_leg_did_not_move_has_no_target() {
+    let base = leg_from([
+        (100, true),
+        (200, true),
+        (300, true),
+        (400, true),
+        (1000, true),
+        (1000, true),
+        (1100, true),
+        (1200, true),
+        (1300, true),
+        (1400, true),
+    ]);
+    let left_forward = base.clone();
+    let right_forward = base.clone();
+    let right_reverse = base.clone();
+
+    // With the reverse-left leg moving at 50 %, all four move and the common
+    // target is the slowest of them (1000 counts/s).
+    let left_reverse_moving = base.clone();
+    let moving = derive_curve(sweep(
+        &left_forward,
+        &left_reverse_moving,
+        &right_forward,
+        &right_reverse,
+    ));
+
+    // When that same leg does not sustain motion at 50 %, no target exists at
+    // 50 %: the curve stops at the measured 40 % and 60 % targets instead, and
+    // the forward legs see the interpolated 700 counts/s.
+    let mut left_reverse_stalled = base;
+    left_reverse_stalled[4] = stalled(50, 0);
+    let stalled_curve = derive_curve(sweep(
+        &left_forward,
+        &left_reverse_stalled,
+        &right_forward,
+        &right_reverse,
+    ));
+
+    assert!(moving.is_ok());
+    assert!(stalled_curve.is_ok());
+    if let (Ok(moving), Ok(stalled_curve)) = (moving, stalled_curve) {
+        assert_eq!(
+            moving.resolve(Track::Left, Direction::Forward, 50),
+            CurveCommand::Corrected(500)
+        );
+        assert_eq!(
+            stalled_curve.resolve(Track::Left, Direction::Forward, 50),
+            CurveCommand::Corrected(450)
+        );
+        assert_correction(stalled_curve.correction(Track::Left, Direction::Forward, 50), 0.9);
+    }
+}
+
+#[test]
+fn the_floor_is_the_highest_breakaway_across_all_four_legs() {
+    let left_forward = leg_from([
+        (0, false),
+        (200, true),
+        (300, true),
+        (400, true),
+        (500, true),
+        (600, true),
+        (700, true),
+        (800, true),
+        (900, true),
+        (1000, true),
+    ]);
+    let left_reverse = leg_from([
+        (0, false),
+        (0, false),
+        (0, false),
+        (400, true),
+        (500, true),
+        (600, true),
+        (700, true),
+        (800, true),
+        (900, true),
+        (1000, true),
+    ]);
+    let right_forward = leg_from([
+        (0, false),
+        (0, false),
+        (300, true),
+        (400, true),
+        (500, true),
+        (600, true),
+        (700, true),
+        (800, true),
+        (900, true),
+        (1000, true),
+    ]);
     let right_reverse = moving_leg(LINEAR);
 
     let curve = derive_curve(sweep(&left_forward, &left_reverse, &right_forward, &right_reverse));
 
     assert!(curve.is_ok());
     if let Ok(curve) = curve {
-        assert_correction(curve.correction(Track::Left, Direction::Forward, 50), 1.0);
-        assert_correction(curve.correction(Track::Right, Direction::Forward, 50), 1.0);
-        assert_correction(curve.correction(Track::Left, Direction::Reverse, 50), 1.0);
-        assert_correction(curve.correction(Track::Right, Direction::Reverse, 50), 0.8);
+        assert_eq!(curve.floor_percent(), 40);
+        for leg in ALL_LEGS {
+            for percent in [10, 20, 30] {
+                assert_eq!(
+                    curve.resolve(leg.track, leg.direction, percent),
+                    CurveCommand::Raw(u16::from(percent) * 10)
+                );
+                assert_eq!(curve.correction(leg.track, leg.direction, percent), None);
+            }
+            assert!(curve.resolve(leg.track, leg.direction, 40).is_corrected());
+            assert_correction(curve.correction(leg.track, leg.direction, 40), 1.0);
+        }
     }
 }
 

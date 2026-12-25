@@ -9,10 +9,11 @@
 //! panel can show `--` and the log can say why.
 //!
 //! It also owns the curve maths: [`derive_curve`] turns the four **Test Legs** of
-//! one sweep into a [`Curve`], and [`Curve::resolve`] applies the per-track,
-//! per-direction correction that a `SetTracks` request needs. The curve is
-//! derived from the same measurements the Basic Motor Test displays, so the
-//! instrument and the calibration cannot drift apart.
+//! one sweep into a [`Curve`] against a common **Target Speed**, and
+//! [`Curve::resolve`] applies the per-track, per-direction correction that a
+//! `SetTracks` request needs. The curve is derived from the same measurements
+//! the Basic Motor Test displays, so the instrument and the calibration cannot
+//! drift apart.
 //!
 //! Two pieces carry a calibration off the bench. The [`scale`] module turns the
 //! accumulated counts of a driven leg and the operator's measured distance into
@@ -69,8 +70,8 @@ pub use scale::{
     NOMINAL_COUNTS_PER_CM, SPROCKET_CIRCUMFERENCE_CM, ScaleError,
 };
 pub use verification::{
-    VERIFICATION_INFO_POWER, VERIFICATION_MIN_POWER, VERIFICATION_REPEATS, Verification, VerificationMax,
-    VerificationReport, divergence_percent, divergence_tenths,
+    AllLegMax, VERIFICATION_INFO_POWER, VERIFICATION_MIN_POWER, VERIFICATION_REPEATS, Verification, VerificationMax,
+    VerificationReport, all_leg_divergence_percent, divergence_percent, divergence_tenths,
 };
 
 /// The Quiescence hold window, in milliseconds: a track that has produced no

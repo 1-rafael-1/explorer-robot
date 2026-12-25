@@ -127,7 +127,7 @@ appears. **No motor command is issued after the report.**
 **`bench_motor_measure`** boots to the menu with no Procedure or report active,
 waits for initialization (the saved v4 record loads on this boot), then runs the
 corrected-divergence regression. It logs `bench-precision: ...` and one final
-`bench-precision: max=<pct> PASS|FAIL`, then holds.
+`bench-precision: max=<pct> all-leg=<pct> PASS|FAIL`, then holds.
 
 ### Motor warm-up (both Procedures)
 
@@ -255,12 +255,20 @@ basic-motor: corrected pass 1/2
 basic-motor: corrected Forward 40% L=560 R=566 div=1.06
 basic-motor: corrected-mean Forward 40% div=1.06
 basic-motor: corrected low-power Forward 1.64% (informational, below 30%)
+basic-motor: all-leg-mean 40% div=2.40
+basic-motor: all-leg low-power 2.00% (informational, below 30%)
 basic-motor: corrected max=1.6
+basic-motor: all-leg max=2.4
 ```
 
-`div` is the **Track Divergence**: `|L − R| / min(L, R)` in percent. The
-`corrected-mean` values are the per-point means of the two passes; `corrected
-max` is the highest gated mean (30–100 %). The 20 % mean is information only.
+`div` on a corrected pair is the **Track Divergence**: `|L − R| / min(L, R)` in
+percent. `all-leg-mean` is the **All-Leg Divergence**: `(max − min) / min` over
+the four corrected Test Leg counts at that Power Step. The `corrected-mean` and
+`all-leg-mean` values are the per-point means of the two passes; `corrected max`
+is the highest gated Track Divergence mean and `all-leg max` the highest gated
+All-Leg Divergence mean (30–100 %). The 20 % means are information only. The
+Result Report footer carries `Corr max` and `All-leg max` lines; incomplete
+repeats render `--` for the affected line.
 
 Correction factors are displayed with the stored per-mille resolution, e.g.
 `0.970` or `1.000`, never rounded to hundredths like `0.97`.
@@ -314,37 +322,47 @@ tables show the raw counts and the curve in force for each track.
 
 **Do not use the raw counts to judge calibration accuracy.** To judge the curve,
 the test then runs **two curve-applied verification cycles** through normal
-`SetTracks`. Each corrected pair's counts give a Track Divergence, the two passes
-are averaged per point, and the worst gated mean (30–100 %) appears in the Result
-Report footer as `Corr max 1.6% Fwd 90%`. The `Raw spread` line is the raw
-four-leg spread at 100 % and includes forward-versus-reverse; it is not the
-left/right calibration error. The automated bench regression
-(`bench_motor_measure`) applies the same curve and gates PASS at 30–90 %; it is
-the repeatable CI-side check, while this footer is the on-robot verification.
+`SetTracks`. Each corrected pair's counts give a Track Divergence and each
+repeat's four corrected Test Leg counts give an All-Leg Divergence
+`(max − min) / min`; the two passes are averaged per point. The worst gated
+Track Divergence mean (30–100 %) appears in the Result Report footer as
+`Corr max 1.6% Fwd 90%`, and the worst gated All-Leg Divergence mean as
+`All-leg max 2.1% 80%`. The 20 % band is informational for both; the `Raw spread`
+line is the raw four-leg spread at 100 % and includes forward-versus-reverse, so
+it is not the calibration error. The automated bench regression
+(`bench_motor_measure`) applies the same curve and gates PASS at 30–90 % for both
+Track Divergence and All-Leg Divergence; it is the repeatable CI-side check,
+while this footer is the on-robot verification.
 
-Target: **< 3 % optimal, < 5 % minimal** on `Corr max`. The observed
-2026-11-22 runs were 1.6–2.9 % gated in the two-boot bench; the in-boot footer
-can show a low-power knee residual near 3 %. A static corrected-command
+Target: **< 3 % optimal, < 5 % minimal** on `Corr max` and `All-leg max`. The
+observed 2026-11-22 runs were 1.6–2.9 % gated in the two-boot bench; the in-boot
+footer can show a low-power knee residual near 3 %. A static corrected-command
 refinement was tried and HIL-tested on 2026-11-22: it reached 1.3–1.5 % in the
 calibration boot but measured 3.8–6.6 % after a fresh boot, so it was reverted.
 The base curve is the more robust static estimate; the cross-boot floor needs
 closed-loop trim.
 
-A `Corr max` of `--` means the corrected pass produced no usable gated point, or
-one of the two repeats for a gated point did not show sustained motion; the log
-names the missing point. `No curve - run Motor` means no Motor Calibration Curve
-was loaded, so the verification was skipped.
+A `Corr max` of `--` or an `All-leg max` of `--` means the corrected pass
+produced no usable gated point, or one of the two repeats for a gated point did
+not show sustained motion; the log names the missing point. `No curve - run
+Motor` means no Motor Calibration Curve was loaded, so the verification was
+skipped.
 
 ## 6. Motor Calibration
 
 The Procedure needs a rail sample ≥ 6.0 V and arms the floor-drop gate. It runs the
 same discarded 20-step raw pair warm-up, then the same 20-step pair sweep, derives
-the per-track/per-direction curve by inverse interpolation over the simultaneous
-measurements, and saves it under the version 4 record. The storage task publishes
-the saved curve as soon as flash confirms the write, and the record is loaded again
-on the next boot. Two runs on the same robot should have the same floor and target
-legs; per-point corrections may move a few percent because the motors/encoders are
-not perfectly repeatable.
+the per-track/per-direction curve by inverse interpolation against the **common
+Target Speed**, and saves it under the version 4 record. At each Power Step the
+common Target Speed is the slowest of the four Test Legs in bench encoder counts
+per second, so corrections are attenuation-only (≤ 1.0) and the slowest leg sets
+the target. No target exists at a step where any leg did not sustain motion. The
+**Calibration Floor** remains the highest Breakaway across all four Test Legs, and
+requests below it pass through raw. The curve is motor-only and never consults a
+Distance Scale. The storage task publishes the saved curve as soon as flash
+confirms the write, and the record is loaded again on the next boot. Two runs on
+the same robot should have the same floor and target legs; per-point corrections
+may move a few percent because the motors/encoders are not perfectly repeatable.
 
 A successful run holds the Result Report; Back is a panel action. A failed run
 leaves the previous curve in force. `bench_motor_calibrate` logs
@@ -365,9 +383,12 @@ powers **20, 30, …, 90 %**, two repeats each. It gates the PASS at **30–90 %
 the 20 % band is stiction-limited, so its result is logged for information only.
 Forward 10 % produces zero counts, the breakaway floor is 20 %, and the 20 %
 left/right ratio changes sign from run to run, so a 20 % point cannot separate a
-calibration error from breakaway noise. The 20 % readings are reported on a
-separate `bench-precision: low-power-max=<pct> (informational, below 30 %)` line
-before the final result.
+calibration error from breakaway noise. The 20 % readings are reported on
+separate `bench-precision: low-power-max=<pct>` and
+`bench-precision: low-power-all-leg-max=<pct>` lines before the final result.
+
+For each power and repeat, both directions are measured so all four corrected
+Test Leg counts are available:
 
 1. brake both tracks and wait for Quiescence;
 2. reset both counters;
@@ -376,19 +397,22 @@ before the final result.
 4. discard 500 ms, then measure both encoder deltas over 2 000 ms;
 5. log
    `bench-precision: dir=Forward p=40 rep=1 L=552 R=558 div=1.1`;
-6. track the gated maximum (30–90 %) and the informational 20 % maximum.
+6. log the repeat's All-Leg Divergence, e.g.
+   `bench-precision: p=40 rep=1 all-leg=2.8`, when all four legs measured;
+7. track the gated maximum (30–90 %) for Track Divergence and the gated
+   per-power mean for All-Leg Divergence, plus the informational 20 % maxima.
 
 The final line is exactly one of:
 
 ```text
-bench-precision: max=2.41 PASS
-bench-precision: max=8.40 FAIL
+bench-precision: max=2.41 all-leg=1.80 PASS
+bench-precision: max=8.40 all-leg=11.20 FAIL
 ```
 
-Pass is **max < 5.0 % at 30–90 %; 20 % is informational.** The measure-phase
-boot loads the v4 curve saved by phase 1, so `SetTracks` uses it. Run it on a
-charged pack; voltage compensation and the loaded rail affect both tracks
-together but a sagging pack makes the point noisy.
+Pass requires **both `max` and `all-leg` < 5.0 % at 30–90 %; 20 % is
+informational.** The measure-phase boot loads the v4 curve saved by phase 1, so
+`SetTracks` uses it. Run it on a charged pack; voltage compensation and the
+loaded rail affect both tracks together but a sagging pack makes the point noisy.
 
 ### Full-power measurement variant
 
@@ -475,7 +499,7 @@ and stay. Before committing other changes:
 
 - Result Report contents, Back, and a second run with no stale numbers.
 - The Basic Motor Test's `Corr`-prefixed rows, the `Raw spread` line and the
-  `Corr max` footer on glass.
+  `Corr max` / `All-leg max` footers on glass.
 - Distance Calibration with a tape measure on two legs.
 - The live pair readout on glass.
 - The physical brake after a floor-drop.
@@ -491,8 +515,8 @@ and stay. Before committing other changes:
 - **Covered rangefinders** can still produce a floor-drop event; that is the
   sensor/environment, not the motor path.
 - The Basic Motor Test's raw counts are not the calibration error. Use its
-  `Corr max` footer (or the `bench-precision:` regression) for the corrected
-  residual; the `Raw spread` line includes forward-versus-reverse.
+  `Corr max` and `All-leg max` footers (or the `bench-precision:` regression) for
+  the corrected residual; the `Raw spread` line includes forward-versus-reverse.
 - A `Corr max` near 3 % at forward 30 % is the known low-duty knee, not a
   measurement fault; the corrected-command refinement was tried and reverted.
 - An old version 3 calibration record is rejected. The boot log then reports no

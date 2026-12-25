@@ -235,6 +235,23 @@ fn a_record_round_trips_through_its_encoded_bytes() {
 
     assert_eq!(record.curve(), Some(&expected_curve(&expected_legs)));
 
+    // Decoding re-derives the common four-leg target from the stored raw
+    // measurements: the slow right-forward leg sets the target, so every faster
+    // leg in either direction is attenuated to 0.8 at 50 %.
+    if let Some(curve) = record.curve() {
+        for leg in [ALL_LEGS[0], ALL_LEGS[1], ALL_LEGS[3]] {
+            let correction = curve.correction(leg.track, leg.direction, 50);
+            assert!(
+                correction.is_some_and(|factor| (factor - 0.8).abs() < 1e-5),
+                "{leg:?} should be attenuated to the slow leg, got {correction:?}"
+            );
+        }
+        assert_eq!(
+            curve.correction(ALL_LEGS[2].track, ALL_LEGS[2].direction, 50),
+            Some(1.0)
+        );
+    }
+
     for leg in ALL_LEGS {
         assert_eq!(record.breakaway(leg), Some(10));
     }
@@ -359,6 +376,7 @@ fn a_full_record_takes_a_new_scale_without_losing_its_measurements() {
 
     assert_eq!(record.scale(), new_scale);
     assert!(record.scale_measured(), "a new Distance Calibration scale is measured");
+    // The motor curve never consults the stored distance scale.
     assert_eq!(record.curve(), Some(&expected_curve(&sample_legs())));
 }
 

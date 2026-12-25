@@ -576,17 +576,18 @@ where
     Ok(())
 }
 
-/// Draw the Basic Motor Test Result Report: the counts table, the correction
-/// table, the unjudged Floor/Spread line and the optional saved/not-saved footer,
-/// in the full readout area.
+/// Draw the Basic Motor Test Result Report in the full readout area.
 ///
-/// Each table row draws its label in the label column and its value cells in the
-/// columns after it; the two tables' headers and legs come from the summary
-/// model, so labels and `--` placeholders stay in one place. The row below the
-/// tables is the Floor/Spread line across the panel, and the last row is the
-/// footer a Motor Calibration adds. A summary without a footer leaves the last
-/// row blank. Drawing is clipped to the readout area, so a hostile over-long
-/// value cannot paint over the panel border.
+/// The report carries the counts table, the correction table, the unjudged
+/// Floor/Spread line and the corrected-verification or saved/not-saved footer
+/// lines. Each table row draws its label in the label column and its value cells
+/// in the columns after it; the two tables' headers and legs come from the
+/// summary model, so labels and `--` placeholders stay in one place. The row
+/// below the tables is the Floor/Spread line across the panel, and the last two
+/// rows are the `Corr max` / `All-leg max` footer (or a Motor Calibration's saved
+/// status). A summary without a footer leaves those rows blank. Drawing is
+/// clipped to the readout area, so a hostile over-long value cannot paint over
+/// the panel border.
 ///
 /// # Errors
 ///
@@ -622,6 +623,14 @@ where
             &mut clipped,
             basic_motor_summary_row_rect(SUMMARY_TABLE_ROWS + 1),
             footer.as_str(),
+            style,
+        )?;
+    }
+    if let Some(all_leg) = summary.all_leg_line() {
+        draw_readout_line(
+            &mut clipped,
+            basic_motor_summary_row_rect(SUMMARY_TABLE_ROWS + 2),
+            all_leg.as_str(),
             style,
         )?;
     }

@@ -90,8 +90,8 @@ pub mod widgets;
 
 pub use attitude_cal::{AttitudeCalibrationSnapshot, AttitudeCalibrationState, AttitudeFailure};
 pub use basic_motor::{
-    BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, CorrectedCheck, CorrectedMax, Correction,
-    Direction, StepIndex, SummaryRow, SummaryStatus, TestLeg, Track,
+    AllLegMax, BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, CorrectedCheck, CorrectedMax,
+    Correction, Direction, StepIndex, SummaryRow, SummaryStatus, TestLeg, Track,
 };
 pub use calibration::{
     AttitudeZeroSummary, CALIBRATION_LEGS, CALIBRATION_POINTS, CalibrationSummary, DistanceCalibrationSummary,

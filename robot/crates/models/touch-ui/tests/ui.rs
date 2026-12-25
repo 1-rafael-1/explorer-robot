@@ -21,7 +21,7 @@ use motor_cal::{
     StepMeasurement, TEST_LEGS,
 };
 use touch_ui::{
-    AttitudeZeroSummary, BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, BuildIdentity,
+    AllLegMax, AttitudeZeroSummary, BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, BuildIdentity,
     CalibrationSummary, CorrectedCheck, CorrectedMax, Correction, Direction, DistanceCalibrationSummary,
     DmpBiasSummary, DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint, FloorState, HeaderStatus, Hit,
     InfoPage, InfoSection, Item, LinkAction, MotorCalibrationSummary, Procedure, PromptAction, PromptView,
@@ -3804,18 +3804,38 @@ fn a_corrected_pass_shows_each_directions_raw_breakaway() {
     assert_eq!(readout.rows()[3].1.as_str(), "L 30% R 30%");
 }
 
-/// Test that the Result Report's footer carries the corrected verification, and
-/// that the saved/not-saved status still wins when both are present.
+/// Test that the Result Report's footer carries both corrected verification
+/// lines, and that the saved/not-saved status still wins when both are present.
 #[test]
 fn the_result_report_footer_reports_the_corrected_max() {
-    let measured = healthy_summary().with_corrected_check(CorrectedCheck::Measured(CorrectedMax {
-        tenths: 16,
-        direction: Direction::Forward,
-        power: 90,
-    }));
+    let measured = healthy_summary().with_corrected_check(CorrectedCheck::Measured {
+        max: CorrectedMax {
+            tenths: 16,
+            direction: Direction::Forward,
+            power: 90,
+        },
+        all_leg: Some(AllLegMax { tenths: 21, power: 80 }),
+    });
     assert_eq!(
         measured.footer_line().map(|line| line.as_str().to_owned()),
         Some("Corr max 1.6% Fwd 90%".to_owned())
+    );
+    assert_eq!(
+        measured.all_leg_line().map(|line| line.as_str().to_owned()),
+        Some("All-leg max 2.1% 80%".to_owned())
+    );
+
+    let track_only = healthy_summary().with_corrected_check(CorrectedCheck::Measured {
+        max: CorrectedMax {
+            tenths: 16,
+            direction: Direction::Forward,
+            power: 90,
+        },
+        all_leg: None,
+    });
+    assert_eq!(
+        track_only.all_leg_line().map(|line| line.as_str().to_owned()),
+        Some("All-leg max --".to_owned())
     );
 
     let no_curve = healthy_summary().with_corrected_check(CorrectedCheck::NoCurve);
@@ -3823,11 +3843,16 @@ fn the_result_report_footer_reports_the_corrected_max() {
         no_curve.footer_line().map(|line| line.as_str().to_owned()),
         Some("No curve - run Motor".to_owned())
     );
+    assert_eq!(no_curve.all_leg_line(), None);
 
     let unavailable = healthy_summary().with_corrected_check(CorrectedCheck::Unavailable);
     assert_eq!(
         unavailable.footer_line().map(|line| line.as_str().to_owned()),
         Some("Corr max --".to_owned())
+    );
+    assert_eq!(
+        unavailable.all_leg_line().map(|line| line.as_str().to_owned()),
+        Some("All-leg max --".to_owned())
     );
 
     let saved = measured.with_status(SummaryStatus::Saved);
@@ -3836,6 +3861,38 @@ fn the_result_report_footer_reports_the_corrected_max() {
         Some("Saved".to_owned()),
         "a Motor Calibration keeps its saved/not-saved footer"
     );
+    assert_eq!(saved.all_leg_line(), None);
+}
+
+/// Test that a measured corrected verification with both footer lines renders
+/// into the panel, and both lines fit the footer width at the six-pixel font.
+#[test]
+fn the_result_report_renders_both_corrected_footer_lines() {
+    let summary = healthy_summary().with_corrected_check(CorrectedCheck::Measured {
+        max: CorrectedMax {
+            tenths: 16,
+            direction: Direction::Forward,
+            power: 90,
+        },
+        all_leg: Some(AllLegMax { tenths: 21, power: 80 }),
+    });
+    let view = StatusView::for_procedure(Procedure::BasicMotor, "Basic motor test")
+        .with_readout(Readout::BasicMotorSummary(summary))
+        .finished();
+    let mut ui = Ui::new();
+    assert!(ui.show_status(view));
+    render_ok(&ui);
+
+    for line in [summary.footer_line(), summary.all_leg_line()].into_iter().flatten() {
+        let width = u32::try_from(line.as_str().len()).unwrap_or(u32::MAX) * SMALL_FONT.character_size.width;
+        let rect = basic_motor_summary_row_rect(SUMMARY_TABLE_ROWS + 2);
+        assert!(
+            width <= rect.size.width,
+            "{} needs {width} px of {} px",
+            line.as_str(),
+            rect.size.width
+        );
+    }
 }
 
 /// Test that a running screen with the readout and the progress bar together
@@ -4171,9 +4228,9 @@ fn a_summary_footer_renders_and_redraws_only_when_it_changes() {
 /// Test that every summary row and every cell sits inside the panel and that no
 /// two rows or two cells in a row overlap.
 ///
-/// The summary area is 136 px high and now carries twelve rows: the two tables,
-/// the Floor/raw-spread line and the reserved footer. The shared
-/// row-pitch helper must compress the pitch so all twelve still fit.
+/// The summary area is 136 px high and now carries thirteen rows: the two tables,
+/// the Floor/raw-spread line and the two reserved footer lines. The shared
+/// row-pitch helper must compress the pitch so all thirteen still fit.
 #[test]
 fn every_summary_row_and_cell_fits_inside_the_panel() {
     let panel = panel_rect();
@@ -4181,10 +4238,10 @@ fn every_summary_row_and_cell_fits_inside_the_panel() {
     let summary = healthy_summary();
     assert_eq!(
         BASIC_MOTOR_SUMMARY_ROWS,
-        SUMMARY_TABLE_ROWS + 2,
-        "the tables, the Floor line and the footer"
+        SUMMARY_TABLE_ROWS + 3,
+        "the tables, the Floor line and two footer lines"
     );
-    assert_eq!(BASIC_MOTOR_SUMMARY_ROWS, 12);
+    assert_eq!(BASIC_MOTOR_SUMMARY_ROWS, 13);
     assert_eq!(area.size.height, 136);
 
     for index in 0..BASIC_MOTOR_SUMMARY_ROWS {
