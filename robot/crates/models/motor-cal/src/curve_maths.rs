@@ -29,7 +29,7 @@
 //! move at 100 %, or a correction below the plausibility band returns a
 //! [`CurveError`] naming the leg and Power Step; it is never clamped and saved.
 
-use crate::{Measurement, PointResult};
+use crate::{Measurement, PointResult, scale::DirectionSpeedTrim};
 
 /// The number of Power Steps in one Test Leg.
 pub const POWER_STEPS: usize = 10;
@@ -94,6 +94,15 @@ impl Direction {
         match self {
             Self::Forward => 0,
             Self::Reverse => 1,
+        }
+    }
+
+    /// The spelled-out direction label for logs, e.g. `Forward`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Forward => "Forward",
+            Self::Reverse => "Reverse",
         }
     }
 }
@@ -318,22 +327,29 @@ impl Curve {
     /// or above the floor, so the floor never lifts the result above the request.
     ///
     /// This is the motor-only resolution: it is [`Self::resolve_with_trim`] with
-    /// a trim of `1.0`.
+    /// [`DirectionSpeedTrim::identity`].
     #[must_use]
     pub fn resolve(&self, track: Track, direction: Direction, magnitude: u8) -> CurveCommand {
-        self.resolve_with_trim(track, direction, magnitude, 1.0)
+        self.resolve_with_trim(track, direction, magnitude, DirectionSpeedTrim::identity())
     }
 
     /// Resolve a requested magnitude for `track` and `direction` with a
     /// **Direction Speed Trim** applied to the common Target Speed before the
     /// leg's speed series is inverted.
     ///
-    /// `trim` is the direction's factor in `0.0..=1.0`; `1.0` is the motor-only
-    /// resolution. The raw, floor, attenuation and rounding rules are the same as
+    /// The direction's factor from `trim` (in `0.0..=1.0`) scales the Target
+    /// Speed; [`DirectionSpeedTrim::identity`] is the motor-only resolution. The
+    /// raw, floor, attenuation and rounding rules are the same as
     /// [`Self::resolve`]: `trim` never raises the command above the requested
     /// magnitude because it only lowers the Target Speed.
     #[must_use]
-    pub fn resolve_with_trim(&self, track: Track, direction: Direction, magnitude: u8, trim: f32) -> CurveCommand {
+    pub fn resolve_with_trim(
+        &self,
+        track: Track,
+        direction: Direction,
+        magnitude: u8,
+        trim: DirectionSpeedTrim,
+    ) -> CurveCommand {
         let raw = u16::from(magnitude) * 10;
         if magnitude == 0 || magnitude < self.floor_percent {
             return CurveCommand::Raw(raw);
@@ -355,13 +371,20 @@ impl Curve {
     /// `None` means the curve has no target at `magnitude`; callers treat that as
     /// "no command" and fall back to their respective defaults.
     fn command_for(&self, track: Track, direction: Direction, magnitude: u8) -> Option<f32> {
-        self.command_for_trimmed(track, direction, magnitude, 1.0)
+        self.command_for_trimmed(track, direction, magnitude, DirectionSpeedTrim::identity())
     }
 
     /// The un-rounded command in percent that produces the common Target Speed
-    /// scaled by `trim` for `track` and `direction` at `magnitude`.
-    fn command_for_trimmed(&self, track: Track, direction: Direction, magnitude: u8, trim: f32) -> Option<f32> {
-        let target = self.target_speed(magnitude)? * trim;
+    /// scaled by the direction's factor from `trim` for `track` and `direction`
+    /// at `magnitude`.
+    fn command_for_trimmed(
+        &self,
+        track: Track,
+        direction: Direction,
+        magnitude: u8,
+        trim: DirectionSpeedTrim,
+    ) -> Option<f32> {
+        let target = self.target_speed(magnitude)? * trim.trim(direction);
         let leg_index = TestLeg::new(track, direction).index();
         Some(inverse_command(&self.speeds[leg_index], target))
     }

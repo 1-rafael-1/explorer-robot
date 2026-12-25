@@ -9,7 +9,7 @@
 
 use motor_cal::{
     Curve, CurveError, DecodeError, Direction, DirectionalDistanceScale, DistanceScale, EncodeError, LegPoint,
-    MotorCalibrationRecord, NOMINAL_COUNTS_PER_CM, POWER_STEPS, RECORD_ENCODED_LEN, RECORD_FORMAT_VERSION,
+    MotorCalibrationRecord, NOMINAL_COUNTS_PER_CM, POWER_STEPS, RECORD_ENCODED_LEN, RECORD_FORMAT_VERSION, RecordError,
     StepMeasurement, Sweep, TEST_LEGS, TestLeg, Track, derive_curve,
 };
 
@@ -485,6 +485,14 @@ fn a_curve_less_record_is_not_calibrated() {
 }
 
 #[test]
+fn a_zero_run_id_cannot_build_a_record() {
+    assert_eq!(
+        MotorCalibrationRecord::new(0, DirectionalDistanceScale::nominal(), sample_legs()).err(),
+        Some(RecordError::MissingRunId)
+    );
+}
+
+#[test]
 fn a_record_without_a_run_id_is_not_calibrated() {
     let mut bytes = encoded(&sample_record());
     bytes[2..6].copy_from_slice(&0_u32.to_le_bytes());
@@ -631,6 +639,12 @@ fn failure_reasons_name_themselves_for_the_log() {
     assert_eq!(
         EncodeError::BufferTooSmall { needed: 860 }.label(),
         "record buffer too small"
+    );
+    assert_eq!(EncodeError::MissingRunId.label(), "record has no run id");
+    assert_eq!(RecordError::MissingRunId.label(), "record has no run id");
+    assert_eq!(
+        RecordError::Curve(CurveError::LegDidNotMove { leg: ALL_LEGS[0] }).label(),
+        "leg did not move"
     );
     assert_eq!(DecodeError::Length { actual: 850 }.label(), "wrong record length");
     assert_eq!(

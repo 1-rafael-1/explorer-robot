@@ -26,6 +26,13 @@
 //! sequenced with a flash reply and timeout, so the new scale is published only
 //! after the record is confirmed and a save failure restores the previous scale.
 //!
+//! A save timeout is unconfirmed rather than a proven failure, matching the Motor
+//! and Attitude saves: the runtime applied scale is left unchanged and the Result
+//! Report reads `Unconfirmed: save timed out`, but the dispatched `store_item` may
+//! still complete after the deadline, so a reboot may load the new scale. Only
+//! `QueueFull`, `WriteFailed` and `ReadFailed` prove nothing was written; the flash
+//! task offers no cancel path for an in-flight write.
+//!
 //! The running screen reads the drive step's phase from the activity state; the
 //! step's failure reason goes there too.
 
@@ -197,6 +204,12 @@ pub async fn begin(direction: DriveDirection) {
 /// after `store_item` succeeds and answers with the durable result. The backup
 /// slot is cleared only after a confirmed save, so a Stop after a failure cannot
 /// resurrect anything else.
+///
+/// A timeout is unconfirmed, not a proven failure: the runtime applied scale is
+/// unchanged and this returns [`SummaryStatus::Unconfirmed`], but the dispatched
+/// write may still land after the deadline, so a reboot may load the new scale.
+/// Only a queue-full, write-failed or read-failed answer proves nothing was
+/// written. There is no cancel path for a dispatched flash write.
 pub async fn commit(direction: DriveDirection, measured_cm: i32, left_counts: u32, right_counts: u32) -> CommitOutcome {
     let counts = u32::midpoint(left_counts, right_counts);
     // `measured_cm` is a panel-entered whole number of centimetres, far below the
@@ -239,6 +252,8 @@ pub async fn commit(direction: DriveDirection, measured_cm: i32, left_counts: u3
                 error.label()
             );
             let status = match error {
+                // TimedOut may still land in flash: keep the runtime restore and
+                // report the result as unconfirmed.
                 flash_storage::DistanceScaleSaveError::TimedOut => SummaryStatus::Unconfirmed(error.label()),
                 _ => SummaryStatus::NotSaved(error.label()),
             };
@@ -268,14 +283,14 @@ pub async fn abort() {
         calibration::set_distance_scales(scales.with_scale(previous.direction, scale)).await;
         info!(
             "Distance calibration ({=str}): restored {=f32} counts/cm",
-            model_direction_label(previous.direction),
+            previous.direction.label(),
             scale.counts_per_cm()
         );
     } else {
         calibration::set_distance_scales(scales.with_unmeasured(previous.direction)).await;
         info!(
             "Distance calibration ({=str}): restored the uncalibrated state",
-            model_direction_label(previous.direction)
+            previous.direction.label()
         );
     }
 }
@@ -452,16 +467,5 @@ const fn ui_direction(direction: DriveDirection) -> UiDirection {
 
 /// The operator label for a drive direction in a log line.
 const fn direction_label(direction: DriveDirection) -> &'static str {
-    match direction {
-        DriveDirection::Forward => "Forward",
-        DriveDirection::Reverse => "Reverse",
-    }
-}
-
-/// The operator label for a model direction in a log line.
-const fn model_direction_label(direction: Direction) -> &'static str {
-    match direction {
-        Direction::Forward => "Forward",
-        Direction::Reverse => "Reverse",
-    }
+    model_direction(direction).label()
 }

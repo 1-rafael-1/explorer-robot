@@ -13,7 +13,7 @@
 //! stiction band: it is recorded for information only and never gates the run or
 //! becomes a headline.
 
-use crate::curve_maths::{Direction, POWER_STEP_PERCENTS, POWER_STEPS, TEST_LEGS, TestLeg, Track};
+use crate::curve_maths::{Direction, LEG_ORDER, POWER_STEP_PERCENTS, POWER_STEPS, TEST_LEGS, TestLeg, Track};
 
 /// The lowest power, in whole percent, that gates the verification. Points
 /// below it cannot make the report complete or set [`VerificationMax`].
@@ -79,10 +79,16 @@ pub struct VerificationMax {
 }
 
 /// The worst gated All-Leg Divergence, in tenths of a percent.
+///
+/// The direction is the direction of the slowest Test Leg at the worst gated
+/// Power Step, using each Test Leg's mean count across the repeats at that step;
+/// ties resolve in [`LEG_ORDER`] order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AllLegMax {
     /// The worst gated mean, rounded to tenths of a percent.
     pub tenths: u16,
+    /// The direction of the slowest Test Leg at the worst gated Power Step.
+    pub direction: Direction,
     /// The Power Step of the worst point, in whole percent.
     pub power: u8,
 }
@@ -126,6 +132,11 @@ pub struct Verification {
     low_samples: [u8; 2],
     /// Summed gated All-Leg Divergence in percent, indexed by Power Step.
     all_leg_sums: [f32; POWER_STEPS],
+    /// Summed corrected Test Leg counts, indexed by Power Step then [`LEG_ORDER`].
+    ///
+    /// Every complete repeat adds all four legs together, so at a Power Step the
+    /// sample count is shared and the sums compare the legs' means directly.
+    all_leg_leg_sums: [[u32; TEST_LEGS]; POWER_STEPS],
     /// Number of measured gated All-Leg repeats, indexed by Power Step.
     all_leg_samples: [u8; POWER_STEPS],
     /// Summed 20 % All-Leg Divergence in percent.
@@ -144,6 +155,7 @@ impl Verification {
             low_sums: [0.0; 2],
             low_samples: [0; 2],
             all_leg_sums: [0.0; POWER_STEPS],
+            all_leg_leg_sums: [[0; TEST_LEGS]; POWER_STEPS],
             all_leg_samples: [0; POWER_STEPS],
             all_leg_low_sum: 0.0,
             all_leg_low_samples: 0,
@@ -183,6 +195,10 @@ impl Verification {
         };
         if power >= VERIFICATION_MIN_POWER {
             self.all_leg_sums[step_index] += divergence;
+            for (leg_index, count) in counts.iter().enumerate() {
+                self.all_leg_leg_sums[step_index][leg_index] =
+                    self.all_leg_leg_sums[step_index][leg_index].saturating_add(u32::from(*count));
+            }
             self.all_leg_samples[step_index] = self.all_leg_samples[step_index].saturating_add(1);
         } else if power == VERIFICATION_INFO_POWER {
             self.all_leg_low_sum += divergence;
@@ -205,21 +221,15 @@ impl Verification {
                 self.record(direction, power, left, right);
             }
         }
-        if let [
-            Some(left_forward),
-            Some(left_reverse),
-            Some(right_forward),
-            Some(right_reverse),
-        ] = counts
-        {
-            self.record_all_legs(power, [left_forward, left_reverse, right_forward, right_reverse]);
+        if let Some(counts) = complete_leg_counts(counts) {
+            self.record_all_legs(power, counts);
         }
     }
 
     /// Average the repeats, mark whether each report is complete, and pick the
     /// worst gated means.
     #[must_use]
-    pub fn finish(self) -> VerificationReport {
+    pub fn finish(&self) -> VerificationReport {
         let mut means: [[Option<f32>; POWER_STEPS]; 2] = [[None; POWER_STEPS]; 2];
         let mut low_power_means: [Option<f32>; 2] = [None; 2];
         let mut complete = true;
@@ -268,7 +278,7 @@ impl Verification {
 
         let max = if complete { worst_gated(&means) } else { None };
         let all_leg_max = if all_leg_complete {
-            worst_gated_all_leg(&all_leg_means)
+            worst_gated_all_leg(&all_leg_means, &self.all_leg_leg_sums)
         } else {
             None
         };
@@ -322,22 +332,60 @@ fn worst_gated(means: &[[Option<f32>; POWER_STEPS]; 2]) -> Option<VerificationMa
     worst
 }
 
+/// The four Test Leg counts when every leg is present, in [`LEG_ORDER`] order.
+///
+/// `None` when any leg's window was invalid or did not show sustained motion. The
+/// order matches [`Verification::record_repeat`] and
+/// [`Verification::record_all_legs`].
+#[must_use]
+pub const fn complete_leg_counts(counts: [Option<u16>; TEST_LEGS]) -> Option<[u16; TEST_LEGS]> {
+    match counts {
+        [
+            Some(left_forward),
+            Some(left_reverse),
+            Some(right_forward),
+            Some(right_reverse),
+        ] => Some([left_forward, left_reverse, right_forward, right_reverse]),
+        _ => None,
+    }
+}
+
 /// The worst gated All-Leg mean, chosen before rounding; ties keep the first in
-/// Power Step order.
-fn worst_gated_all_leg(means: &[Option<f32>; POWER_STEPS]) -> Option<AllLegMax> {
-    let mut worst: Option<AllLegMax> = None;
+/// Power Step order. The direction is the slowest Test Leg's direction at that
+/// Power Step, from the summed leg counts, with ties keeping the first in
+/// [`LEG_ORDER`] order.
+fn worst_gated_all_leg(
+    means: &[Option<f32>; POWER_STEPS],
+    leg_sums: &[[u32; TEST_LEGS]; POWER_STEPS],
+) -> Option<AllLegMax> {
+    let mut worst_step: Option<usize> = None;
     let mut worst_mean = f32::NEG_INFINITY;
-    for (step_index, &power) in POWER_STEP_PERCENTS.iter().enumerate() {
-        let Some(mean) = means[step_index] else {
+    for (step_index, mean) in means.iter().enumerate() {
+        let Some(mean) = mean else {
             continue;
         };
-        if mean > worst_mean {
-            worst_mean = mean;
-            worst = Some(AllLegMax {
-                tenths: divergence_tenths(mean),
-                power,
-            });
+        if *mean > worst_mean {
+            worst_mean = *mean;
+            worst_step = Some(step_index);
         }
     }
-    worst
+    let step_index = worst_step?;
+    let slowest_leg = slowest_leg_index(&leg_sums[step_index]);
+    Some(AllLegMax {
+        tenths: divergence_tenths(worst_mean),
+        direction: LEG_ORDER[slowest_leg].direction,
+        power: POWER_STEP_PERCENTS[step_index],
+    })
+}
+
+/// The index of the slowest Test Leg from its summed counts; ties keep the first
+/// in [`LEG_ORDER`] order.
+fn slowest_leg_index(leg_sums: &[u32; TEST_LEGS]) -> usize {
+    let mut slowest = 0;
+    for (leg_index, &sum) in leg_sums.iter().enumerate().skip(1) {
+        if sum < leg_sums[slowest] {
+            slowest = leg_index;
+        }
+    }
+    slowest
 }

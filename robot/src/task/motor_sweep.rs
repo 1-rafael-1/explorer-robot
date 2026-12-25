@@ -496,7 +496,7 @@ where
     let right = result_or_no_window(&right);
     debug!(
         "sweep: {=str} {=u8}% L={=str} R={=str} rail={=bool}",
-        direction_label(direction),
+        direction.label(),
         power,
         result_label(left),
         result_label(right),
@@ -669,7 +669,7 @@ pub async fn run_warm_up(claim: Option<&Claim>, progress: SweepProgress) -> Swee
                 right_speed: signed,
             })
             .await;
-            info!("motor-warmup: {=str} {=u8}%", direction_label(direction), power);
+            info!("motor-warmup: {=str} {=u8}%", direction.label(), power);
 
             match claim {
                 Some(claim) => {
@@ -700,7 +700,7 @@ pub async fn run_warm_up(claim: Option<&Claim>, progress: SweepProgress) -> Swee
             right_speed: signed,
         })
         .await;
-        info!("motor-warmup: probe {=str} {=u8}%", direction_label(direction), power);
+        info!("motor-warmup: probe {=str} {=u8}%", direction.label(), power);
 
         match claim {
             Some(claim) => {
@@ -776,15 +776,6 @@ pub fn correction(curve: Option<&Curve>, track: Track, direction: Direction, pow
     curve
         .correction(track, direction, power)
         .map_or(Correction::Raw, |factor| Correction::Factor(per_mille(factor)))
-}
-
-/// The operator-facing direction name for the phase line and the bench log.
-#[must_use]
-pub const fn direction_label(direction: Direction) -> &'static str {
-    match direction {
-        Direction::Forward => "Forward",
-        Direction::Reverse => "Reverse",
-    }
 }
 
 /// Round a curve factor to per-mille for the readout's fixed-point cell.

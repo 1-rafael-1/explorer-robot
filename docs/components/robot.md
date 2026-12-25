@@ -104,7 +104,11 @@ a loaded Motor Calibration Curve, drives the fixed 150 cm leg at speed 80 in its
 direction on the nominal scale through the motor-only path (curve applied,
 Direction Speed Trim skipped), and saves only its own direction's scale and
 measured flag with flash confirmation, preserving the motor curve, run id and the
-other direction. The Forward procedure keeps wire `ProcedureId` `0x0004`; the
+other direction. A save timeout matches the Motor and Attitude saves: the runtime
+applied scale is left unchanged and the Result Report reads `Unconfirmed: save
+timed out`, but the dispatched flash write may still land, so a reboot may load
+the new scale; only `QueueFull`, `WriteFailed` and `ReadFailed` prove nothing was
+written. The Forward procedure keeps wire `ProcedureId` `0x0004`; the
 Reverse procedure adds the additive `0x0010`. The Catalogue, Activity stream and
 command mapping carry both, and the Reverse entry carries the same calibration
 flag and disabled-for-Remote availability as Forward.

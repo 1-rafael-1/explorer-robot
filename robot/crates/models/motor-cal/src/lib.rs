@@ -63,7 +63,8 @@ pub use curve_maths::{
     TestLeg, Track, derive_curve,
 };
 pub use payload::{
-    DecodeError, EncodeError, MotorCalibrationRecord, RECORD_ENCODED_LEN, RECORD_FORMAT_VERSION, StepMeasurement,
+    DecodeError, EncodeError, MotorCalibrationRecord, RECORD_ENCODED_LEN, RECORD_FORMAT_VERSION, RecordError,
+    StepMeasurement,
 };
 pub use scale::{
     DirectionSpeedTrim, DirectionalDistanceScale, DistanceScale, INFERRED_COUNTS_PER_SPROCKET_REV,
@@ -72,7 +73,7 @@ pub use scale::{
 };
 pub use verification::{
     AllLegMax, VERIFICATION_INFO_POWER, VERIFICATION_MIN_POWER, VERIFICATION_REPEATS, Verification, VerificationMax,
-    VerificationReport, all_leg_divergence_percent, divergence_percent, divergence_tenths,
+    VerificationReport, all_leg_divergence_percent, complete_leg_counts, divergence_percent, divergence_tenths,
 };
 
 /// The Quiescence hold window, in milliseconds: a track that has produced no

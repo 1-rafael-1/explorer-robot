@@ -197,10 +197,15 @@ pub struct CorrectedMax {
 
 /// Where the Basic Motor Test's curve-applied verification cycle found its worst
 /// All-Leg Divergence over the four corrected Test Legs.
+///
+/// The direction is the direction of the slowest Test Leg at the worst gated Power
+/// Step, as reported by `motor-cal`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AllLegMax {
     /// The divergence in tenths of a percent: `21` is `2.1 %`.
     pub tenths: u16,
+    /// The direction of the slowest Test Leg at the worst gated Power Step.
+    pub direction: Direction,
     /// The power of the worst gated four-leg point, in percent.
     pub power: u8,
 }
@@ -1055,24 +1060,14 @@ impl BasicMotorSummary {
     #[must_use]
     pub fn precision_line(&self) -> Option<TextBuf> {
         let corrected = self.corrected?;
-        let mut line = TextBuf::new();
-        match corrected {
-            CorrectedCheck::NoCurve => line.fill(format_args!("No curve - run Motor")),
-            CorrectedCheck::Unavailable => line.fill(format_args!("Corr max --")),
-            CorrectedCheck::Measured { max, .. } => {
-                let whole = max.tenths / 10;
-                let fraction = max.tenths % 10;
-                line.fill(format_args!(
-                    "Corr max {whole}.{fraction}% {} {}%",
-                    max.direction.short_label(),
-                    max.power
-                ));
-            }
-        }
-        Some(line)
+        Some(match corrected {
+            CorrectedCheck::NoCurve => line_text(format_args!("No curve - run Motor")),
+            CorrectedCheck::Unavailable => line_text(format_args!("Corr max --")),
+            CorrectedCheck::Measured { max, .. } => max_line("Corr max", max.tenths, max.direction, max.power),
+        })
     }
 
-    /// The All-Leg Divergence line, e.g. `All-leg max 2.1% 90%`.
+    /// The All-Leg Divergence line, e.g. `All-leg max 2.1% Fwd 80%`.
     ///
     /// `None` when there is no verification to report (`No curve`), the summary
     /// is a Motor Calibration, or a saved/not-saved status footer is set. An
@@ -1083,20 +1078,15 @@ impl BasicMotorSummary {
             return None;
         }
         let corrected = self.corrected?;
-        let mut line = TextBuf::new();
-        match corrected {
+        Some(match corrected {
             CorrectedCheck::NoCurve => return None,
-            CorrectedCheck::Unavailable => line.fill(format_args!("All-leg max --")),
-            CorrectedCheck::Measured { all_leg, .. } => match all_leg {
-                Some(all_leg) => {
-                    let whole = all_leg.tenths / 10;
-                    let fraction = all_leg.tenths % 10;
-                    line.fill(format_args!("All-leg max {whole}.{fraction}% {}%", all_leg.power));
-                }
-                None => line.fill(format_args!("All-leg max --")),
-            },
-        }
-        Some(line)
+            CorrectedCheck::Unavailable | CorrectedCheck::Measured { all_leg: None, .. } => {
+                line_text(format_args!("All-leg max --"))
+            }
+            CorrectedCheck::Measured {
+                all_leg: Some(all_leg), ..
+            } => max_line("All-leg max", all_leg.tenths, all_leg.direction, all_leg.power),
+        })
     }
 
     /// The optional saved/not-saved footer line, e.g. `Saved` or
@@ -1177,4 +1167,24 @@ fn percent_value(percent: u32) -> TextBuf {
     let mut value = TextBuf::new();
     value.fill(format_args!("{percent}%"));
     value
+}
+
+/// Format one line of text into a fresh buffer.
+fn line_text(args: core::fmt::Arguments<'_>) -> TextBuf {
+    let mut line = TextBuf::new();
+    line.fill(args);
+    line
+}
+
+/// Format a corrected-verification maximum, e.g. `Corr max 1.6% Fwd 90%` or
+/// `All-leg max 2.1% Rev 80%`.
+fn max_line(label: &str, tenths: u16, direction: Direction, power: u8) -> TextBuf {
+    let whole = tenths / 10;
+    let fraction = tenths % 10;
+    let mut line = TextBuf::new();
+    line.fill(format_args!(
+        "{label} {whole}.{fraction}% {} {power}%",
+        direction.short_label()
+    ));
+    line
 }

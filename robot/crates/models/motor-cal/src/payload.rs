@@ -326,24 +326,27 @@ impl MotorCalibrationRecord {
     /// right reverse — and each leg holds its ten Power Steps. A pair-measured
     /// sweep fills the left and right leg of each direction at the same command,
     /// so the same Power Step appears in both. `run_id` must be monotonically
-    /// increasing and non-zero across saves; the record stores it unchanged.
+    /// increasing and non-zero across saves; the record stores it unchanged and a
+    /// zero id is rejected so a record that could never decode cannot be built.
     ///
     /// `scales` carries both directions' scales and measured flags. An unmeasured
     /// direction is stored as its nominal fallback and decodes as nominal.
     ///
     /// # Errors
     ///
-    /// Returns the [`CurveError`](crate::CurveError) that
-    /// [`derive_curve`](crate::derive_curve) reports when the raw measurements do
-    /// not form a valid curve. A calibration that cannot derive a curve is never
-    /// saved.
+    /// Returns [`RecordError::MissingRunId`] when `run_id` is zero, or
+    /// [`RecordError::Curve`] when the raw measurements do not form a valid curve.
+    /// A calibration that cannot derive a curve is never saved.
     pub fn new(
         run_id: u32,
         scales: DirectionalDistanceScale,
         legs: [[StepMeasurement; POWER_STEPS]; TEST_LEGS],
-    ) -> Result<Self, crate::CurveError> {
+    ) -> Result<Self, RecordError> {
+        if run_id == 0 {
+            return Err(RecordError::MissingRunId);
+        }
         let breakaways = breakaways_from(&legs);
-        let curve = derive_from(&legs)?;
+        let curve = derive_from(&legs).map_err(RecordError::Curve)?;
         Ok(Self {
             run_id,
             scales,
@@ -405,13 +408,17 @@ impl MotorCalibrationRecord {
     /// # Errors
     ///
     /// Returns [`EncodeError::BufferTooSmall`] when `buffer` is shorter than
-    /// [`RECORD_ENCODED_LEN`]. On success exactly [`RECORD_ENCODED_LEN`] bytes of
-    /// `buffer` are written.
+    /// [`RECORD_ENCODED_LEN`], and [`EncodeError::MissingRunId`] when the record's
+    /// run id is zero (which [`new`](Self::new) already rejects). On success
+    /// exactly [`RECORD_ENCODED_LEN`] bytes of `buffer` are written.
     pub fn encode_into(&self, buffer: &mut [u8]) -> Result<usize, EncodeError> {
         if buffer.len() < RECORD_ENCODED_LEN {
             return Err(EncodeError::BufferTooSmall {
                 needed: RECORD_ENCODED_LEN,
             });
+        }
+        if self.run_id == 0 {
+            return Err(EncodeError::MissingRunId);
         }
 
         buffer[VERSION_OFFSET] = RECORD_FORMAT_VERSION;
@@ -633,6 +640,26 @@ const fn f32_at(bytes: &[u8], offset: usize) -> f32 {
     f32::from_bits(u32_at(bytes, offset))
 }
 
+/// Why a record could not be built from a sweep.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RecordError {
+    /// The Calibration Run Id was zero; a loaded record must carry a non-zero id.
+    MissingRunId,
+    /// The raw measurements do not derive a curve.
+    Curve(crate::CurveError),
+}
+
+impl RecordError {
+    /// A short, stable phrase naming the reason for an operator log.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::MissingRunId => "record has no run id",
+            Self::Curve(error) => error.label(),
+        }
+    }
+}
+
 /// Why a record could not be encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodeError {
@@ -641,6 +668,8 @@ pub enum EncodeError {
         /// The encoded length required, in bytes.
         needed: usize,
     },
+    /// The record carries no Calibration Run Id.
+    MissingRunId,
 }
 
 impl EncodeError {
@@ -649,6 +678,7 @@ impl EncodeError {
     pub const fn label(self) -> &'static str {
         match self {
             Self::BufferTooSmall { .. } => "record buffer too small",
+            Self::MissingRunId => "record has no run id",
         }
     }
 }

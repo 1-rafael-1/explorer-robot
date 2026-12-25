@@ -9,8 +9,8 @@ use defmt::info;
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Timer};
 use motor_cal::{
-    Direction, MEASUREMENT_WINDOW_MS, QUIESCENCE_HOLD_MS, QUIESCENCE_TIMEOUT_MS, SETTLE_MS, TEST_LEGS,
-    all_leg_divergence_percent,
+    Direction, LEG_ORDER, MEASUREMENT_WINDOW_MS, QUIESCENCE_HOLD_MS, QUIESCENCE_TIMEOUT_MS, SETTLE_MS, TEST_LEGS,
+    all_leg_divergence_percent, complete_leg_counts,
 };
 
 use super::shared::{hold, settle_at_menu, wait_for_initialization};
@@ -86,24 +86,35 @@ struct PointReading {
     divergence: f32,
 }
 
+/// The worst gated All-Leg Divergence and where it came from.
+#[derive(Clone, Copy)]
+struct WorstAllLeg {
+    /// The gated mean divergence, in percent.
+    divergence: f32,
+    /// The slowest Test Leg's direction and the Power Step, or `None` when a gated
+    /// point was missing and this is the failing sentinel.
+    point: Option<(Direction, u8)>,
+}
+
 /// Measure every direction and power, logging each repeat and the final maximum.
 async fn run_regression() {
     start_encoders().await;
 
     let mut max_divergence: Option<f32> = None;
     let mut low_power_max: Option<f32> = None;
-    let mut all_leg_max: Option<f32> = None;
+    let mut all_leg_max: Option<WorstAllLeg> = None;
     let mut low_power_all_leg_max: Option<f32> = None;
     for power in BENCH_POWERS {
         let mut all_leg_sum = 0.0_f32;
         let mut all_leg_samples = 0_u8;
+        let mut leg_sums = [0_u32; TEST_LEGS];
         for repeat in 1..=REPEATS {
             let mut leg_counts: [Option<u16>; TEST_LEGS] = [None; TEST_LEGS];
             for direction in DIRECTIONS {
                 if let Some(reading) = measure_point(direction, power).await {
                     info!(
                         "bench-precision: dir={=str} p={=u8} rep={=u8} L={=u16} R={=u16} div={=f32}",
-                        motor_sweep::direction_label(direction),
+                        direction.label(),
                         power,
                         repeat,
                         reading.left,
@@ -122,7 +133,7 @@ async fn run_regression() {
                 } else {
                     info!(
                         "bench-precision: dir={=str} p={=u8} rep={=u8} measurement failed",
-                        motor_sweep::direction_label(direction),
+                        direction.label(),
                         power,
                         repeat
                     );
@@ -130,19 +141,16 @@ async fn run_regression() {
                         // A missing gated point cannot pass; keep the worst
                         // possible value so the final line fails visibly.
                         max_divergence = Some(FAILING_DIVERGENCE_PERCENT);
-                        all_leg_max = Some(FAILING_DIVERGENCE_PERCENT);
+                        all_leg_max = Some(WorstAllLeg {
+                            divergence: FAILING_DIVERGENCE_PERCENT,
+                            point: None,
+                        });
                     }
                 }
             }
 
-            if let [
-                Some(left_forward),
-                Some(left_reverse),
-                Some(right_forward),
-                Some(right_reverse),
-            ] = leg_counts
-                && let Some(divergence) =
-                    all_leg_divergence_percent([left_forward, left_reverse, right_forward, right_reverse])
+            if let Some(counts) = complete_leg_counts(leg_counts)
+                && let Some(divergence) = all_leg_divergence_percent(counts)
             {
                 info!(
                     "bench-precision: p={=u8} rep={=u8} all-leg={=f32}",
@@ -150,19 +158,34 @@ async fn run_regression() {
                 );
                 all_leg_sum += divergence;
                 all_leg_samples = all_leg_samples.saturating_add(1);
+                for (sum, count) in leg_sums.iter_mut().zip(counts) {
+                    *sum = sum.saturating_add(u32::from(count));
+                }
             } else if power >= PASS_MIN_POWER {
-                all_leg_max = Some(FAILING_DIVERGENCE_PERCENT);
+                all_leg_max = Some(WorstAllLeg {
+                    divergence: FAILING_DIVERGENCE_PERCENT,
+                    point: None,
+                });
             }
         }
 
         if all_leg_samples > 0 {
             let mean = all_leg_sum / f32::from(all_leg_samples);
             if power >= PASS_MIN_POWER && all_leg_samples == REPEATS {
-                all_leg_max = Some(all_leg_max.map_or(mean, |max| max.max(mean)));
+                let candidate = WorstAllLeg {
+                    divergence: mean,
+                    point: Some((LEG_ORDER[slowest_leg_index(&leg_sums)].direction, power)),
+                };
+                if all_leg_max.is_none_or(|max| candidate.divergence > max.divergence) {
+                    all_leg_max = Some(candidate);
+                }
             } else if power < PASS_MIN_POWER {
                 low_power_all_leg_max = Some(low_power_all_leg_max.map_or(mean, |max| max.max(mean)));
             } else {
-                all_leg_max = Some(FAILING_DIVERGENCE_PERCENT);
+                all_leg_max = Some(WorstAllLeg {
+                    divergence: FAILING_DIVERGENCE_PERCENT,
+                    point: None,
+                });
             }
         }
     }
@@ -181,15 +204,39 @@ async fn run_regression() {
             low_power_all_leg_max, PASS_MIN_POWER
         );
     }
+    if let Some(worst) = all_leg_max {
+        if let Some((direction, power)) = worst.point {
+            info!(
+                "bench-precision: all-leg max={=f32} dir={=str} p={=u8}",
+                worst.divergence,
+                direction.label(),
+                power
+            );
+        } else {
+            info!("bench-precision: all-leg max={=f32} (incomplete)", worst.divergence);
+        }
+    }
 
     // A run that measured nothing cannot pass; report the worst possible value.
     let max = max_divergence.unwrap_or(FAILING_DIVERGENCE_PERCENT);
-    let all_leg = all_leg_max.unwrap_or(FAILING_DIVERGENCE_PERCENT);
+    let all_leg = all_leg_max.map_or(FAILING_DIVERGENCE_PERCENT, |max| max.divergence);
     if max < PASS_DIVERGENCE_PERCENT && all_leg < PASS_DIVERGENCE_PERCENT {
         info!("bench-precision: max={=f32} all-leg={=f32} PASS", max, all_leg);
     } else {
         info!("bench-precision: max={=f32} all-leg={=f32} FAIL", max, all_leg);
     }
+}
+
+/// The index of the slowest Test Leg from its summed counts; ties keep the first
+/// in [`LEG_ORDER`] order.
+fn slowest_leg_index(leg_sums: &[u32; TEST_LEGS]) -> usize {
+    let mut slowest = 0;
+    for (leg_index, &sum) in leg_sums.iter().enumerate().skip(1) {
+        if sum < leg_sums[slowest] {
+            slowest = leg_index;
+        }
+    }
+    slowest
 }
 
 /// Brake, quiesce, reset both counters, command the motor-only curve-applied

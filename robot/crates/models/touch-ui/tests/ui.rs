@@ -4126,7 +4126,11 @@ fn the_result_report_footer_reports_the_corrected_max() {
             direction: Direction::Forward,
             power: 90,
         },
-        all_leg: Some(AllLegMax { tenths: 21, power: 80 }),
+        all_leg: Some(AllLegMax {
+            tenths: 21,
+            direction: Direction::Forward,
+            power: 80,
+        }),
     });
     assert_eq!(
         measured.footer_line().map(|line| line.as_str().to_owned()),
@@ -4134,7 +4138,24 @@ fn the_result_report_footer_reports_the_corrected_max() {
     );
     assert_eq!(
         measured.all_leg_line().map(|line| line.as_str().to_owned()),
-        Some("All-leg max 2.1% 80%".to_owned())
+        Some("All-leg max 2.1% Fwd 80%".to_owned())
+    );
+
+    let reverse = healthy_summary().with_corrected_check(CorrectedCheck::Measured {
+        max: CorrectedMax {
+            tenths: 16,
+            direction: Direction::Forward,
+            power: 90,
+        },
+        all_leg: Some(AllLegMax {
+            tenths: 21,
+            direction: Direction::Reverse,
+            power: 80,
+        }),
+    });
+    assert_eq!(
+        reverse.all_leg_line().map(|line| line.as_str().to_owned()),
+        Some("All-leg max 2.1% Rev 80%".to_owned())
     );
 
     let track_only = healthy_summary().with_corrected_check(CorrectedCheck::Measured {
@@ -4186,7 +4207,11 @@ fn the_result_report_renders_both_corrected_footer_lines() {
             direction: Direction::Forward,
             power: 90,
         },
-        all_leg: Some(AllLegMax { tenths: 21, power: 80 }),
+        all_leg: Some(AllLegMax {
+            tenths: 21,
+            direction: Direction::Forward,
+            power: 80,
+        }),
     });
     let view = StatusView::for_procedure(Procedure::BasicMotor, "Basic motor test")
         .with_readout(Readout::BasicMotorSummary(summary))

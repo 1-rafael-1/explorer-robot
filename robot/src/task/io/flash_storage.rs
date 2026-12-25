@@ -54,13 +54,16 @@ static FLASH_COMMAND_CHANNEL: Channel<CriticalSectionRawMutex, FlashCommand, COM
 /// a late answer to a timed-out request is dropped rather than wedging the task.
 static DMP_BIAS_SAVE_REPLY: Channel<CriticalSectionRawMutex, bool, 1> = Channel::new();
 
+/// The single-slot, sequence-tagged reply channel shared by the sequenced saves.
+type SaveReply<E> = Channel<CriticalSectionRawMutex, (u32, Result<(), E>), 1>;
+
 /// Reply slot for one in-flight Motor Calibration Curve save.
 ///
 /// Capacity one and one writer match the DMP bias reply: a late answer to a
 /// timed-out request is dropped, and the next save drains it before dispatching
 /// its own command. Each reply carries the save's sequence number so a stale
 /// answer can never be mistaken for the current request.
-static MOTOR_CURVE_SAVE_REPLY: Channel<CriticalSectionRawMutex, (u32, Result<(), &'static str>), 1> = Channel::new();
+static MOTOR_CURVE_SAVE_REPLY: SaveReply<MotorCurveSaveError> = Channel::new();
 
 /// The sequence number of the most recent Motor Calibration Curve save.
 static MOTOR_CURVE_SAVE_SEQ: AtomicU32 = AtomicU32::new(0);
@@ -78,8 +81,7 @@ static MOTOR_CURVE_SAVE_ACTIVE: AtomicU32 = AtomicU32::new(0);
 /// answer to a timed-out request is dropped, and the next save drains it before
 /// dispatching its own command. Each reply carries the save's sequence number so
 /// a stale answer can never be mistaken for the current request.
-static DISTANCE_SCALE_SAVE_REPLY: Channel<CriticalSectionRawMutex, (u32, Result<(), DistanceScaleSaveError>), 1> =
-    Channel::new();
+static DISTANCE_SCALE_SAVE_REPLY: SaveReply<DistanceScaleSaveError> = Channel::new();
 
 /// The sequence number of the most recent Distance Scale save.
 static DISTANCE_SCALE_SAVE_SEQ: AtomicU32 = AtomicU32::new(0);
@@ -98,7 +100,7 @@ static DISTANCE_SCALE_SAVE_ACTIVE: AtomicU32 = AtomicU32::new(0);
 /// to a timed-out request is dropped, and the next save drains it before
 /// dispatching its own command. Each reply carries the save's sequence number so
 /// a stale answer can never be mistaken for the current request.
-static ATTITUDE_ZERO_SAVE_REPLY: Channel<CriticalSectionRawMutex, (u32, Result<(), &'static str>), 1> = Channel::new();
+static ATTITUDE_ZERO_SAVE_REPLY: SaveReply<AttitudeZeroSaveError> = Channel::new();
 
 /// The sequence number of the most recent Attitude Zero save.
 static ATTITUDE_ZERO_SAVE_SEQ: AtomicU32 = AtomicU32::new(0);
@@ -137,6 +139,74 @@ const ATTITUDE_ZERO_SAVE_TIMEOUT_MS: u64 = 5_000;
 /// The record is one atomic `store_item` over the same 4 KB sector, so the bound
 /// and its reasoning match the DMP bias save.
 const DISTANCE_SCALE_SAVE_TIMEOUT_MS: u64 = 5_000;
+
+/// One sequenced calibration save's shared state: sequence counter, active slot,
+/// reply channel, timeout and the error values the handshake returns.
+struct SaveSlot<E: Copy + 'static> {
+    /// The monotonic sequence counter for this save kind.
+    seq_counter: &'static AtomicU32,
+    /// The sequence of the save whose caller is still waiting, or `0` for none.
+    active: &'static AtomicU32,
+    /// The one-slot reply channel for this save kind.
+    reply: &'static SaveReply<E>,
+    /// How long to wait for the flash task's answer, in milliseconds.
+    timeout_ms: u64,
+    /// The error to report when the command could not be enqueued.
+    queue_full: E,
+    /// The error to report when the deadline passes first.
+    timed_out: E,
+    /// The save kind's label for the drop and timeout logs.
+    name: &'static str,
+}
+
+impl<E: Copy + 'static> SaveSlot<E> {
+    /// Allocate a sequence, dispatch through `dispatch`, and wait for the
+    /// matching reply or the timeout.
+    async fn save(self, dispatch: impl FnOnce(u32) -> bool) -> Result<(), E> {
+        let seq = next_save_seq(self.seq_counter);
+        self.active.store(seq, Ordering::Relaxed);
+
+        // A late answer to an earlier request must not be mistaken for this one.
+        while self.reply.try_receive().is_ok() {}
+
+        if !dispatch(seq) {
+            self.active.store(0, Ordering::Relaxed);
+            warn!("{} save dropped — flash command queue full", self.name);
+            return Err(self.queue_full);
+        }
+
+        let deadline = Instant::now() + Duration::from_millis(self.timeout_ms);
+        loop {
+            match select(self.reply.receive(), Timer::at(deadline)).await {
+                Either::First((reply_seq, result)) => {
+                    if reply_seq != seq {
+                        // A stale answer: discard it and keep waiting for ours.
+                        continue;
+                    }
+                    self.active.store(0, Ordering::Relaxed);
+                    return result;
+                }
+                Either::Second(()) => {
+                    self.active.store(0, Ordering::Relaxed);
+                    warn!("{} save timed out after {}ms", self.name, self.timeout_ms);
+                    return Err(self.timed_out);
+                }
+            }
+        }
+    }
+}
+
+/// Allocate a sequence no earlier reply can carry, avoiding zero (the "none"
+/// sentinel for the active slot).
+fn next_save_seq(seq_counter: &'static AtomicU32) -> u32 {
+    let seq = seq_counter.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    if seq == 0 {
+        seq_counter.store(1, Ordering::Relaxed);
+        1
+    } else {
+        seq
+    }
+}
 
 /// The last durable DMP Bias Snapshot, managed by the `flash_storage` task only.
 ///
@@ -217,47 +287,21 @@ pub async fn save_dmp_bias(words: DmpBiasWords) -> bool {
 /// write, [`MotorCurveSaveError::QueueFull`] when the command could not be
 /// enqueued, or [`MotorCurveSaveError::TimedOut`] when the deadline passes first.
 pub async fn save_motor_curve(record: MotorCalibrationRecord) -> Result<(), MotorCurveSaveError> {
-    // Allocate a sequence no earlier reply can carry, avoiding zero (the "none"
-    // sentinel for the active slot).
-    let seq = MOTOR_CURVE_SAVE_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-    let seq = if seq == 0 {
-        MOTOR_CURVE_SAVE_SEQ.store(1, Ordering::Relaxed);
-        1
-    } else {
-        seq
-    };
-    MOTOR_CURVE_SAVE_ACTIVE.store(seq, Ordering::Relaxed);
-
-    // A late answer to an earlier request must not be mistaken for this one.
-    while MOTOR_CURVE_SAVE_REPLY.try_receive().is_ok() {}
-
-    if FLASH_COMMAND_CHANNEL
-        .try_send(FlashCommand::SaveMotorCurve(MotorCalibrationPayload(record), seq))
-        .is_err()
-    {
-        MOTOR_CURVE_SAVE_ACTIVE.store(0, Ordering::Relaxed);
-        warn!("Motor curve save dropped — flash command queue full");
-        return Err(MotorCurveSaveError::QueueFull);
+    SaveSlot {
+        seq_counter: &MOTOR_CURVE_SAVE_SEQ,
+        active: &MOTOR_CURVE_SAVE_ACTIVE,
+        reply: &MOTOR_CURVE_SAVE_REPLY,
+        timeout_ms: MOTOR_CURVE_SAVE_TIMEOUT_MS,
+        queue_full: MotorCurveSaveError::QueueFull,
+        timed_out: MotorCurveSaveError::TimedOut,
+        name: "Motor curve",
     }
-
-    let deadline = Instant::now() + Duration::from_millis(MOTOR_CURVE_SAVE_TIMEOUT_MS);
-    loop {
-        match select(MOTOR_CURVE_SAVE_REPLY.receive(), Timer::at(deadline)).await {
-            Either::First((reply_seq, result)) => {
-                if reply_seq != seq {
-                    // A stale answer: discard it and keep waiting for ours.
-                    continue;
-                }
-                MOTOR_CURVE_SAVE_ACTIVE.store(0, Ordering::Relaxed);
-                return result.map_err(|_| MotorCurveSaveError::WriteFailed);
-            }
-            Either::Second(()) => {
-                MOTOR_CURVE_SAVE_ACTIVE.store(0, Ordering::Relaxed);
-                warn!("Motor curve save timed out after {}ms", MOTOR_CURVE_SAVE_TIMEOUT_MS);
-                return Err(MotorCurveSaveError::TimedOut);
-            }
-        }
-    }
+    .save(|seq| {
+        FLASH_COMMAND_CHANNEL
+            .try_send(FlashCommand::SaveMotorCurve(MotorCalibrationPayload(record), seq))
+            .is_ok()
+    })
+    .await
 }
 
 /// Save an Attitude Zero correction and report what flash did with it.
@@ -286,47 +330,21 @@ pub async fn save_motor_curve(record: MotorCalibrationRecord) -> Result<(), Moto
 /// enqueued, or [`AttitudeZeroSaveError::TimedOut`] when the deadline passes
 /// first.
 pub async fn save_attitude_zero(zero: AttitudeZero) -> Result<(), AttitudeZeroSaveError> {
-    // Allocate a sequence no earlier reply can carry, avoiding zero (the "none"
-    // sentinel for the active slot).
-    let seq = ATTITUDE_ZERO_SAVE_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-    let seq = if seq == 0 {
-        ATTITUDE_ZERO_SAVE_SEQ.store(1, Ordering::Relaxed);
-        1
-    } else {
-        seq
-    };
-    ATTITUDE_ZERO_SAVE_ACTIVE.store(seq, Ordering::Relaxed);
-
-    // A late answer to an earlier request must not be mistaken for this one.
-    while ATTITUDE_ZERO_SAVE_REPLY.try_receive().is_ok() {}
-
-    if FLASH_COMMAND_CHANNEL
-        .try_send(FlashCommand::SaveAttitudeZero(AttitudeZeroPayload(zero), seq))
-        .is_err()
-    {
-        ATTITUDE_ZERO_SAVE_ACTIVE.store(0, Ordering::Relaxed);
-        warn!("Attitude zero save dropped — flash command queue full");
-        return Err(AttitudeZeroSaveError::QueueFull);
+    SaveSlot {
+        seq_counter: &ATTITUDE_ZERO_SAVE_SEQ,
+        active: &ATTITUDE_ZERO_SAVE_ACTIVE,
+        reply: &ATTITUDE_ZERO_SAVE_REPLY,
+        timeout_ms: ATTITUDE_ZERO_SAVE_TIMEOUT_MS,
+        queue_full: AttitudeZeroSaveError::QueueFull,
+        timed_out: AttitudeZeroSaveError::TimedOut,
+        name: "Attitude zero",
     }
-
-    let deadline = Instant::now() + Duration::from_millis(ATTITUDE_ZERO_SAVE_TIMEOUT_MS);
-    loop {
-        match select(ATTITUDE_ZERO_SAVE_REPLY.receive(), Timer::at(deadline)).await {
-            Either::First((reply_seq, result)) => {
-                if reply_seq != seq {
-                    // A stale answer: discard it and keep waiting for ours.
-                    continue;
-                }
-                ATTITUDE_ZERO_SAVE_ACTIVE.store(0, Ordering::Relaxed);
-                return result.map_err(|_| AttitudeZeroSaveError::WriteFailed);
-            }
-            Either::Second(()) => {
-                ATTITUDE_ZERO_SAVE_ACTIVE.store(0, Ordering::Relaxed);
-                warn!("Attitude zero save timed out after {}ms", ATTITUDE_ZERO_SAVE_TIMEOUT_MS);
-                return Err(AttitudeZeroSaveError::TimedOut);
-            }
-        }
-    }
+    .save(|seq| {
+        FLASH_COMMAND_CHANNEL
+            .try_send(FlashCommand::SaveAttitudeZero(AttitudeZeroPayload(zero), seq))
+            .is_ok()
+    })
+    .await
 }
 
 /// Save one direction's Distance Scale and report what flash did with it.
@@ -356,50 +374,21 @@ pub async fn save_attitude_zero(zero: AttitudeZero) -> Result<(), AttitudeZeroSa
 /// could not be enqueued, or [`DistanceScaleSaveError::TimedOut`] when the
 /// deadline passes first.
 pub async fn save_distance_scale(direction: Direction, scale: DistanceScale) -> Result<(), DistanceScaleSaveError> {
-    // Allocate a sequence no earlier reply can carry, avoiding zero (the "none"
-    // sentinel for the active slot).
-    let seq = DISTANCE_SCALE_SAVE_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-    let seq = if seq == 0 {
-        DISTANCE_SCALE_SAVE_SEQ.store(1, Ordering::Relaxed);
-        1
-    } else {
-        seq
-    };
-    DISTANCE_SCALE_SAVE_ACTIVE.store(seq, Ordering::Relaxed);
-
-    // A late answer to an earlier request must not be mistaken for this one.
-    while DISTANCE_SCALE_SAVE_REPLY.try_receive().is_ok() {}
-
-    if FLASH_COMMAND_CHANNEL
-        .try_send(FlashCommand::SaveDistanceScale(direction, scale, seq))
-        .is_err()
-    {
-        DISTANCE_SCALE_SAVE_ACTIVE.store(0, Ordering::Relaxed);
-        warn!("Distance scale save dropped - flash command queue full");
-        return Err(DistanceScaleSaveError::QueueFull);
+    SaveSlot {
+        seq_counter: &DISTANCE_SCALE_SAVE_SEQ,
+        active: &DISTANCE_SCALE_SAVE_ACTIVE,
+        reply: &DISTANCE_SCALE_SAVE_REPLY,
+        timeout_ms: DISTANCE_SCALE_SAVE_TIMEOUT_MS,
+        queue_full: DistanceScaleSaveError::QueueFull,
+        timed_out: DistanceScaleSaveError::TimedOut,
+        name: "Distance scale",
     }
-
-    let deadline = Instant::now() + Duration::from_millis(DISTANCE_SCALE_SAVE_TIMEOUT_MS);
-    loop {
-        match select(DISTANCE_SCALE_SAVE_REPLY.receive(), Timer::at(deadline)).await {
-            Either::First((reply_seq, result)) => {
-                if reply_seq != seq {
-                    // A stale answer: discard it and keep waiting for ours.
-                    continue;
-                }
-                DISTANCE_SCALE_SAVE_ACTIVE.store(0, Ordering::Relaxed);
-                return result;
-            }
-            Either::Second(()) => {
-                DISTANCE_SCALE_SAVE_ACTIVE.store(0, Ordering::Relaxed);
-                warn!(
-                    "Distance scale save timed out after {}ms",
-                    DISTANCE_SCALE_SAVE_TIMEOUT_MS
-                );
-                return Err(DistanceScaleSaveError::TimedOut);
-            }
-        }
-    }
+    .save(|seq| {
+        FLASH_COMMAND_CHANNEL
+            .try_send(FlashCommand::SaveDistanceScale(direction, scale, seq))
+            .is_ok()
+    })
+    .await
 }
 
 /// Why [`save_distance_scale`] did not confirm the write.
@@ -411,7 +400,8 @@ pub enum DistanceScaleSaveError {
     WriteFailed,
     /// The existing Motor Calibration record could not be read.
     ReadFailed,
-    /// The task did not answer before [`DISTANCE_SCALE_SAVE_TIMEOUT_MS`].
+    /// The task did not answer before [`DISTANCE_SCALE_SAVE_TIMEOUT_MS`]; the
+    /// dispatched write may still land, so a reboot may load the new scale.
     TimedOut,
 }
 
@@ -849,14 +839,6 @@ async fn publish_loaded_record(record: Option<&MotorCalibrationRecord>) {
     }
 }
 
-/// The operator label for a model direction in a log line.
-const fn direction_label(direction: Direction) -> &'static str {
-    match direction {
-        Direction::Forward => "Forward",
-        Direction::Reverse => "Reverse",
-    }
-}
-
 /// Publish the motor and distance summary parts for `record`, or clear them.
 ///
 async fn publish_motor_summary(record: Option<&MotorCalibrationRecord>) {
@@ -1155,7 +1137,7 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                         // wedging the task; the caller then reports its bounded
                         // timeout.
                         if MOTOR_CURVE_SAVE_REPLY
-                            .try_send((seq, Err("flash write failed")))
+                            .try_send((seq, Err(MotorCurveSaveError::WriteFailed)))
                             .is_err()
                         {
                             warn!("Motor curve save result dropped — no waiter");
@@ -1167,7 +1149,7 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
             FlashCommand::SaveDistanceScale(direction, scale, seq) => {
                 info!(
                     "Saving {} distance calibration ({} counts/cm)...",
-                    direction_label(direction),
+                    direction.label(),
                     scale.counts_per_cm()
                 );
 
@@ -1258,7 +1240,7 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                         // than wedging the task; the caller reports its bounded
                         // timeout.
                         if ATTITUDE_ZERO_SAVE_REPLY
-                            .try_send((seq, Err("flash write failed")))
+                            .try_send((seq, Err(AttitudeZeroSaveError::WriteFailed)))
                             .is_err()
                         {
                             warn!("Attitude zero save result dropped — no waiter");

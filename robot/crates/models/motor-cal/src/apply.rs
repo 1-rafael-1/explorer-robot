@@ -58,11 +58,7 @@ pub fn resolve_track_speed(
     };
     let per_mille = curve.map_or_else(
         || u16::from(magnitude) * 10,
-        |curve| {
-            curve
-                .resolve_with_trim(track, direction, magnitude, trim.trim(direction))
-                .per_mille()
-        },
+        |curve| curve.resolve_with_trim(track, direction, magnitude, trim).per_mille(),
     );
 
     let promised = i32::from(per_mille);

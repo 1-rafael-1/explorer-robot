@@ -258,8 +258,8 @@ basic-motor: corrected-mean Forward 40% div=1.06
 basic-motor: corrected low-power Forward 1.64% (informational, below 30%)
 basic-motor: all-leg-mean 40% div=2.40
 basic-motor: all-leg low-power 2.00% (informational, below 30%)
-basic-motor: corrected max=1.6
-basic-motor: all-leg max=2.4
+basic-motor: corrected max=1.6 Forward 90%
+basic-motor: all-leg max=2.4 Reverse 80%
 ```
 
 `div` on a corrected pair is the **Track Divergence**: `|L − R| / min(L, R)` in
@@ -267,9 +267,12 @@ percent. `all-leg-mean` is the **All-Leg Divergence**: `(max − min) / min` ove
 the four corrected Test Leg counts at that Power Step. The `corrected-mean` and
 `all-leg-mean` values are the per-point means of the two passes; `corrected max`
 is the highest gated Track Divergence mean and `all-leg max` the highest gated
-All-Leg Divergence mean (30–100 %). The 20 % means are information only. The
-Result Report footer carries `Corr max` and `All-leg max` lines; incomplete
-repeats render `--` for the affected line.
+All-Leg Divergence mean (30–100 %), each logged with its direction and power.
+For All-Leg Divergence the direction is the direction of the slowest Test Leg at
+that Power Step, using each leg's mean count across the repeats (ties resolve in
+left-forward, left-reverse, right-forward, right-reverse order). The 20 % means
+are information only. The Result Report footer carries `Corr max` and
+`All-leg max` lines; incomplete repeats render `--` for the affected line.
 
 Correction factors are displayed with the stored per-mille resolution, e.g.
 `0.970` or `1.000`, never rounded to hundredths like `0.97`.
@@ -331,7 +334,8 @@ repeat's four corrected Test Leg counts give an All-Leg Divergence
 `(max − min) / min`; the two passes are averaged per point. The worst gated
 Track Divergence mean (30–100 %) appears in the Result Report footer as
 `Corr max 1.6% Fwd 90%`, and the worst gated All-Leg Divergence mean as
-`All-leg max 2.1% 80%`. The 20 % band is informational for both; the `Raw spread`
+`All-leg max 2.1% Fwd 80%`, where the direction is that of the slowest Test Leg
+at the worst gated Power Step. The 20 % band is informational for both; the `Raw spread`
 line is the raw four-leg spread at 100 % and includes forward-versus-reverse, so
 it is not the calibration error. The automated bench regression
 (`bench_motor_measure`) applies the same motor-only curve path and gates PASS at
@@ -394,7 +398,11 @@ commit saves only that direction's scale and measured flag
 with flash confirmation, preserving the motor curve, run id and the other
 direction. Each holds a Result Report with the direction, counts, measured cm,
 counts/cm, counts/rev and saved/not-saved status; cancelling restores only that
-direction's previous scale. An unmeasured direction stays nominal and reports
+direction's previous scale. A save timeout leaves the runtime applied scale
+unchanged and reports `Unconfirmed: save timed out`, but the dispatched flash
+write may still complete, so a reboot may load the new scale; only queue-full,
+write-failed and read-failed answers prove nothing was written. An unmeasured
+direction stays nominal and reports
 Missing, and the overall Distance calibration reports Loaded only when both
 directions are measured. `Distance Fwd` keeps wire id `0x0004`; `Distance Rev`
 adds `0x0010`.
@@ -431,6 +439,14 @@ The final line is exactly one of:
 bench-precision: max=2.41 all-leg=1.80 PASS
 bench-precision: max=8.40 all-leg=11.20 FAIL
 ```
+
+Before the final line the regression logs the worst gated All-Leg Divergence
+with its direction and power, e.g.
+`bench-precision: all-leg max=1.80 dir=Forward p=80`, or
+`bench-precision: all-leg max=100 (incomplete)` when a gated point was missing;
+the direction uses the slowest Test Leg's mean counts across the repeats with the
+same `LEG_ORDER` tie-break as the Basic Motor Test. The final `max=` line's format
+is unchanged.
 
 Pass requires **both `max` and `all-leg` < 5.0 % at 30–90 %; 20 % is
 informational.** The measure-phase boot loads the v5 curve saved by phase 1, so

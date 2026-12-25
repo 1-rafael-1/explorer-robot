@@ -43,7 +43,7 @@ use defmt::{error, info};
 use embassy_executor::Spawner;
 use motor_cal::{
     Curve, Direction, POWER_STEP_PERCENTS, POWER_STEPS, PointResult, TEST_LEGS, TestLeg, Track, VERIFICATION_MIN_POWER,
-    VERIFICATION_REPEATS, Verification,
+    VERIFICATION_REPEATS, Verification, complete_leg_counts,
 };
 use touch_ui::{BasicMotorReadout, BasicMotorSummaryBuilder, CorrectedCheck, CorrectedMax, Correction, StepIndex};
 
@@ -166,7 +166,7 @@ async fn basic_motor_test_task(claim: Claim) {
             sink.finish_pass();
             progress = progress.after(motor_sweep::TOTAL_STEPS);
         }
-        finish_verification(verification)
+        finish_verification(&verification)
     } else {
         info!("basic-motor: no curve; corrected verification skipped");
         CorrectedCheck::NoCurve
@@ -353,15 +353,8 @@ impl CorrectedSink<'_> {
                 self.legs[TestLeg::new(Track::Right, Direction::Forward).index()][step_index],
                 self.legs[TestLeg::new(Track::Right, Direction::Reverse).index()][step_index],
             ];
-            if let [
-                Some(left_forward),
-                Some(left_reverse),
-                Some(right_forward),
-                Some(right_reverse),
-            ] = counts
-            {
-                self.verification
-                    .record_all_legs(power, [left_forward, left_reverse, right_forward, right_reverse]);
+            if let Some(counts) = complete_leg_counts(counts) {
+                self.verification.record_all_legs(power, counts);
             }
         }
     }
@@ -373,7 +366,7 @@ impl CorrectedSink<'_> {
 /// a point measured once cannot become the headline. Missing gated points are
 /// logged so an incomplete verification is visible in the bench log as well as
 /// the `--` footer.
-fn finish_verification(verification: Verification) -> CorrectedCheck {
+fn finish_verification(verification: &Verification) -> CorrectedCheck {
     let report = verification.finish();
 
     for direction in motor_sweep::DIRECTIONS {
@@ -383,22 +376,18 @@ fn finish_verification(verification: Verification) -> CorrectedCheck {
             if let Some(mean) = mean {
                 info!(
                     "basic-motor: corrected-mean {=str} {=u8}% div={=f32}",
-                    motor_sweep::direction_label(direction),
+                    direction.label(),
                     power,
                     mean
                 );
             } else if power >= VERIFICATION_MIN_POWER {
-                info!(
-                    "basic-motor: corrected missing {=str} {=u8}%",
-                    motor_sweep::direction_label(direction),
-                    power
-                );
+                info!("basic-motor: corrected missing {=str} {=u8}%", direction.label(), power);
             }
         }
         if let Some(mean) = report.low_power_means[direction_index] {
             info!(
                 "basic-motor: corrected low-power {=str} {=f32}% (informational, below {=u8}%)",
-                motor_sweep::direction_label(direction),
+                direction.label(),
                 mean,
                 VERIFICATION_MIN_POWER
             );
@@ -430,16 +419,27 @@ fn finish_verification(verification: Verification) -> CorrectedCheck {
         return CorrectedCheck::Unavailable;
     };
 
-    info!("basic-motor: corrected max={=f32}", f32::from(max.tenths) / 10.0);
+    info!(
+        "basic-motor: corrected max={=f32} {=str} {=u8}%",
+        f32::from(max.tenths) / 10.0,
+        max.direction.label(),
+        max.power
+    );
     let all_leg = report.all_leg_max.map_or_else(
         || {
             info!("basic-motor: all-leg max unavailable");
             None
         },
         |all_leg| {
-            info!("basic-motor: all-leg max={=f32}", f32::from(all_leg.tenths) / 10.0);
+            info!(
+                "basic-motor: all-leg max={=f32} {=str} {=u8}%",
+                f32::from(all_leg.tenths) / 10.0,
+                all_leg.direction.label(),
+                all_leg.power
+            );
             Some(touch_ui::AllLegMax {
                 tenths: all_leg.tenths,
+                direction: motor_sweep::ui_direction(all_leg.direction),
                 power: all_leg.power,
             })
         },
@@ -498,7 +498,7 @@ impl SweepSink for CorrectedSink<'_> {
                 if let Some(divergence) = motor_cal::divergence_percent(left_count, right_count) {
                     info!(
                         "basic-motor: corrected {=str} {=u8}% L={=u16} R={=u16} div={=f32}",
-                        motor_sweep::direction_label(step.direction),
+                        step.direction.label(),
                         step.power,
                         left_count,
                         right_count,
@@ -509,7 +509,7 @@ impl SweepSink for CorrectedSink<'_> {
                 } else {
                     info!(
                         "basic-motor: corrected {=str} {=u8}% L={=u16} R={=u16} no counts",
-                        motor_sweep::direction_label(step.direction),
+                        step.direction.label(),
                         step.power,
                         left_count,
                         right_count
@@ -518,14 +518,14 @@ impl SweepSink for CorrectedSink<'_> {
             } else {
                 info!(
                     "basic-motor: corrected {=str} {=u8}% invalid",
-                    motor_sweep::direction_label(step.direction),
+                    step.direction.label(),
                     step.power
                 );
             }
         } else {
             info!(
                 "basic-motor: corrected {=str} {=u8}% invalid: no sustained motion",
-                motor_sweep::direction_label(step.direction),
+                step.direction.label(),
                 step.power
             );
         }
