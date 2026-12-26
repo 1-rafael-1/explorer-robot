@@ -54,9 +54,20 @@
 //! before it reaches the pins. The stage owns the Motor Inrush Guard and a
 //! Latched Stop, and every command path — `SetTracks`, `SetTracksRaw`,
 //! `BrakeAll`, `CoastAll` and `SetAllDriversEnable` — calls the stage and writes
-//! the shaped pair it returns. The stage holds logical per-mille, so the left
-//! inversion is applied only at the hardware write, through one `hardware_duty`
-//! helper that both the log's hardware duty and the pins use.
+//! the shaped pair it returns. The stage holds logical per-mille; the pure
+//! `electrical_output` mapping in `motor-output-stage` applies the left-motor
+//! inversion from the adapter's `LEFT_MOTOR_INVERTED` polarity and maps each
+//! shaped output to an H-bridge `DirectionState` and a per-mille PWM duty. The
+//! task remains the thin hardware writer: it writes that direction state and
+//! duty to the pins.
+//!
+//! A `ShortBrake` output writes both TB6612FNG direction pins high and full 1000
+//! per-mille PWM duty. On the TB6612FNG, PWM low puts the outputs in
+//! high-impedance Stop even when both direction pins are high, so a real Short
+//! Brake needs PWM high. That full duty is the H-bridge enable for the short, not
+//! a motor-speed command: the electrical mapping produces it after the stage and
+//! voltage compensation never scales it. Normal Forward/Reverse duties remain
+//! voltage-compensated in `resolve_track_speed` before the stage.
 //!
 //! The guard shapes every upward change at the Duty Slew Limit (4 per-mille/ms);
 //! a same-sign decrease and a zero target apply at once; a direction change
@@ -72,6 +83,19 @@
 //! always writes the stage's output, but a latched stop cannot be undone by a
 //! tick. A later `SetTracks`/`SetTracksRaw` clears the latch and starts a fresh
 //! ramp from zero.
+//!
+//! # Hardware write order
+//!
+//! `write_track` chooses the pin/PWM order from the new electrical state. A new
+//! `ShortBrake` sets the direction pins first and full PWM second, so the pins
+//! can only move into the both-high short state before the enable is raised. A
+//! new `Coast`, `Forward` or `Reverse` sets PWM first and the direction pins
+//! second. Setting PWM first matters when leaving `ShortBrake`: the pin writes
+//! are sequential, so a pin transition can pass through a driving state (for
+//! example both-high to both-low passes through `Reverse`), and the PWM must
+//! already be at the new duty or zero before that happens. The target duty is
+//! therefore in place before any driving pin change, and leaving a stop never
+//! briefly applies full Short Brake PWM in a driving direction.
 //!
 //! # Architecture
 //!
@@ -100,7 +124,7 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channe
 use embassy_time::{Duration, Instant, Ticker, Timer};
 use motor_cal::{Curve, DirectionSpeedTrim, Track as CurveTrack, resolve_track_speed};
 use motor_inrush_guard::TrackOutput;
-use motor_output_stage::{MotorOutputStage, StopKind};
+use motor_output_stage::{DirectionState, MotorOutputStage, StopKind, Track as OutputTrack, electrical_output};
 
 use crate::system::state::{calibration, motion, power};
 
@@ -145,19 +169,6 @@ pub enum Track {
     Right,
 }
 
-/// Motor direction states for the TB6612FNG.
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Format)]
-pub enum MotorDirection {
-    /// Hardware forward direction pin.
-    Forward,
-    /// Hardware backward direction pin; the drive vocabulary calls this `Reverse`.
-    Backward,
-    /// Both direction pins low (freewheel).
-    Coast,
-    /// Both direction pins high (electrical brake).
-    Brake,
-}
-
 /// Motor control commands.
 ///
 /// `SetTracks` is the primary calibrated command for normal operation: the
@@ -187,7 +198,7 @@ pub enum MotorCommand {
     /// drivetrain, not the loaded curve it is about to replace.
     SetTracksRaw { left_speed: i8, right_speed: i8 },
 
-    /// Brake all motors (emergency stop).
+    /// Short-brake all motors (emergency stop).
     BrakeAll,
 
     /// Coast all motors (freewheeling).
@@ -207,21 +218,22 @@ struct MotorPins<'a> {
 }
 
 impl MotorPins<'_> {
-    fn set_direction(&mut self, direction: MotorDirection) {
+    /// Write the TB6612FNG direction pins for one electrical direction state.
+    fn set_direction(&mut self, direction: DirectionState) {
         match direction {
-            MotorDirection::Forward => {
+            DirectionState::Forward => {
                 self.forward.set_high();
                 self.backward.set_low();
             }
-            MotorDirection::Backward => {
+            DirectionState::Reverse => {
                 self.forward.set_low();
                 self.backward.set_high();
             }
-            MotorDirection::Coast => {
+            DirectionState::Coast => {
                 self.forward.set_low();
                 self.backward.set_low();
             }
-            MotorDirection::Brake => {
+            DirectionState::ShortBrake => {
                 self.forward.set_high();
                 self.backward.set_high();
             }
@@ -236,12 +248,13 @@ struct PwmChannels {
 }
 
 impl PwmChannels {
-    fn set_speed(&mut self, track: Track, speed: i16) {
+    /// Write one track's PWM duty in per-mille.
+    fn set_duty(&mut self, track: Track, duty_per_mille: u16) {
         let pwm = match track {
             Track::Left => &mut self.left,
             Track::Right => &mut self.right,
         };
-        let _ = pwm.set_duty_cycle_fraction(speed.unsigned_abs(), 1000);
+        let _ = pwm.set_duty_cycle_fraction(duty_per_mille, 1000);
     }
 }
 
@@ -258,25 +271,29 @@ struct Outputs<'a> {
 impl Outputs<'_> {
     /// Write one track's **Shaped Track Output** to the hardware.
     ///
-    /// A braking track is written as `Brake` with zero duty. Otherwise the
-    /// logical duty is inverted for the left motor by [`hardware_duty`], the
-    /// direction follows the hardware duty and a zero duty keeps the existing
-    /// `Coast` mapping. The left inversion is applied here, after the stage, so
-    /// everything above this write stays logical.
+    /// The pure [`electrical_output`] mapping applies the left-motor inversion
+    /// from the adapter's polarity and resolves the direction state and PWM
+    /// duty, so everything above this write stays logical. The direction pins
+    /// and PWM are written in the order that keeps a transition safe:
+    /// `ShortBrake` sets the direction pins first, while `Coast`, `Forward` and
+    /// `Reverse` set PWM first. Setting PWM first means a sequential pin change
+    /// that passes through a driving state (for example both-high to both-low
+    /// passes through `Reverse`) cannot apply the old Short Brake full duty in
+    /// that direction.
     fn write_track(&mut self, track: Track, output: TrackOutput) {
-        let pins = match track {
-            Track::Left => &mut self.left,
-            Track::Right => &mut self.right,
+        let (output_track, pins) = match track {
+            Track::Left => (OutputTrack::Left, &mut self.left),
+            Track::Right => (OutputTrack::Right, &mut self.right),
         };
-        match output {
-            TrackOutput::Brake => {
-                pins.set_direction(MotorDirection::Brake);
-                self.pwm.set_speed(track, 0);
+        let electrical = electrical_output(output, output_track, LEFT_MOTOR_INVERTED);
+        match electrical.direction {
+            DirectionState::ShortBrake => {
+                pins.set_direction(electrical.direction);
+                self.pwm.set_duty(track, electrical.duty_per_mille);
             }
-            TrackOutput::Duty(logical) => {
-                let hardware = hardware_duty(track, logical);
-                pins.set_direction(speed_to_direction(hardware));
-                self.pwm.set_speed(track, hardware);
+            DirectionState::Coast | DirectionState::Forward | DirectionState::Reverse => {
+                self.pwm.set_duty(track, electrical.duty_per_mille);
+                pins.set_direction(electrical.direction);
             }
         }
     }
@@ -289,26 +306,6 @@ impl Outputs<'_> {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────
-
-/// The hardware duty for a track: the left motor's leads are reversed, so its
-/// hardware output is the negation of the logical duty. Everything above this
-/// helper stays logical.
-const fn hardware_duty(track: Track, logical_per_mille: i16) -> i16 {
-    if LEFT_MOTOR_INVERTED && matches!(track, Track::Left) {
-        -logical_per_mille
-    } else {
-        logical_per_mille
-    }
-}
-
-/// Convert speed value to motor direction.
-const fn speed_to_direction(speed: i16) -> MotorDirection {
-    match speed {
-        s if s > 0 => MotorDirection::Forward,
-        s if s < 0 => MotorDirection::Backward,
-        _ => MotorDirection::Coast,
-    }
-}
 
 /// Minimum time between the motors becoming idle and a rail sample being
 /// trusted, so a sample taken while the rail is still recovering is rejected.
@@ -410,15 +407,16 @@ async fn process_set_tracks(
     let final_right = resolve_track_speed(curve.as_ref(), CurveTrack::Right, right, trim, voltage_comp);
 
     // The left leads are reversed relative to the right, so the physical output is
-    // the negation of the logically resolved command. The log's hardware duty uses
-    // the same `hardware_duty` helper as the hardware write, so the two cannot
-    // disagree; the stage keeps the logical duty.
+    // the negation of the logically resolved command. The log's hardware duty goes
+    // through the same pure electrical mapping as the hardware write, so the two
+    // cannot disagree; the stage keeps the logical duty.
     #[cfg(any(
         feature = "telemetry_logs",
         feature = "bench_motor_calibrate",
         feature = "bench_motor_measure"
     ))]
-    let hardware_left = hardware_duty(Track::Left, final_left);
+    let hardware_left = electrical_output(TrackOutput::Duty(final_left), OutputTrack::Left, LEFT_MOTOR_INVERTED)
+        .signed_duty_per_mille();
 
     #[cfg(feature = "telemetry_logs")]
     info!(

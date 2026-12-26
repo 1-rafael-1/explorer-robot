@@ -242,7 +242,7 @@ The `drive` module tree owns all motion control. Commands flow through a thin di
 
 - **Motor Inrush Guard** — The motor driver's open-loop shaping of applied duty: every upward change is a **Start Ramp** at the **Duty Slew Limit**, except a **Correction Step**, which bypasses it, and every direction change is a **Reversal Sequence**, so a start cannot reproduce the resistance-limited inrush. It bounds the trajectory, not the current under a true stall.
   _Avoid_: soft start, current limiter
-- **Motor Output Stage** — The motor driver's pure output state for both tracks: it owns the **Motor Inrush Guard**, the **Latched Stop** and the caller-supplied elapsed advance, and returns one **Shaped Track Output** per track. The driver task adapts it to the command channel, voltage compensation, motion state and pins.
+- **Motor Output Stage** — The motor driver's pure output state for both tracks: it owns the **Motor Inrush Guard**, the **Latched Stop** and the caller-supplied elapsed advance, returns one **Shaped Track Output** per track, and exposes the pure electrical-output mapping from a shaped output to a TB6612FNG direction state and per-mille PWM duty (left-motor inversion applied from the adapter's polarity; a **Short Brake** maps to full PWM duty because PWM low is high-impedance Stop). The driver task adapts it to the command channel, voltage compensation, motion state and pins.
   _Avoid_: motor controller, output controller, driver state
 - **Shaped Track Output** — One track's output from the **Motor Output Stage**: either a signed duty or a **Short Brake**. A caller cannot observe a duty while the track is braking.
   _Avoid_: applied duty, track command

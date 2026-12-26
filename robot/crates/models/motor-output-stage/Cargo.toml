@@ -20,3 +20,7 @@ std = []
 [[test]]
 name = "stage"
 required-features = ["std"]
+
+[[test]]
+name = "electrical"
+required-features = ["std"]
