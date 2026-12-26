@@ -242,7 +242,7 @@ The `drive` module tree owns all motion control. Commands flow through a thin di
 
 - **Motor Inrush Guard** — The motor driver's open-loop shaping of applied duty: every upward change is a **Start Ramp** at the **Duty Slew Limit**, except a **Correction Step**, which bypasses it, and every direction change is a **Reversal Sequence**, so a start cannot reproduce the resistance-limited inrush. It bounds the trajectory, not the current under a true stall.
   _Avoid_: soft start, current limiter
-- **Motor Output Stage** — The motor driver's pure output state for both tracks: it owns the **Motor Inrush Guard**, the **Latched Stop** and the caller-supplied elapsed advance, returns one **Shaped Track Output** per track, and exposes the pure electrical-output mapping from a shaped output to a TB6612FNG direction state and per-mille PWM duty (left-motor inversion applied from the adapter's polarity; a **Short Brake** maps to full PWM duty because PWM low is high-impedance Stop). The driver task adapts it to the command channel, voltage compensation, motion state and pins.
+- **Motor Output Stage** — The motor driver's pure output state for both tracks: it owns the **Motor Inrush Guard**, the **Latched Stop** and the caller-supplied elapsed advance, returns one **Shaped Track Output** per track, and exposes an explicit guard-bypassing **Correction Step** operation that applies requested logical duties immediately without a **Start Ramp** while ordinary `set_targets` commands stay guard-shaped. It also exposes the pure electrical-output mapping from a shaped output to a TB6612FNG direction state and per-mille PWM duty (left-motor inversion applied from the adapter's polarity; a **Short Brake** maps to full PWM duty because PWM low is high-impedance Stop). The driver task adapts it to the command channel, voltage compensation, motion state and pins.
   _Avoid_: motor controller, output controller, driver state
 - **Shaped Track Output** — One track's output from the **Motor Output Stage**: either a signed duty or a **Short Brake**. A caller cannot observe a duty while the track is braking.
   _Avoid_: applied duty, track command
@@ -252,7 +252,7 @@ The `drive` module tree owns all motion control. Commands flow through a thin di
   _Avoid_: ramp rate, slope
 - **Reversal Sequence** — The motor driver's ordered handling of a commanded direction change: **Short Brake**, hold until the motor has stopped, then **Start Ramp** in the new direction.
   _Avoid_: brake-and-reverse, plugging
-- **Latched Stop** — A **Short Brake** or **Coast** commanded by a safety path that the **Motor Output Stage** holds until a later `SetTracks` or `SetTracksRaw` clears it; a shaping tick cannot undo it.
+- **Latched Stop** — A **Short Brake** or **Coast** commanded by a safety path that the **Motor Output Stage** holds until a later track command (`SetTracks`, `SetTracksMotorOnly`, `SetTracksRaw` or a **Correction Step**) clears it; a shaping tick cannot undo it.
   _Avoid_: emergency stop (that is the interrupt), hard stop
 - **Short Brake** — The motor driver state that electrically shorts both motor terminals to resist rotation. It is the brake a **Latched Stop** or **Reversal Sequence** uses; distinct from **Coast**.
   _Avoid_: electrical brake, hard stop
@@ -271,7 +271,7 @@ The `drive` module tree owns all motion control. Commands flow through a thin di
   _Avoid_: coarse stop, hard stop
 - **Fine Correction** — The Rotate Exact phase after the **Undershoot Handoff** that closes the remaining heading gap with **Correction Steps** and accepts convergence only at **Braked Rest**.
   _Avoid_: correction pulses, pulse correction
-- **Correction Step** — One short in-place rotation burst issued from rest in **Fine Correction** at a reliable breakaway effort, ended when the **Predicted Rest** reaches the step's heading target, with motion onset as the minimum trigger. It bypasses the **Motor Inrush Guard**.
+- **Correction Step** — One short in-place rotation burst issued from rest in **Fine Correction** at a reliable breakaway effort, ended when the **Predicted Rest** reaches the step's heading target, with motion onset as the minimum trigger. It bypasses the **Motor Inrush Guard** through a dedicated action and motor command that ordinary `SetTracks*` commands cannot reach.
   _Avoid_: pulse, micro-pulse
 - **Predicted Rest** — The heading the robot is expected to come to rest at if it brakes now, estimated from the current yaw rate and the observed stop behaviour; used to time the **Undershoot Handoff** and the end of a **Correction Step**.
   _Avoid_: predicted stop, stopping point

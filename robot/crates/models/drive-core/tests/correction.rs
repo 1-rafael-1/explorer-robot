@@ -92,7 +92,10 @@ fn run(
         match step.action {
             IntentAction::WaitUntil { deadline_ms } => now_ms = deadline_ms,
             IntentAction::Finished => return (actions, now_ms),
-            IntentAction::SetTracks { .. } | IntentAction::BrakeAll | IntentAction::CoastAll => {}
+            IntentAction::SetTracks { .. }
+            | IntentAction::CorrectionStep { .. }
+            | IntentAction::BrakeAll
+            | IntentAction::CoastAll => {}
         }
         assert!(actions.len() < 5_000, "intent did not reach Finished");
     }
@@ -178,20 +181,30 @@ fn assert_failed(
     }
 }
 
-/// The non-zero `SetTracks` commands: the turn ramps and the correction pulses.
+/// The non-zero track commands: the turn ramps (`SetTracks`) and the correction
+/// steps (`CorrectionStep`).
 fn pulses(actions: &[IntentAction]) -> Vec<(i8, i8)> {
     actions
         .iter()
         .filter_map(|action| match action {
-            IntentAction::SetTracks { left, right } if *left != 0 || *right != 0 => Some((*left, *right)),
+            IntentAction::SetTracks { left, right } | IntentAction::CorrectionStep { left, right }
+                if *left != 0 || *right != 0 =>
+            {
+                Some((*left, *right))
+            }
             _ => None,
         })
         .collect()
 }
 
-/// The action the adapter stops on.
+/// An ordinary calibrated track command.
 const fn tracks(left: i8, right: i8) -> IntentAction {
     IntentAction::SetTracks { left, right }
+}
+
+/// The guard-bypassing correction action Fine Correction emits.
+const fn correction_step(left: i8, right: i8) -> IntentAction {
+    IntentAction::CorrectionStep { left, right }
 }
 
 /// A `WaitUntil` action.
@@ -288,7 +301,7 @@ fn convergence_mid_pulse_stops_settles_and_finishes() {
     expected.extend(rest_waits(1_040));
     // 10° of error: round(10 × 6) = 60, clamped to the 60 start speed.
     expected.extend([
-        tracks(60, -60),
+        correction_step(60, -60),
         wait(1_245),
         wait(1_250),
         wait(1_255),
@@ -324,7 +337,7 @@ fn mid_pulse_convergence_that_leaves_tolerance_continues_correction() {
     let mut expected = vec![tracks(0, 0), wait(1_020), tracks(60, -60), wait(1_040), BRAKE];
     expected.extend(rest_waits(1_040));
     expected.extend([
-        tracks(60, -60),
+        correction_step(60, -60),
         wait(1_245),
         wait(1_250),
         wait(1_255),
@@ -335,7 +348,7 @@ fn mid_pulse_convergence_that_leaves_tolerance_continues_correction() {
     // 1° reversal at iteration 1: 60 − 2 = 58 from the ladder, clamped to the
     // 50 floor, and the error sign flips the direction.
     expected.extend([
-        tracks(-50, 50),
+        correction_step(-50, 50),
         wait(1_465),
         wait(1_470),
         wait(1_475),
@@ -367,7 +380,7 @@ fn convergence_after_the_post_pulse_rest_check_finishes_without_another_brake() 
     let mut expected = vec![tracks(0, 0), wait(1_020), tracks(60, -60), wait(1_040), BRAKE];
     expected.extend(rest_waits(1_040));
     expected.extend([
-        tracks(60, -60),
+        correction_step(60, -60),
         wait(1_245),
         // −90.6° is a sign flip: the overshoot brakes the pulse.
         wait(1_250),
@@ -397,6 +410,23 @@ fn a_missing_rest_sample_fails_with_correction_timeout() {
 }
 
 // ── Torque ladder, timeout and overshoot ──────────────────────────────────────
+
+#[test]
+fn fine_correction_emits_correction_steps_not_set_tracks() {
+    // The turn itself uses ordinary SetTracks commands; the correction pulse is
+    // the dedicated CorrectionStep action.
+    let samples = &[(1_020, 0.0), (1_040, -90.0), (1_090, -80.0), (1_260, -90.1)];
+    let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
+    let (actions, _finished_at) = run(&mut intent, START_MS, holding(samples));
+
+    let correction_actions: Vec<IntentAction> = actions
+        .iter()
+        .copied()
+        .filter(|action| matches!(action, IntentAction::CorrectionStep { .. }))
+        .collect();
+    assert_eq!(correction_actions, vec![correction_step(60, -60)]);
+    assert!(actions.contains(&tracks(60, -60)));
+}
 
 #[test]
 fn the_torque_ladder_steps_down_each_iteration() {

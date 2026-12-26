@@ -18,10 +18,11 @@
 //! # Policy
 //!
 //! Every stop is an active [`IntentAction::BrakeAll`] (the adapter's Latched
-//! Stop), never a zero `SetTracks` coast; a later pulse `SetTracks` clears the
-//! brake latch. The 50 % breakaway floor is kept because the assembled robot
-//! needs it to move reliably, and braking removes the freewheel coast that
-//! otherwise carried a pulse past the target.
+//! Stop), never a zero `SetTracks` coast; a later pulse [`IntentAction::CorrectionStep`]
+//! clears the brake latch and bypasses the **Motor Inrush Guard**. The 50 %
+//! breakaway floor is kept because the assembled robot needs it to move
+//! reliably, and braking removes the freewheel coast that otherwise carried a
+//! pulse past the target.
 //!
 //! 1. **Braked rest check** — after the stationary turn brakes (and after every
 //!    pulse stops), poll fresh yaw samples every [`REST_POLL_MS`]. The robot is
@@ -67,9 +68,9 @@ const REST_WINDOW_MS: u64 = 150;
 /// Starting speed for the first pulse (0-100 %).
 ///
 /// The assembled robot needs at least 50 % to break away reliably; earlier
-/// 25–35 % pulses clicked without moving and exhausted the correction. The
-/// motor driver's Motor Inrush Guard still shapes each pulse like any other
-/// start from rest (ADR-0060). This speed and `ITER_TIMEOUT_MS` are retuned
+/// 25–35 % pulses clicked without moving and exhausted the correction. Each
+/// pulse is a **Correction Step** that bypasses the Motor Inrush Guard through
+/// its dedicated action (ADR-0067). This speed and `ITER_TIMEOUT_MS` are retuned
 /// only if the iteration count or a pulse timeout degrades as a result.
 const SPEED_START: u8 = 60;
 /// Speed reduction per iteration.
@@ -240,7 +241,7 @@ impl Correction {
                         deadline_ms: obs.now_ms.saturating_add(ITER_TIMEOUT_MS),
                         sign,
                     };
-                    return IntentAction::SetTracks { left, right };
+                    return IntentAction::CorrectionStep { left, right };
                 }
                 Phase::Pulse { deadline_ms, sign } => {
                     if obs.now_ms > deadline_ms {

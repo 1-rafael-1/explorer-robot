@@ -202,6 +202,18 @@ pub enum IntentAction {
         /// Right track speed.
         right: i8,
     },
+    /// Command a guard-bypassing **Correction Step** on both tracks (-100 to +100).
+    ///
+    /// Unlike [`SetTracks`](Self::SetTracks), the adapter routes this through the
+    /// dedicated correction-step motor command, which reaches the Motor Output
+    /// Stage's unshaped operation without a **Start Ramp**. Only Fine Correction
+    /// emits it.
+    CorrectionStep {
+        /// Left track speed.
+        left: i8,
+        /// Right track speed.
+        right: i8,
+    },
     /// Brake both tracks electrically.
     BrakeAll,
     /// Let both tracks freewheel.
@@ -336,9 +348,11 @@ pub struct Trace {
     pub achieved_right_revs: f32,
     /// Signed heading error versus the reference yaw, in degrees, when available.
     pub heading_error_deg: Option<f32>,
-    /// Left track speed when the action is `SetTracks`.
+    /// Left track speed when the action carries track speeds (`SetTracks` or
+    /// `CorrectionStep`).
     pub left: Option<i8>,
-    /// Right track speed when the action is `SetTracks`.
+    /// Right track speed when the action carries track speeds (`SetTracks` or
+    /// `CorrectionStep`).
     pub right: Option<i8>,
     /// Absolute deadline when the action is `WaitUntil`.
     pub deadline_ms: Option<u64>,

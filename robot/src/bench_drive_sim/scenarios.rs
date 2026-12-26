@@ -220,7 +220,8 @@ pub(super) const SCENARIOS: &[Scenario] = &[
 struct RunResult {
     /// The first [`ACTION_PREFIX`] actions, for sequence assertions.
     actions: Vec<IntentAction, ACTION_PREFIX>,
-    /// Every non-zero `SetTracks`, in order: the turn ramps and correction pulses.
+    /// Every non-zero track command (`SetTracks` or `CorrectionStep`), in order:
+    /// the turn ramps and correction steps.
     pulses: Vec<(i8, i8), PULSE_LOG>,
     /// The total number of actions, including any beyond the prefix.
     count: usize,
@@ -302,9 +303,9 @@ fn run_drive_sim_limited(
 
 /// Run one intent with a scripted observation feed and a recording executor.
 ///
-/// `SetTracks`, `BrakeAll` and `CoastAll` are recorded and execution continues
-/// immediately. `WaitUntil` advances the synthetic clock to its deadline; no
-/// real sleep happens. `Finished` ends the scenario.
+/// `SetTracks`, `CorrectionStep`, `BrakeAll` and `CoastAll` are recorded and
+/// execution continues immediately. `WaitUntil` advances the synthetic clock to
+/// its deadline; no real sleep happens. `Finished` ends the scenario.
 fn run_sim_inner(
     params: IntentParams,
     start_ms: u64,
@@ -329,7 +330,7 @@ fn run_sim_inner(
         last_two[1] = Some(step.action);
 
         match step.action {
-            IntentAction::SetTracks { left, right } => {
+            IntentAction::SetTracks { left, right } | IntentAction::CorrectionStep { left, right } => {
                 if left != 0 || right != 0 {
                     let _ = pulses.push((left, right));
                 }
@@ -381,6 +382,11 @@ fn run_sim_inner(
 /// A `SetTracks` action.
 const fn set_tracks(left: i8, right: i8) -> IntentAction {
     IntentAction::SetTracks { left, right }
+}
+
+/// A guard-bypassing `CorrectionStep` action.
+const fn correction_step(left: i8, right: i8) -> IntentAction {
+    IntentAction::CorrectionStep { left, right }
 }
 
 /// A `WaitUntil` action.
@@ -1122,7 +1128,7 @@ fn rotate_correction_mid_pulse() -> Result<(), &'static str> {
             wait(1_140),
             wait(1_190),
             wait(1_240),
-            set_tracks(60, -60),
+            correction_step(60, -60),
             wait(1_245),
             wait(1_250),
             wait(1_255),
@@ -1163,7 +1169,7 @@ fn rotate_correction_after_settle() -> Result<(), &'static str> {
             wait(1_140),
             wait(1_190),
             wait(1_240),
-            set_tracks(60, -60),
+            correction_step(60, -60),
             wait(1_245),
             wait(1_250),
             IntentAction::BrakeAll,

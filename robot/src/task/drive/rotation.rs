@@ -125,7 +125,10 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
 
         #[cfg(feature = "telemetry_logs")]
         if let Some(trace) = step.trace {
-            let is_command = matches!(step.action, IntentAction::SetTracks { .. });
+            let is_command = matches!(
+                step.action,
+                IntentAction::SetTracks { .. } | IntentAction::CorrectionStep { .. }
+            );
             let interval_due = last_trace_logged_ms
                 .is_none_or(|last| observation.now_ms.saturating_sub(last) >= TRACE_LOG_INTERVAL_MS);
             if is_command || interval_due {

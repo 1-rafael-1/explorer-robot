@@ -204,3 +204,36 @@ fn reversal_hold_maps_to_short_brake_and_ramps_only_after_it() {
         output(DirectionState::Reverse, 20)
     );
 }
+
+#[test]
+fn a_correction_step_maps_through_the_same_electrical_output_and_left_inversion() {
+    let mut stage = MotorOutputStage::new();
+    let (left, right) = stage.correction_step(60, -60);
+
+    // Left inversion applies after the logical mapping; the right track keeps
+    // its logical direction.
+    assert_eq!(
+        electrical_output(left, Track::Left, true),
+        output(DirectionState::Reverse, 60)
+    );
+    assert_eq!(
+        electrical_output(right, Track::Right, true),
+        output(DirectionState::Reverse, 60)
+    );
+    assert_eq!(
+        electrical_output(left, Track::Left, false),
+        output(DirectionState::Forward, 60)
+    );
+    assert_eq!(electrical_output(left, Track::Left, true).signed_duty_per_mille(), -60);
+
+    // A zero correction step maps to outputs-off coast on both tracks.
+    let (left, right) = stage.correction_step(0, 0);
+    assert_eq!(
+        electrical_output(left, Track::Left, true),
+        output(DirectionState::Coast, 0)
+    );
+    assert_eq!(
+        electrical_output(right, Track::Right, true),
+        output(DirectionState::Coast, 0)
+    );
+}

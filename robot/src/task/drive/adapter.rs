@@ -84,12 +84,25 @@ impl ActionGuard {
 /// Execute one non-blocking model action.
 ///
 /// `motor_only` selects the motor-only `SetTracks` path (curve with Direction
-/// Speed Trim skipped) for the track commands this action emits. `WaitUntil`
-/// and `Finished` are observation boundaries the caller handles; if either
-/// reaches this function it is ignored.
+/// Speed Trim skipped) for the track commands this action emits. A
+/// `CorrectionStep` always routes to the dedicated trimmed correction-step
+/// command, never the motor-only path. `WaitUntil` and `Finished` are
+/// observation boundaries the caller handles; if either reaches this function it
+/// is ignored.
 pub(super) async fn execute_non_blocking(action: IntentAction, motor_only: bool) {
     match action {
         IntentAction::SetTracks { left, right } => send_tracks(left, right, motor_only).await,
+        IntentAction::CorrectionStep { left, right } => {
+            send_track_command(
+                MotorCommand::CorrectionStep {
+                    left_speed: left,
+                    right_speed: right,
+                },
+                left,
+                right,
+            )
+            .await;
+        }
         IntentAction::BrakeAll => {
             motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
             motion::set_track_speeds(0, 0).await;
@@ -150,6 +163,11 @@ async fn send_tracks(left: i8, right: i8, motor_only: bool) {
             right_speed: right,
         }
     };
+    send_track_command(command, left, right).await;
+}
+
+/// Send a track command and publish its logical speeds to motion state.
+async fn send_track_command(command: MotorCommand, left: i8, right: i8) {
     motor_driver::send_motor_command(command).await;
     motion::set_track_speeds(left, right).await;
 }

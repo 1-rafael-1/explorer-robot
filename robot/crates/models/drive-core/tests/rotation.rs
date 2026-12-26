@@ -87,7 +87,7 @@ fn tick(intent: &mut Intent, now_ms: u64, yaw_deg: f32) -> IntentAction {
     intent.step(&observation(now_ms, yaw(yaw_deg, now_ms))).action
 }
 
-/// The `WaitUntil` emitted immediately after a non-terminal `SetTracks`.
+/// The `WaitUntil` emitted immediately after a non-terminal track command.
 fn follow(intent: &mut Intent, now_ms: u64) -> u64 {
     wait_deadline(intent.step(&observation(now_ms, None)).action)
 }
@@ -106,7 +106,10 @@ fn run(
         match step.action {
             IntentAction::WaitUntil { deadline_ms } => now_ms = deadline_ms,
             IntentAction::Finished => return (actions, now_ms),
-            IntentAction::SetTracks { .. } | IntentAction::BrakeAll | IntentAction::CoastAll => {}
+            IntentAction::SetTracks { .. }
+            | IntentAction::CorrectionStep { .. }
+            | IntentAction::BrakeAll
+            | IntentAction::CoastAll => {}
         }
         assert!(actions.len() < 5_000, "intent did not reach Finished");
     }

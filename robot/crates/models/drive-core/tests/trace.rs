@@ -17,6 +17,14 @@ const fn observation(now_ms: u64, yaw: Option<YawSample>) -> Observation {
     }
 }
 
+/// A yaw sample stamped at `now_ms`.
+const fn yaw(now_ms: u64, yaw_deg: f32) -> Option<YawSample> {
+    Some(YawSample {
+        yaw_deg,
+        timestamp_ms: now_ms,
+    })
+}
+
 /// The snapshot carried by `step`, or a failed assertion.
 fn trace_of(step: drive_core::Step) -> Trace {
     match step.trace {
@@ -292,4 +300,36 @@ fn a_distance_trace_normalises_heading_error_across_the_seam() {
         }),
     ));
     assert_eq!(trace_of(across).heading_error_deg, Some(-20.0));
+}
+
+#[test]
+fn a_correction_step_trace_carries_its_track_speeds() {
+    let mut intent = Intent::new(
+        IntentParams::RotateExact {
+            degrees: 90.0,
+            direction: RotationDirection::Clockwise,
+            motion: RotationMotion::Stationary { speed: 60 },
+            directional_distance_scale: DirectionalDistanceScale::nominal(),
+        },
+        1_000,
+    );
+
+    let _ = intent.step(&observation(1_000, None));
+    let _ = intent.step(&observation(1_000, None));
+    let _ = intent.step(&observation(1_020, yaw(1_020, 0.0)));
+    // The turn hands over at −90°; the braked rest check leaves 10° of error.
+    assert_eq!(
+        intent.step(&observation(1_040, yaw(1_040, -90.0))).action,
+        IntentAction::BrakeAll
+    );
+    let _ = intent.step(&observation(1_040, None));
+    let _ = intent.step(&observation(1_090, yaw(1_090, -80.0)));
+    let _ = intent.step(&observation(1_140, yaw(1_140, -80.0)));
+    let _ = intent.step(&observation(1_190, yaw(1_190, -80.0)));
+
+    let step = intent.step(&observation(1_240, yaw(1_240, -80.0)));
+    assert_eq!(step.action, IntentAction::CorrectionStep { left: 60, right: -60 });
+    let trace = trace_of(step);
+    assert_eq!(trace.left, Some(60));
+    assert_eq!(trace.right, Some(-60));
 }

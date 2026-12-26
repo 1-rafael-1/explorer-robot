@@ -34,7 +34,8 @@
 //! latched, [`MotorOutputStage::advance`] does nothing and keeps returning the
 //! latched output, so any later shaping tick cannot undo a stop. Any
 //! [`MotorOutputStage::set_targets`] call — including zero — clears the latch and
-//! resumes a fresh ramp or coast from rest.
+//! resumes a fresh ramp or coast from rest, and the explicit guard-bypassing
+//! [`MotorOutputStage::correction_step`] clears it and applies its request at once.
 //!
 //! # The elapsed clamp
 //!
@@ -192,14 +193,15 @@ pub enum StopKind {
 /// pair, with no clock or hardware.
 ///
 /// Create it with [`new`](Self::new), command it with
-/// [`set_targets`](Self::set_targets) or [`stop`](Self::stop), and advance the
-/// shaping with [`advance`](Self::advance). Each method returns the shaped pair
-/// `(left, right)`; there is no separate output getter.
+/// [`set_targets`](Self::set_targets), [`correction_step`](Self::correction_step)
+/// or [`stop`](Self::stop), and advance the shaping with
+/// [`advance`](Self::advance). Each method returns the shaped pair `(left, right)`;
+/// there is no separate output getter.
 #[derive(Clone, Copy, Debug)]
 pub struct MotorOutputStage {
     /// The shaping law for both tracks.
     guard: MotorInrushGuard,
-    /// The latched stop, if any. Cleared by `set_targets`.
+    /// The latched stop, if any. Cleared by `set_targets` or `correction_step`.
     latched: Option<StopKind>,
 }
 
@@ -227,6 +229,20 @@ impl MotorOutputStage {
     pub const fn set_targets(&mut self, left: i16, right: i16) -> (TrackOutput, TrackOutput) {
         self.latched = None;
         self.guard.set_targets(left, right);
+        self.guard.outputs()
+    }
+
+    /// Clear any latched stop, apply both tracks' requested duties immediately,
+    /// and return the unshaped pair.
+    ///
+    /// This is the explicit guard-bypassing **Correction Step** operation: it
+    /// reaches the requested duty with no **Start Ramp** and cancels any pending
+    /// **Reversal Sequence** hold. A zero request returns coast (`Duty(0)`). Only
+    /// the dedicated correction-step path calls it; ordinary
+    /// [`set_targets`](Self::set_targets) stays guard-shaped.
+    pub const fn correction_step(&mut self, left: i16, right: i16) -> (TrackOutput, TrackOutput) {
+        self.latched = None;
+        self.guard.set_targets_unshaped(left, right);
         self.guard.outputs()
     }
 

@@ -352,3 +352,34 @@ fn output_is_brake_only_while_reversing() {
     guard.set_target(Track::Left, 0);
     assert_eq!(guard.outputs(), (TrackOutput::Duty(0), TrackOutput::Duty(100)));
 }
+
+#[test]
+fn unshaped_targets_apply_immediately_without_ramping() {
+    let mut guard = MotorInrushGuard::new();
+    guard.set_targets_unshaped(100, -200);
+    assert_eq!(guard.outputs(), (TrackOutput::Duty(100), TrackOutput::Duty(-200)));
+    assert_eq!(guard.target_per_mille(Track::Left), 100);
+    assert_eq!(guard.target_per_mille(Track::Right), -200);
+
+    guard.advance(5);
+    assert_eq!(guard.outputs(), (TrackOutput::Duty(100), TrackOutput::Duty(-200)));
+
+    guard.set_targets_unshaped(0, 0);
+    assert_eq!(guard.outputs(), (TrackOutput::Duty(0), TrackOutput::Duty(0)));
+}
+
+#[test]
+fn unshaped_targets_clamp_and_cancel_a_reversal_hold() {
+    let mut guard = left_at(100);
+    guard.advance(25);
+    guard.set_target(Track::Left, -100);
+    assert_eq!(left_output(&guard), TrackOutput::Brake);
+
+    guard.set_targets_unshaped(-50, i16::MAX);
+    assert_eq!(
+        guard.outputs(),
+        (TrackOutput::Duty(-50), TrackOutput::Duty(MAX_DUTY_PER_MILLE))
+    );
+    guard.advance(5);
+    assert_eq!(left_output(&guard), TrackOutput::Duty(-50));
+}

@@ -25,6 +25,11 @@
 //! There is no separate applied-duty or braking read: the shaped output is the only
 //! way to observe what the track will do.
 //!
+//! [`set_targets_unshaped`](MotorInrushGuard::set_targets_unshaped) is the explicit
+//! exception for a **Correction Step**: it clamps each target to both target and
+//! applied duty at once and clears any reversal hold. Ordinary motion never calls
+//! it; `set_targets` and `set_target` stay shaped.
+//!
 //! # Units
 //!
 //! Duties are signed, logical per-mille in `-1000..=1000`. The left motor's
@@ -133,6 +138,18 @@ impl MotorInrushGuard {
         self.set_target(Track::Right, right);
     }
 
+    /// Apply both tracks' requested duties at once without shaping.
+    ///
+    /// This is the explicit primitive behind the guard-bypassing **Correction
+    /// Step**: each target is clamped to [`MAX_DUTY_PER_MILLE`], becomes both the
+    /// target and the applied duty, and clears any pending reversal hold or brake.
+    /// A zero target coasts at once. Ordinary motion uses
+    /// [`set_targets`](Self::set_targets) and stays shaped.
+    pub const fn set_targets_unshaped(&mut self, left: i16, right: i16) {
+        self.left.set_target_unshaped(left);
+        self.right.set_target_unshaped(right);
+    }
+
     /// The requested duty for one track, in per-mille, after clamping.
     #[must_use]
     pub const fn target_per_mille(&self, track: Track) -> i16 {
@@ -214,6 +231,15 @@ impl TrackState {
         } else {
             TrackOutput::Duty(self.applied)
         }
+    }
+
+    /// Apply a target to this track at once, bypassing every shaping rule.
+    const fn set_target_unshaped(&mut self, target_per_mille: i16) {
+        let target = clamp_target(target_per_mille);
+        self.target = target;
+        self.applied = target;
+        self.hold_ms = 0;
+        self.braking = false;
     }
 
     /// Apply a new target to this track.

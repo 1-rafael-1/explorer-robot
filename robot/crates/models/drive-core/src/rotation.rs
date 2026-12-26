@@ -263,7 +263,7 @@ impl RotationState {
             Phase::Finished => self.make_step(IntentAction::Finished),
         };
 
-        if let IntentAction::SetTracks { left, right } = step.action {
+        if let IntentAction::SetTracks { left, right } | IntentAction::CorrectionStep { left, right } = step.action {
             self.remember_track_directions(left, right);
         }
         step
@@ -545,7 +545,9 @@ impl RotationState {
     #[cfg(feature = "trace")]
     fn trace(&self, action: IntentAction) -> Trace {
         let (left, right) = match action {
-            IntentAction::SetTracks { left, right } => (Some(left), Some(right)),
+            IntentAction::SetTracks { left, right } | IntentAction::CorrectionStep { left, right } => {
+                (Some(left), Some(right))
+            }
             _ => (None, None),
         };
         let deadline_ms = match action {
