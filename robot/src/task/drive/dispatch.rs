@@ -340,9 +340,15 @@ impl DriveLoop {
 pub(super) async fn execute_intent_teardown(teardown: IntentTeardown) {
     match teardown {
         IntentTeardown::RotationImu => {
-            lifecycle::stop_rotation_imu();
             #[cfg(feature = "telemetry_logs")]
-            lifecycle::stop_encoder_sampling().await;
+            {
+                if !lifecycle::rotation_imu_held() {
+                    lifecycle::stop_rotation_imu();
+                }
+                lifecycle::stop_encoder_sampling().await;
+            }
+            #[cfg(not(feature = "telemetry_logs"))]
+            lifecycle::stop_rotation_imu();
         }
         IntentTeardown::DistanceImuAndMotors => {
             // Stop motors first (safety: covers failure paths where the controller

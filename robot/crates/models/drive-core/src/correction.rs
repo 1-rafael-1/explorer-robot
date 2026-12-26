@@ -25,11 +25,12 @@
 //!    iteration, and emit the next pulse.
 //! 3. **Pulse** — a pulse at the torque-ladder speed whose sign follows the
 //!    error. While it runs, a fresh sample either converges, flips the error
-//!    sign (an overshoot) or neither; a pulse older than [`ITER_TIMEOUT_MS`]
-//!    stops and moves on.
+//!    sign (an overshoot) or neither. A converged, flipped or timed-out pulse
+//!    stops the tracks and hands over to the post-pulse settle; a while-moving
+//!    sample is never the terminal yaw.
 //! 4. **Post-pulse settle** — wait up to [`SETTLE_MS`] for the coast to land,
-//!    then converge or start the next iteration. After [`MAX_ITERATIONS`]
-//!    pulses without convergence the correction is exhausted.
+//!    then converge at the settled yaw or start the next iteration. After
+//!    [`MAX_ITERATIONS`] pulses without convergence the correction is exhausted.
 
 use libm::roundf;
 
@@ -88,8 +89,6 @@ enum Phase {
         /// Error sign the pulse started with, for overshoot detection.
         sign: i8,
     },
-    /// A terminal stop has been emitted; the next step is `Finished`.
-    FinishAfterStop,
     /// `Finished` has been emitted.
     Finished,
 }
@@ -213,7 +212,12 @@ impl Correction {
 
                     if self.absorb(obs) {
                         if self.converged() {
-                            self.complete_after_stop(obs.now_ms);
+                            // A moving sample is not the resting yaw: stop and
+                            // let the post-pulse settle re-evaluate the error.
+                            self.phase = Phase::Settle {
+                                deadline_ms: obs.now_ms.saturating_add(SETTLE_MS),
+                                after_pulse: true,
+                            };
                             return IntentAction::SetTracks { left: 0, right: 0 };
                         }
                         if self.error_sign() != sign {
@@ -228,10 +232,6 @@ impl Correction {
 
                     let deadline_ms = obs.now_ms.saturating_add(POLL_INTERVAL_MS);
                     return IntentAction::WaitUntil { deadline_ms };
-                }
-                Phase::FinishAfterStop => {
-                    self.phase = Phase::Finished;
-                    return IntentAction::Finished;
                 }
                 Phase::Finished => return IntentAction::Finished,
             }
@@ -321,14 +321,6 @@ impl Correction {
             telemetry: self.telemetry(now_ms),
         });
         self.phase = Phase::Finished;
-    }
-
-    /// Record a successful convergence that still has to stop the tracks.
-    fn complete_after_stop(&mut self, now_ms: u64) {
-        self.outcome = Some(DriveOutcome::Completed {
-            telemetry: self.telemetry(now_ms),
-        });
-        self.phase = Phase::FinishAfterStop;
     }
 
     /// Record the exhaustion failure after the last iteration.

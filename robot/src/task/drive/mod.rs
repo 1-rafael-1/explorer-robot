@@ -120,6 +120,8 @@ pub mod types;
 pub use api::{current_epoch, send_drive_command, send_drive_interrupt};
 use intent::{ActiveIntentOutcome, apply_completion, poll_active_intent, step_idle};
 pub use queue::{DriveQueueBuilder, drive_queue_executor};
+#[cfg(feature = "telemetry_logs")]
+pub use sensors::control::hold_rotation_imu;
 pub use sensors::data::{
     clear_encoder_measurement, clear_imu_measurements, get_latest_encoder_measurement, try_send_encoder_measurement,
     try_send_imu_measurement,

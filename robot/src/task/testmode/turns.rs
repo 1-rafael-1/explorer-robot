@@ -23,15 +23,34 @@
 //! failed turn fails the claim with its reason, which stays on the panel. Each
 //! completed turn logs an always-on INFO summary, the final outcome is logged,
 //! and test phase transitions stay behind `telemetry_logs`.
+//!
+//! Under `telemetry_logs` only, the rotation IMU is held streaming across each
+//! turn into its Brake/Idle settle so the same DMP session observes the settle
+//! and resting yaw; the stream is stopped before the next turn so the normal
+//! stop/restart boundary remains observable. The final settle keeps that stream
+//! running through to the final resting yaw. Default builds have no hold,
+//! sampling or new logs.
+
+#[cfg(feature = "telemetry_logs")]
+use core::sync::atomic::Ordering;
 
 use defmt::{error, info, warn};
 use embassy_executor::Spawner;
+#[cfg(feature = "telemetry_logs")]
+use embassy_futures::select::{Either, select};
+#[cfg(feature = "telemetry_logs")]
+use embassy_time::{Duration, Instant, Timer};
 use touch_ui::{
     TurnsTestPhase, TurnsTestReadout, TurnsTestStatus, TurnsTestStepResult, TurnsTestSummary,
     turns_test::TURNS_PER_BLOCK,
 };
 
 use super::submit;
+#[cfg(feature = "telemetry_logs")]
+use crate::task::{
+    drive::hold_rotation_imu,
+    sensors::imu::{self, IMU_READY},
+};
 use crate::{
     system::{
         event::{Events, raise_event},
@@ -67,6 +86,14 @@ const PAUSE_MS: u64 = 5_000;
 
 /// Final settle after the last turn, in milliseconds.
 const FINAL_SETTLE_MS: u64 = 1_000;
+
+/// Interval between settle-yaw observation logs under `telemetry_logs`.
+#[cfg(feature = "telemetry_logs")]
+const YAW_LOG_INTERVAL_MS: u64 = 50;
+
+/// Maximum wait for the IMU task to acknowledge a telemetry stop.
+#[cfg(feature = "telemetry_logs")]
+const YAW_STOP_WAIT_TIMEOUT_MS: u64 = 100;
 
 /// How the Turns Test run ended.
 enum TurnsTestOutcome {
@@ -104,7 +131,11 @@ async fn turns_test_task(claim: Claim) {
     // A new run never shows the previous run's numbers.
     drive_test_readout::clear().await;
 
-    match run_turns_test(&claim).await {
+    let outcome = run_turns_test(&claim).await;
+    #[cfg(feature = "telemetry_logs")]
+    stop_yaw_stream().await;
+
+    match outcome {
         TurnsTestOutcome::Complete(summary) => {
             // Publish the summary before completing so the finished view has its
             // report on the very first draw. The readout leaf survives for the
@@ -168,7 +199,11 @@ async fn run_turns_test(claim: &Claim) -> TurnsTestOutcome {
     }
 
     enter_phase(claim, TurnsTestPhase::FinalSettle).await;
-    if claim.wait_or_stop(FINAL_SETTLE_MS).await {
+    #[cfg(feature = "telemetry_logs")]
+    let stopped = wait_final_settle_with_yaw_log(claim, FINAL_SETTLE_MS).await;
+    #[cfg(not(feature = "telemetry_logs"))]
+    let stopped = claim.wait_or_stop(FINAL_SETTLE_MS).await;
+    if stopped {
         return TurnsTestOutcome::Stopped;
     }
     TurnsTestOutcome::Complete(summary)
@@ -188,6 +223,8 @@ async fn run_turn(
         return Err(TurnsTestOutcome::Stopped);
     }
     enter_phase(claim, TurnsTestPhase::turn(step)).await;
+    #[cfg(feature = "telemetry_logs")]
+    hold_rotation_imu(true);
 
     let completion = match submit(build_turn_queue(direction)).await {
         Ok(completion) => completion,
@@ -204,7 +241,7 @@ async fn run_turn(
     }
 
     enter_phase(claim, TurnsTestPhase::settle(step)).await;
-    let settle = match submit(build_settle()).await {
+    let settle = match submit_settle(step, build_settle(), result.final_yaw_deg).await {
         Ok(completion) => completion,
         Err(reason) => return Err(TurnsTestOutcome::Failed(reason)),
     };
@@ -215,6 +252,12 @@ async fn run_turn(
     }
     if claim.is_stop_requested() {
         return Err(TurnsTestOutcome::Stopped);
+    }
+    // Keep the last turn's stream running into the final settle; earlier turns
+    // stop it so the next turn sees the normal DMP stop/restart boundary.
+    #[cfg(feature = "telemetry_logs")]
+    if step < TURNS_PER_BLOCK * 2 {
+        stop_yaw_stream().await;
     }
 
     Ok(result)
@@ -251,6 +294,23 @@ fn build_settle() -> Result<DriveQueueBuilder, DriveQueueBuildError> {
     queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::Brake))?;
     queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::Idle { duration_ms: SETTLE_MS }))?;
     Ok(queue)
+}
+
+/// Submit the settle queue, logging settle and resting yaw under `telemetry_logs`.
+async fn submit_settle(
+    step: u8,
+    queue: Result<DriveQueueBuilder, DriveQueueBuildError>,
+    final_yaw_deg: Option<f32>,
+) -> Result<DriveQueueCompletion, &'static str> {
+    #[cfg(feature = "telemetry_logs")]
+    {
+        submit_settle_with_yaw_log(step, queue, final_yaw_deg).await
+    }
+    #[cfg(not(feature = "telemetry_logs"))]
+    {
+        let _ = (step, final_yaw_deg);
+        submit(queue).await
+    }
 }
 
 /// Map one turn's completion telemetry into the neutral panel step result.
@@ -337,6 +397,131 @@ fn report_turn(step_index: u8, completion: &DriveQueueCompletion) -> TurnsTestSt
         warn!("turns: step failed: {=str}", reason);
     }
     result
+}
+
+/// Submit the settle queue while observing the IMU yaw at a fixed cadence.
+#[cfg(feature = "telemetry_logs")]
+async fn submit_settle_with_yaw_log(
+    step: u8,
+    queue: Result<DriveQueueBuilder, DriveQueueBuildError>,
+    final_yaw_deg: Option<f32>,
+) -> Result<DriveQueueCompletion, &'static str> {
+    log_turn_settle_yaw(step, "settle", Instant::now().as_millis(), latest_yaw().await);
+    let mut settle = core::pin::pin!(submit(queue));
+    loop {
+        match select(
+            settle.as_mut(),
+            Timer::after(Duration::from_millis(YAW_LOG_INTERVAL_MS)),
+        )
+        .await
+        {
+            Either::First(result) => {
+                let yaw = latest_yaw().await;
+                log_turn_resting_yaw(step, Instant::now().as_millis(), yaw, final_yaw_deg);
+                return result;
+            }
+            Either::Second(()) => {
+                let yaw = latest_yaw().await;
+                log_turn_settle_yaw(step, "settle", Instant::now().as_millis(), yaw);
+            }
+        }
+    }
+}
+
+/// Wait out the final settle while observing the IMU yaw at a fixed cadence.
+#[cfg(feature = "telemetry_logs")]
+async fn wait_final_settle_with_yaw_log(claim: &Claim, duration_ms: u64) -> bool {
+    log_final_settle_yaw("final_settle", Instant::now().as_millis(), latest_yaw().await);
+    let mut wait = core::pin::pin!(claim.wait_or_stop(duration_ms));
+    loop {
+        match select(wait.as_mut(), Timer::after(Duration::from_millis(YAW_LOG_INTERVAL_MS))).await {
+            Either::First(stopped) => {
+                let yaw = latest_yaw().await;
+                log_final_settle_yaw("final_resting", Instant::now().as_millis(), yaw);
+                return stopped;
+            }
+            Either::Second(()) => {
+                let yaw = latest_yaw().await;
+                log_final_settle_yaw("final_settle", Instant::now().as_millis(), yaw);
+            }
+        }
+    }
+}
+
+/// Stop the telemetry yaw stream and wait for the IMU task to acknowledge.
+#[cfg(feature = "telemetry_logs")]
+async fn stop_yaw_stream() {
+    hold_rotation_imu(false);
+    imu::stop_imu_readings();
+    let deadline = Instant::now() + Duration::from_millis(YAW_STOP_WAIT_TIMEOUT_MS);
+    while IMU_READY.load(Ordering::Relaxed) && Instant::now() < deadline {
+        Timer::after(Duration::from_millis(1)).await;
+    }
+}
+
+/// The newest corrected orientation yaw and its acquisition time.
+#[cfg(feature = "telemetry_logs")]
+async fn latest_yaw() -> Option<(f32, u64)> {
+    imu::get_latest_readings()
+        .await
+        .orientation
+        .map(|reading| (reading.value.yaw, reading.at_ms))
+}
+
+/// Split an optional yaw sample into defmt-friendly optional fields.
+#[cfg(feature = "telemetry_logs")]
+const fn yaw_fields(yaw: Option<(f32, u64)>) -> (Option<f32>, Option<u64>) {
+    match yaw {
+        Some((yaw_deg, sample_ms)) => (Some(yaw_deg), Some(sample_ms)),
+        None => (None, None),
+    }
+}
+
+/// Normalise a yaw delta to (−180, 180] degrees.
+#[cfg(feature = "telemetry_logs")]
+fn normalize_yaw_delta(deg: f32) -> f32 {
+    let d = deg % 360.0;
+    if d > 180.0 {
+        d - 360.0
+    } else if d < -180.0 {
+        d + 360.0
+    } else {
+        d
+    }
+}
+
+/// Log one per-turn settle yaw sample.
+#[cfg(feature = "telemetry_logs")]
+fn log_turn_settle_yaw(step: u8, phase: &'static str, now_ms: u64, yaw: Option<(f32, u64)>) {
+    let (yaw_deg, sample_ms) = yaw_fields(yaw);
+    info!(
+        "turns: settle_yaw step={=u8} phase={=str} now_ms={=u64} yaw={=?} sample_ms={=?}",
+        step, phase, now_ms, yaw_deg, sample_ms
+    );
+}
+
+/// Log the per-turn resting yaw and its delta from the turn's logged final yaw.
+#[cfg(feature = "telemetry_logs")]
+fn log_turn_resting_yaw(step: u8, now_ms: u64, yaw: Option<(f32, u64)>, final_yaw_deg: Option<f32>) {
+    let (yaw_deg, sample_ms) = yaw_fields(yaw);
+    let delta_deg = match (final_yaw_deg, yaw_deg) {
+        (Some(final_yaw), Some(resting_yaw)) => Some(normalize_yaw_delta(resting_yaw - final_yaw)),
+        _ => None,
+    };
+    info!(
+        "turns: settle_yaw step={=u8} phase=resting now_ms={=u64} yaw={=?} sample_ms={=?} final_yaw={=?} delta_deg={=?}",
+        step, now_ms, yaw_deg, sample_ms, final_yaw_deg, delta_deg
+    );
+}
+
+/// Log one final-settle yaw sample.
+#[cfg(feature = "telemetry_logs")]
+fn log_final_settle_yaw(phase: &'static str, now_ms: u64, yaw: Option<(f32, u64)>) {
+    let (yaw_deg, sample_ms) = yaw_fields(yaw);
+    info!(
+        "turns: settle_yaw phase={=str} now_ms={=u64} yaw={=?} sample_ms={=?}",
+        phase, now_ms, yaw_deg, sample_ms
+    );
 }
 
 /// Log the final test outcome and the summary values on success.

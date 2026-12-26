@@ -1087,10 +1087,11 @@ fn rotate_no_sample_wait() -> Result<(), &'static str> {
 
 // ── Correction scenarios ──────────────────────────────────────────────────────
 
-/// The first correction pulse converges mid-pulse and stops.
+/// The first correction pulse converges mid-pulse, stops and settles before finishing.
 fn rotate_correction_mid_pulse() -> Result<(), &'static str> {
     // The turn stops at 1 040. The settle at 1 440 leaves 10° of error; the
-    // first pulse runs until the 1 460 sample lands inside tolerance.
+    // first pulse runs until the 1 460 sample lands inside tolerance, then the
+    // intent stops and waits out the post-pulse settle to 1 860.
     const SAMPLES: &[(u64, f32)] = &[(1_020, 0.0), (1_040, -90.0), (1_440, -80.0), (1_460, -90.0)];
     let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| exact_sample(SAMPLES, now))?;
 
@@ -1109,10 +1110,11 @@ fn rotate_correction_mid_pulse() -> Result<(), &'static str> {
             wait(1_455),
             wait(1_460),
             set_tracks(0, 0),
+            wait(1_860),
             FINISHED,
         ],
     )?;
-    expect_completed(&run, -90.0, 0.0, 460)
+    expect_completed(&run, -90.0, 0.0, 860)
 }
 
 /// The post-pulse settle converges without a second stop command.
@@ -1151,7 +1153,8 @@ fn rotate_correction_after_settle() -> Result<(), &'static str> {
 /// The torque ladder steps down while each pulse times out.
 fn rotate_correction_ladder() -> Result<(), &'static str> {
     // Each pulse times out at `S + 405`; its settle finds the same 10° error at
-    // `S + 805`, so the next pulse starts there. The fourth pulse converges.
+    // `S + 805`, so the next pulse starts there. The fourth pulse converges at
+    // 3 860 and settles to 4 260.
     const SAMPLES: &[(u64, f32)] = &[
         (1_020, 0.0),
         (1_040, -90.0),
@@ -1164,17 +1167,17 @@ fn rotate_correction_ladder() -> Result<(), &'static str> {
     let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| exact_sample(SAMPLES, now))?;
 
     expect_pulses(&run, &[(60, -60), (60, -60), (58, -58), (56, -56), (54, -54)])?;
-    if run.end_ms != 3_860 {
+    if run.end_ms != 4_260 {
         return Err("unexpected ladder end time");
     }
-    expect_completed(&run, -90.0, 0.0, 2_860)
+    expect_completed(&run, -90.0, 0.0, 3_260)
 }
 
 /// A sign flip after the settle reverses the next pulse.
 fn rotate_correction_sign_flip() -> Result<(), &'static str> {
     // The first pulse runs an undershoot (+10°) and times out. The settle
     // sample at 1 845 is −5°, so the second pulse reverses direction and sits
-    // at the 50 floor.
+    // at the 50 floor; it converges at 1 850 and settles to 2 250.
     const SAMPLES: &[(u64, f32)] = &[
         (1_020, 0.0),
         (1_040, -90.0),
@@ -1185,7 +1188,7 @@ fn rotate_correction_sign_flip() -> Result<(), &'static str> {
     let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| exact_sample(SAMPLES, now))?;
 
     expect_pulses(&run, &[(60, -60), (60, -60), (-50, 50)])?;
-    expect_completed(&run, -90.0, 0.0, 850)
+    expect_completed(&run, -90.0, 0.0, 1_250)
 }
 
 /// Fifteen failed pulses exhaust the correction.

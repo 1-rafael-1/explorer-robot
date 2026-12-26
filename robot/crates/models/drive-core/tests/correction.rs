@@ -214,9 +214,10 @@ fn convergence_at_entry_finishes_without_a_pulse() {
 }
 
 #[test]
-fn convergence_mid_pulse_stops_and_finishes() {
+fn convergence_mid_pulse_stops_settles_and_finishes() {
     // The settle sample at 1 440 is 10° short. The first pulse runs; the sample
-    // at 1 460 lands inside tolerance, so the pulse stops and the intent ends.
+    // at 1 460 lands inside tolerance, so the pulse stops and the intent waits
+    // out a post-pulse settle before finishing at the settled yaw.
     let samples = &[(1_020, 0.0), (1_040, -90.0), (1_440, -80.0), (1_460, -90.0)];
     let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
     let (actions, finished_at) = run(&mut intent, START_MS, samples_at(samples));
@@ -237,11 +238,61 @@ fn convergence_mid_pulse_stops_and_finishes() {
             wait(1_455),
             wait(1_460),
             tracks(0, 0),
+            wait(1_860),
             FINISHED,
         ]
     );
-    assert_eq!(finished_at, 1_460);
-    assert_completed(&intent, Some(0.0), -90.0, 0.0, 460);
+    assert_eq!(finished_at, 1_860);
+    assert_completed(&intent, Some(0.0), -90.0, 0.0, 860);
+}
+
+#[test]
+fn mid_pulse_convergence_that_leaves_tolerance_continues_correction() {
+    // The first pulse converges at 1 460 (0.2° short), but the post-pulse settle
+    // at 1 860 finds a 1° overshoot. The correction increments its iteration,
+    // reverses at the 50 speed floor and converges again at 1 880; that second
+    // convergence settles at 2 280 and finishes there.
+    let samples = &[
+        (1_020, 0.0),
+        (1_040, -90.0),
+        (1_440, -80.0),
+        (1_460, -90.2),
+        (1_860, -91.0),
+        (1_880, -90.1),
+    ];
+    let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, samples_at(samples));
+
+    assert_eq!(
+        actions,
+        vec![
+            tracks(0, 0),
+            wait(1_020),
+            tracks(60, -60),
+            wait(1_040),
+            tracks(0, 0),
+            wait(1_440),
+            tracks(60, -60),
+            wait(1_445),
+            wait(1_450),
+            wait(1_455),
+            wait(1_460),
+            tracks(0, 0),
+            wait(1_860),
+            // 1° reversal at iteration 1: 60 − 2 = 58 from the ladder, clamped
+            // to the 50 floor, and the error sign flips the direction.
+            tracks(-50, 50),
+            wait(1_865),
+            wait(1_870),
+            wait(1_875),
+            wait(1_880),
+            tracks(0, 0),
+            wait(2_280),
+            FINISHED,
+        ]
+    );
+    assert_eq!(finished_at, 2_280);
+    assert_completed(&intent, Some(0.0), -90.1, 0.1, 1_280);
 }
 
 #[test]
@@ -312,7 +363,7 @@ fn the_torque_ladder_steps_down_each_iteration() {
     // Ten degrees of error: the 60 start speed steps down by two per iteration.
     // Each pulse times out at `S + 405`; the settle then finds the same error at
     // `S + 805`, so the next iteration starts there. The fourth pulse converges
-    // at 3 860.
+    // at 3 860, then waits out its post-pulse settle to 4 260.
     let samples = &[
         (1_020, 0.0),
         (1_040, -90.0),
@@ -330,16 +381,17 @@ fn the_torque_ladder_steps_down_each_iteration() {
         vec![(60, -60), (60, -60), (58, -58), (56, -56), (54, -54)]
     );
     // The turn ramp is the first pulse; the correction ladder follows it.
-    assert_eq!(&actions[actions.len() - 2..], &[tracks(0, 0), FINISHED]);
-    assert_eq!(finished_at, 3_860);
-    assert_completed(&intent, Some(0.0), -90.0, 0.0, 2_860);
+    assert_eq!(&actions[actions.len() - 3..], &[tracks(0, 0), wait(4_260), FINISHED]);
+    assert_eq!(finished_at, 4_260);
+    assert_completed(&intent, Some(0.0), -90.0, 0.0, 3_260);
 }
 
 #[test]
 fn a_sign_flip_after_the_settle_reverses_the_next_pulse() {
     // The first pulse is an undershoot (+10°). Its per-iteration timeout stops
     // it, and the settle sample at 1 845 has flipped to −5°: the second pulse
-    // reverses direction and sits at the 50 floor.
+    // reverses direction and sits at the 50 floor. It converges at 1 850 and
+    // finishes after its post-pulse settle at 2 250.
     let samples = &[
         (1_020, 0.0),
         (1_040, -90.0),
@@ -348,10 +400,11 @@ fn a_sign_flip_after_the_settle_reverses_the_next_pulse() {
         (1_850, -90.0),
     ];
     let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
-    let (actions, _) = run(&mut intent, START_MS, samples_at(samples));
+    let (actions, finished_at) = run(&mut intent, START_MS, samples_at(samples));
 
     assert_eq!(pulses(&actions), vec![(60, -60), (60, -60), (-50, 50)]);
-    assert_completed(&intent, Some(0.0), -90.0, 0.0, 850);
+    assert_eq!(finished_at, 2_250);
+    assert_completed(&intent, Some(0.0), -90.0, 0.0, 1_250);
 }
 
 #[test]
