@@ -341,12 +341,19 @@ impl Correction {
     }
 
     /// The correction-inclusive rotation telemetry at `now_ms`.
+    ///
+    /// The track-travel fields are zero here; the owning rotation state fills
+    /// them in when it publishes the outcome.
     fn telemetry(&self, now_ms: u64) -> CompletionTelemetry {
         CompletionTelemetry::RotateExact {
             start_yaw_deg: self.start_yaw,
             final_yaw_deg: self.last_yaw,
             angle_error_deg: -self.remaining_deg(),
             duration_ms: now_ms.saturating_sub(self.started_at_ms),
+            achieved_left_revs: 0.0,
+            achieved_right_revs: 0.0,
+            achieved_left_counts: 0,
+            achieved_right_counts: 0,
         }
     }
 }

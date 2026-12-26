@@ -13,11 +13,14 @@
 //! [`Observation`], and every action is returned to the adapter to execute.
 //! A sleep becomes [`IntentAction::WaitUntil`].
 
+use drive_geometry::SPROCKET_CIRCUMFERENCE_CM;
+use motor_cal::{Direction, DirectionalDistanceScale};
+
 #[cfg(feature = "trace")]
 use crate::Trace;
 use crate::{
-    CompletionTelemetry, DriveFault, DriveOutcome, IntentAction, Observation, RotationDirection, RotationMotion, Step,
-    YawSample, correction::Correction,
+    CompletionTelemetry, DriveFault, DriveOutcome, EncoderSample, IntentAction, Observation, RotationDirection,
+    RotationMotion, Step, YawSample, correction::Correction,
 };
 
 // ── Rotation control constants ───────────────────────────────────────────────
@@ -56,6 +59,39 @@ pub const fn normalize_angle(deg: f32) -> f32 {
         d + 360.0
     } else {
         d
+    }
+}
+
+/// 16-bit counter delta with wraparound handling.
+const fn encoder_delta_u16(current: u16, previous: u16) -> u16 {
+    if current >= previous {
+        current - previous
+    } else {
+        (u16::MAX - previous).wrapping_add(current).wrapping_add(1)
+    }
+}
+
+/// Fold one track's pulse delta into its signed count and revolution totals.
+fn accumulate_track(
+    sign: i8,
+    delta: u16,
+    forward_counts_per_rev: f32,
+    reverse_counts_per_rev: f32,
+    counts: &mut i32,
+    revs: &mut f32,
+) {
+    if sign == 0 || delta == 0 {
+        return;
+    }
+    *counts = counts.saturating_add(i32::from(delta) * i32::from(sign));
+    let counts_per_rev = if sign > 0 {
+        forward_counts_per_rev
+    } else {
+        reverse_counts_per_rev
+    };
+    if counts_per_rev.is_finite() && counts_per_rev > 0.0 {
+        let delta_revs = f32::from(delta) / counts_per_rev;
+        *revs += if sign > 0 { delta_revs } else { -delta_revs };
     }
 }
 
@@ -129,6 +165,26 @@ pub struct RotationState {
     pending_outcome: Option<DriveOutcome>,
     /// The terminal outcome, present only once `Finished` has been emitted.
     outcome: Option<DriveOutcome>,
+    /// Directional encoder counts per sprocket revolution for forward travel.
+    forward_counts_per_rev: f32,
+    /// Directional encoder counts per sprocket revolution for reverse travel.
+    reverse_counts_per_rev: f32,
+    /// Last consumed encoder sample, for wrap-safe deltas.
+    last_encoder: Option<EncoderSample>,
+    /// Timestamp of the last consumed encoder sample (ms).
+    last_encoder_timestamp_ms: u64,
+    /// Last non-zero commanded direction for the left track (+1 or -1).
+    last_left_sign: i8,
+    /// Last non-zero commanded direction for the right track (+1 or -1).
+    last_right_sign: i8,
+    /// Signed encoder pulse counts accumulated on the left track.
+    accumulated_left_counts: i32,
+    /// Signed encoder pulse counts accumulated on the right track.
+    accumulated_right_counts: i32,
+    /// Signed sprocket revolutions accumulated on the left track.
+    accumulated_left_revs: f32,
+    /// Signed sprocket revolutions accumulated on the right track.
+    accumulated_right_revs: f32,
 }
 
 impl RotationState {
@@ -137,12 +193,15 @@ impl RotationState {
         target_angle: f32,
         direction: RotationDirection,
         motion: RotationMotion,
+        scale: DirectionalDistanceScale,
         started_at_ms: u64,
     ) -> Self {
         let base_speed = match motion {
             RotationMotion::Stationary { speed: _ } => 0,
             RotationMotion::WhileMoving(speed) => speed,
         };
+        let forward_counts_per_rev = scale.scale(Direction::Forward).counts_per_cm() * SPROCKET_CIRCUMFERENCE_CM;
+        let reverse_counts_per_rev = scale.scale(Direction::Reverse).counts_per_cm() * SPROCKET_CIRCUMFERENCE_CM;
 
         Self {
             target_angle,
@@ -160,12 +219,24 @@ impl RotationState {
             correction: None,
             pending_outcome: None,
             outcome: None,
+            forward_counts_per_rev,
+            reverse_counts_per_rev,
+            last_encoder: None,
+            last_encoder_timestamp_ms: 0,
+            last_left_sign: 0,
+            last_right_sign: 0,
+            accumulated_left_counts: 0,
+            accumulated_right_counts: 0,
+            accumulated_left_revs: 0.0,
+            accumulated_right_revs: 0.0,
         }
     }
 
     /// Advance the intent one step and return the action the adapter executes.
     pub fn step(&mut self, obs: &Observation) -> Step {
-        match self.phase {
+        self.absorb_encoder(obs.encoder);
+
+        let step = match self.phase {
             Phase::Start => {
                 self.phase = Phase::Waiting {
                     deadline_ms: self.started_at_ms.saturating_add(ROTATION_CONTROL_INTERVAL_MS),
@@ -187,6 +258,64 @@ impl RotationState {
                 self.make_step(IntentAction::Finished)
             }
             Phase::Finished => self.make_step(IntentAction::Finished),
+        };
+
+        if let IntentAction::SetTracks { left, right } = step.action {
+            self.remember_track_directions(left, right);
+        }
+        step
+    }
+
+    /// Accumulate encoder pulse deltas, assigning each track's sign from its
+    /// last non-zero commanded direction (zero commands keep the coast sign).
+    fn absorb_encoder(&mut self, sample: Option<EncoderSample>) {
+        let Some(sample) = sample else {
+            return;
+        };
+        if sample.timestamp_ms == 0 || sample.timestamp_ms == self.last_encoder_timestamp_ms {
+            return;
+        }
+        self.last_encoder_timestamp_ms = sample.timestamp_ms;
+        let Some(previous) = self.last_encoder else {
+            self.last_encoder = Some(sample);
+            return;
+        };
+        let left_delta = encoder_delta_u16(sample.left, previous.left);
+        let right_delta = encoder_delta_u16(sample.right, previous.right);
+        self.last_encoder = Some(sample);
+
+        let forward = self.forward_counts_per_rev;
+        let reverse = self.reverse_counts_per_rev;
+        accumulate_track(
+            self.last_left_sign,
+            left_delta,
+            forward,
+            reverse,
+            &mut self.accumulated_left_counts,
+            &mut self.accumulated_left_revs,
+        );
+        accumulate_track(
+            self.last_right_sign,
+            right_delta,
+            forward,
+            reverse,
+            &mut self.accumulated_right_counts,
+            &mut self.accumulated_right_revs,
+        );
+    }
+
+    /// Remember the non-zero track command signs that give encoder deltas their
+    /// direction; a zero command keeps the previous sign through the coast.
+    const fn remember_track_directions(&mut self, left: i8, right: i8) {
+        if left > 0 {
+            self.last_left_sign = 1;
+        } else if left < 0 {
+            self.last_left_sign = -1;
+        }
+        if right > 0 {
+            self.last_right_sign = 1;
+        } else if right < 0 {
+            self.last_right_sign = -1;
         }
     }
 
@@ -197,11 +326,31 @@ impl RotationState {
 
     /// Telemetry for an intent that the adapter cancels at `now_ms`.
     pub fn cancellation_telemetry(&self, now_ms: u64) -> CompletionTelemetry {
+        self.rotated_telemetry(
+            self.start_yaw,
+            self.current_yaw().unwrap_or(0.0),
+            -self.current_remaining(),
+            now_ms.saturating_sub(self.started_at_ms),
+        )
+    }
+
+    /// Build the rotation completion telemetry with the accumulated track travel.
+    const fn rotated_telemetry(
+        &self,
+        start_yaw_deg: Option<f32>,
+        final_yaw_deg: f32,
+        angle_error_deg: f32,
+        duration_ms: u64,
+    ) -> CompletionTelemetry {
         CompletionTelemetry::RotateExact {
-            start_yaw_deg: self.start_yaw,
-            final_yaw_deg: self.current_yaw().unwrap_or(0.0),
-            angle_error_deg: -self.current_remaining(),
-            duration_ms: now_ms.saturating_sub(self.started_at_ms),
+            start_yaw_deg,
+            final_yaw_deg,
+            angle_error_deg,
+            duration_ms,
+            achieved_left_revs: self.accumulated_left_revs,
+            achieved_right_revs: self.accumulated_right_revs,
+            achieved_left_counts: self.accumulated_left_counts,
+            achieved_right_counts: self.accumulated_right_counts,
         }
     }
 
@@ -288,12 +437,12 @@ impl RotationState {
         }
 
         self.pending_outcome = Some(DriveOutcome::Completed {
-            telemetry: CompletionTelemetry::RotateExact {
-                start_yaw_deg: self.start_yaw,
-                final_yaw_deg: sample.yaw_deg,
-                angle_error_deg: -self.remaining(),
-                duration_ms: now_ms.saturating_sub(self.started_at_ms),
-            },
+            telemetry: self.rotated_telemetry(
+                self.start_yaw,
+                sample.yaw_deg,
+                -self.remaining(),
+                now_ms.saturating_sub(self.started_at_ms),
+            ),
         });
         self.phase = Phase::Stopping;
         self.make_step(IntentAction::SetTracks { left: 0, right: 0 })
@@ -307,23 +456,49 @@ impl RotationState {
         };
 
         if matches!(action, IntentAction::Finished) {
-            self.outcome = self.correction.as_mut().and_then(Correction::take_outcome);
+            let outcome = self.correction.as_mut().and_then(Correction::take_outcome);
+            let patched = outcome.map(|outcome| self.with_encoder_telemetry(outcome));
+            self.outcome = patched;
             self.phase = Phase::Finished;
         }
 
         self.make_step(action)
     }
 
+    /// Fill the correction phase's outcome telemetry with the rotation state's
+    /// accumulated track travel.
+    fn with_encoder_telemetry(&self, outcome: DriveOutcome) -> DriveOutcome {
+        let patch = |telemetry: CompletionTelemetry| match telemetry {
+            CompletionTelemetry::RotateExact {
+                start_yaw_deg,
+                final_yaw_deg,
+                angle_error_deg,
+                duration_ms,
+                ..
+            } => self.rotated_telemetry(start_yaw_deg, final_yaw_deg, angle_error_deg, duration_ms),
+            other => other,
+        };
+        match outcome {
+            DriveOutcome::Completed { telemetry } => DriveOutcome::Completed {
+                telemetry: patch(telemetry),
+            },
+            DriveOutcome::Failed { fault, telemetry } => DriveOutcome::Failed {
+                fault,
+                telemetry: patch(telemetry),
+            },
+        }
+    }
+
     /// Record a terminal failure at `now_ms` and emit the stop command.
     fn fail(&mut self, fault: DriveFault, now_ms: u64) -> Step {
         self.pending_outcome = Some(DriveOutcome::Failed {
             fault,
-            telemetry: CompletionTelemetry::RotateExact {
-                start_yaw_deg: self.start_yaw,
-                final_yaw_deg: self.last_yaw.unwrap_or(0.0),
-                angle_error_deg: -self.remaining(),
-                duration_ms: now_ms.saturating_sub(self.started_at_ms),
-            },
+            telemetry: self.rotated_telemetry(
+                self.start_yaw,
+                self.last_yaw.unwrap_or(0.0),
+                -self.remaining(),
+                now_ms.saturating_sub(self.started_at_ms),
+            ),
         });
         self.phase = Phase::Stopping;
         self.make_step(IntentAction::SetTracks { left: 0, right: 0 })
@@ -362,8 +537,8 @@ impl RotationState {
             target_yaw_deg: self.target_yaw,
             remaining_deg: self.current_remaining(),
             remaining_revs: 0.0,
-            achieved_left_revs: 0.0,
-            achieved_right_revs: 0.0,
+            achieved_left_revs: self.accumulated_left_revs,
+            achieved_right_revs: self.accumulated_right_revs,
             heading_error_deg: None,
             left,
             right,

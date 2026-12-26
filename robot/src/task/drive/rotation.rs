@@ -2,29 +2,37 @@
 //!
 //! The control law itself lives in [`drive_core::Intent`], including the
 //! provisional post-stop correction phase in [`drive_core`]. This module is the
-//! adapter half: it starts and stops the rotation IMU, drains the IMU feedback
-//! channel, builds an [`Observation`], executes the model's [`IntentAction`]s,
-//! keeps the drive interrupt selected around every `WaitUntil`, and maps the
-//! model's terminal outcome onto the drive task's completion.
+//! adapter half: it starts and stops the rotation IMU (and, with `telemetry_logs`,
+//! encoder sampling), drains the IMU feedback channel and reads the latest
+//! encoder sample, builds an [`Observation`], executes the model's
+//! [`IntentAction`]s, keeps the drive interrupt selected around every
+//! `WaitUntil`, and maps the model's terminal outcome onto the drive task's
+//! completion.
 //!
 //! # Telemetry logging
 //!
-//! Rotation trace fields are logged only when the `telemetry_logs` feature is
-//! enabled; that feature also turns on `drive-core`'s `trace` feature. The
-//! model never logs and never depends on `defmt`.
+//! Rotation trace fields and encoder sampling are enabled only when the
+//! `telemetry_logs` feature is on; that feature also turns on `drive-core`'s
+//! `trace` feature. Default builds sample no encoders during rotation and log
+//! nothing from the rotation trace. The model never logs and never depends on
+//! `defmt`.
 
 use drive_core::{
-    DriveFault, Intent, IntentAction, IntentParams, Observation, RotationDirection, RotationMotion, YawSample,
+    DriveFault, EncoderSample, Intent, IntentAction, IntentParams, Observation, RotationDirection, RotationMotion,
+    YawSample,
 };
 use embassy_time::Instant;
 
 use crate::{
-    system::state::motion,
+    system::state::{calibration, motion},
     task::{
         drive::{
             adapter::{self, ActionGuard, IntentPoll, MAX_ACTIONS_PER_OBSERVATION},
             clear_imu_measurements,
-            sensors::{control as lifecycle, data::IMU_FEEDBACK_CHANNEL},
+            sensors::{
+                control as lifecycle,
+                data::{self as feedback, IMU_FEEDBACK_CHANNEL},
+            },
         },
         motor_driver::{self, MotorCommand},
         sensors::imu::ImuMeasurement,
@@ -39,8 +47,16 @@ use crate::{
 /// the drive task.
 const ACTION_LOOP_LABEL: &str = "RotationActionLoop";
 
-/// Initialise a rotation intent: start the IMU, zero the motors and build the
-/// model intent.
+/// Encoder sampling interval for a rotation, matching the control cadence.
+#[cfg(feature = "telemetry_logs")]
+const ENCODER_SAMPLING_INTERVAL_MS: u64 = 20;
+
+/// Interval between periodic rotation trace logs when `telemetry_logs` is on.
+#[cfg(feature = "telemetry_logs")]
+const TRACE_LOG_INTERVAL_MS: u64 = 100;
+
+/// Initialise a rotation intent: start the IMU (and encoders under
+/// `telemetry_logs`), zero the motors and build the model intent.
 pub(super) async fn init(
     degrees: f32,
     direction: RotationDirection,
@@ -49,6 +65,7 @@ pub(super) async fn init(
 ) -> super::state::ActiveIntent {
     lifecycle::start_rotation_imu();
     clear_imu_measurements();
+    let scale = calibration::get_directional_distance_scale().await;
 
     motor_driver::send_motor_command(MotorCommand::SetTracks {
         left_speed: 0,
@@ -56,6 +73,9 @@ pub(super) async fn init(
     })
     .await;
     motion::set_track_speeds(0, 0).await;
+    feedback::clear_encoder_measurement().await;
+    #[cfg(feature = "telemetry_logs")]
+    lifecycle::start_encoder_sampling(ENCODER_SAMPLING_INTERVAL_MS, true).await;
 
     let started_at_ms = Instant::now().as_millis();
     let model = Intent::new(
@@ -63,6 +83,7 @@ pub(super) async fn init(
             degrees,
             direction,
             motion,
+            scale,
         },
         started_at_ms,
     );
@@ -86,6 +107,8 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
     let mut guard = ActionGuard::new();
     #[cfg(feature = "telemetry_logs")]
     let mut first_sample_logged = false;
+    #[cfg(feature = "telemetry_logs")]
+    let mut last_trace_logged_ms: Option<u64> = None;
 
     loop {
         let step = model.step(&observation);
@@ -101,18 +124,24 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
         }
 
         #[cfg(feature = "telemetry_logs")]
-        if let Some(trace) = step.trace
-            && observation.now_ms % 100 < 25
-        {
-            defmt::info!(
-                "rotate_exact trace: yaw={=?} target={=?} remaining={=f32} l={=?} r={=?} deadline={=?}",
-                trace.yaw_deg,
-                trace.target_yaw_deg,
-                trace.remaining_deg,
-                trace.left,
-                trace.right,
-                trace.deadline_ms,
-            );
+        if let Some(trace) = step.trace {
+            let is_command = matches!(step.action, IntentAction::SetTracks { .. });
+            let interval_due = last_trace_logged_ms
+                .is_none_or(|last| observation.now_ms.saturating_sub(last) >= TRACE_LOG_INTERVAL_MS);
+            if is_command || interval_due {
+                last_trace_logged_ms = Some(observation.now_ms);
+                defmt::info!(
+                    "rotate_exact trace: yaw={=?} target={=?} remaining={=f32} left_revs={=f32} right_revs={=f32} l={=?} r={=?} deadline={=?}",
+                    trace.yaw_deg,
+                    trace.target_yaw_deg,
+                    trace.remaining_deg,
+                    trace.achieved_left_revs,
+                    trace.achieved_right_revs,
+                    trace.left,
+                    trace.right,
+                    trace.deadline_ms,
+                );
+            }
         }
 
         match step.action {
@@ -120,7 +149,7 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
                 guard.reset();
                 match adapter::wait_until(deadline_ms).await {
                     Some(kind) => return IntentPoll::Interrupt(kind),
-                    None => observation = build_observation(started_at_ms),
+                    None => observation = build_observation(started_at_ms).await,
                 }
             }
             IntentAction::Finished => {
@@ -140,17 +169,24 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
     }
 }
 
-/// Build an observation from the adapter clock and the newest IMU sample.
+/// Build an observation from the adapter clock and the newest sensor samples.
 ///
-/// Rotation does not start the encoder task, so `encoder` is always absent here;
-/// the model ignores it for rotation.
-fn build_observation(started_at_ms: u64) -> Observation {
+/// Default builds clear the cached encoder sample at turn init and start no
+/// encoder sampling, so the encoder stays absent unless `telemetry_logs` is on.
+async fn build_observation(started_at_ms: u64) -> Observation {
     let now_ms = Instant::now().as_millis();
+    let encoder = feedback::get_latest_encoder_measurement()
+        .await
+        .map(|measurement| EncoderSample {
+            left: measurement.left,
+            right: measurement.right,
+            timestamp_ms: measurement.timestamp_ms,
+        });
     let sample = drain_latest_imu_since(started_at_ms);
 
     Observation {
         now_ms,
-        encoder: None,
+        encoder,
         yaw: sample.map(|measurement| YawSample {
             yaw_deg: measurement.orientation.yaw,
             timestamp_ms: measurement.timestamp_ms,

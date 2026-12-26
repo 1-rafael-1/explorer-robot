@@ -275,6 +275,7 @@ const fn turn_step_result(completion: &DriveQueueCompletion) -> TurnsTestStepRes
         final_yaw_deg,
         angle_error_deg,
         duration_ms,
+        ..
     } = step_completion.telemetry
     {
         step.error_deg = Some(angle_error_deg);
@@ -288,8 +289,8 @@ const fn turn_step_result(completion: &DriveQueueCompletion) -> TurnsTestStepRes
 /// Log one turn's always-on INFO summary and return the mapped step result.
 ///
 /// The summary carries target, achieved, signed error, duration and status in
-/// the neutral log line, plus the turn's anchored start and final yaw. High-rate
-/// control detail stays behind `telemetry_logs` in the drive trace.
+/// the neutral log line, plus the turn's anchored start and final yaw. The
+/// encoder travel and high-rate control detail stay behind `telemetry_logs`.
 fn report_turn(step_index: u8, completion: &DriveQueueCompletion) -> TurnsTestStepResult {
     let result = turn_step_result(completion);
     let summary = result.log_line();
@@ -300,6 +301,36 @@ fn report_turn(step_index: u8, completion: &DriveQueueCompletion) -> TurnsTestSt
         result.final_yaw_deg,
         summary.as_str()
     );
+    #[cfg(feature = "telemetry_logs")]
+    {
+        let (left_counts, right_counts, left_revs, right_revs) =
+            completion
+                .last_step_completion
+                .as_ref()
+                .map_or((None, None, None, None), |step| {
+                    if let CompletionTelemetry::RotateExact {
+                        achieved_left_counts,
+                        achieved_right_counts,
+                        achieved_left_revs,
+                        achieved_right_revs,
+                        ..
+                    } = step.telemetry
+                    {
+                        (
+                            Some(achieved_left_counts),
+                            Some(achieved_right_counts),
+                            Some(achieved_left_revs),
+                            Some(achieved_right_revs),
+                        )
+                    } else {
+                        (None, None, None, None)
+                    }
+                });
+        info!(
+            "turns: step={=u8} left_counts={=?} right_counts={=?} left_revs={=?} right_revs={=?}",
+            step_index, left_counts, right_counts, left_revs, right_revs
+        );
+    }
     if let Some(step_completion) = completion.last_step_completion.as_ref()
         && let CompletionStatus::Failed(reason) = step_completion.status
     {

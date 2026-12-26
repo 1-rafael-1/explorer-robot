@@ -191,7 +191,8 @@ impl DriveQueueSubmitError {
 /// Declared by the control module, executed by the dispatch.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum IntentTeardown {
-    /// Stop rotation IMU streaming.
+    /// Stop rotation IMU streaming (and rotation encoder sampling under
+    /// `telemetry_logs`).
     RotationImu,
     /// Stop distance IMU + motors.
     DistanceImuAndMotors,

@@ -397,6 +397,7 @@ const fn rotate(degrees: f32, direction: RotationDirection, motion: RotationMoti
         degrees,
         direction,
         motion,
+        scale: DirectionalDistanceScale::nominal(),
     }
 }
 

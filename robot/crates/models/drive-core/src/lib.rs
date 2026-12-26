@@ -114,6 +114,16 @@ pub enum CompletionTelemetry {
         angle_error_deg: f32,
         /// Duration in milliseconds.
         duration_ms: u64,
+        /// Signed sprocket revolutions on the left track, using the commanded
+        /// track direction for the sign and its directional scale.
+        achieved_left_revs: f32,
+        /// Signed sprocket revolutions on the right track, using the commanded
+        /// track direction for the sign and its directional scale.
+        achieved_right_revs: f32,
+        /// Signed encoder pulse counts accumulated on the left track.
+        achieved_left_counts: i32,
+        /// Signed encoder pulse counts accumulated on the right track.
+        achieved_right_counts: i32,
     },
     /// Telemetry for `DriveDistance`.
     DriveDistance {
@@ -259,6 +269,9 @@ pub enum IntentParams {
         direction: RotationDirection,
         /// Whether the turn happens in place or while the tracks keep moving.
         motion: RotationMotion,
+        /// Directional encoder scales used only to report accumulated track
+        /// travel in telemetry and trace; they do not affect the control law.
+        scale: DirectionalDistanceScale,
     },
     /// Drive a fixed distance, straight or along an arc.
     DriveDistance {
@@ -372,7 +385,8 @@ impl Intent {
                 degrees,
                 direction,
                 motion,
-            } => IntentState::RotateExact(rotation::RotationState::new(degrees, direction, motion, now_ms)),
+                scale,
+            } => IntentState::RotateExact(rotation::RotationState::new(degrees, direction, motion, scale, now_ms)),
             IntentParams::DriveDistance {
                 kind,
                 direction,

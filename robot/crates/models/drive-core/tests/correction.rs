@@ -18,8 +18,8 @@
 //! deadline of a `WaitUntil` before the next observation.
 
 use drive_core::{
-    CompletionTelemetry, DriveFault, DriveOutcome, Intent, IntentAction, IntentParams, Observation, RotationDirection,
-    RotationMotion, YawSample,
+    CompletionTelemetry, DirectionalDistanceScale, DriveFault, DriveOutcome, Intent, IntentAction, IntentParams,
+    Observation, RotationDirection, RotationMotion, YawSample,
 };
 
 /// Clockwise rotation.
@@ -46,6 +46,7 @@ const fn rotate(degrees: f32, direction: RotationDirection, motion: RotationMoti
         degrees,
         direction,
         motion,
+        scale: DirectionalDistanceScale::nominal(),
     }
 }
 
@@ -99,6 +100,7 @@ fn assert_rotate_telemetry(
             final_yaw_deg: actual_yaw,
             angle_error_deg: actual_error,
             duration_ms: actual_duration,
+            ..
         } => {
             match (actual_start, start_yaw_deg) {
                 (Some(actual), Some(expected)) => assert_close(actual, expected),

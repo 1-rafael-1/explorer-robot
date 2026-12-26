@@ -10,8 +10,8 @@
 //! deadline of a `WaitUntil` before the next observation.
 
 use drive_core::{
-    CompletionTelemetry, DriveFault, DriveOutcome, Intent, IntentAction, IntentParams, Observation, RotationDirection,
-    RotationMotion, YawSample,
+    CompletionTelemetry, DirectionalDistanceScale, DriveFault, DriveOutcome, EncoderSample, Intent, IntentAction,
+    IntentParams, Observation, RotationDirection, RotationMotion, YawSample,
 };
 
 /// Clockwise rotation.
@@ -36,6 +36,11 @@ const fn observation(now_ms: u64, yaw: Option<YawSample>) -> Observation {
     }
 }
 
+/// An observation carrying encoder and yaw samples.
+const fn observation_with_encoder(now_ms: u64, encoder: Option<EncoderSample>, yaw: Option<YawSample>) -> Observation {
+    Observation { now_ms, encoder, yaw }
+}
+
 /// A yaw sample stamped at `timestamp_ms`.
 const fn yaw(yaw_deg: f32, timestamp_ms: u64) -> Option<YawSample> {
     Some(YawSample { yaw_deg, timestamp_ms })
@@ -47,6 +52,7 @@ const fn rotate(degrees: f32, direction: RotationDirection, motion: RotationMoti
         degrees,
         direction,
         motion,
+        scale: DirectionalDistanceScale::nominal(),
     }
 }
 
@@ -125,6 +131,7 @@ fn assert_rotate_telemetry(
             final_yaw_deg: actual_yaw,
             angle_error_deg: actual_error,
             duration_ms: actual_duration,
+            ..
         } => {
             match (actual_start, start_yaw_deg) {
                 (Some(actual), Some(expected)) => assert_close(actual, expected),
@@ -617,6 +624,117 @@ fn a_while_moving_turn_completes_with_its_elapsed_duration() {
 
     // 1 100 − 1 000 = 100 ms.
     assert_completed(&intent, Some(0.0), -90.0, 0.0, 100);
+}
+
+#[test]
+fn a_stationary_turn_reports_signed_encoder_travel() {
+    let mut intent = Intent::new(rotate(90.0, CW, SPEED), 1_000);
+    start(&mut intent, 1_000);
+
+    // First control tick anchors yaw and sets the encoder delta baseline.
+    let first = intent.step(&observation_with_encoder(
+        1_020,
+        Some(EncoderSample {
+            left: 0,
+            right: 0,
+            timestamp_ms: 1_020,
+        }),
+        yaw(0.0, 1_020),
+    ));
+    assert_eq!(first.action, IntentAction::SetTracks { left: 60, right: -60 });
+
+    // The left track moves forward 100 pulses and the right track reverse 200.
+    let progress = intent.step(&observation_with_encoder(
+        1_040,
+        Some(EncoderSample {
+            left: 100,
+            right: 200,
+            timestamp_ms: 1_040,
+        }),
+        yaw(-90.5, 1_040),
+    ));
+    assert_eq!(progress.action, IntentAction::SetTracks { left: 0, right: 0 });
+    #[cfg(feature = "trace")]
+    {
+        let trace = progress.trace.expect("the trace feature is on");
+        assert_close(trace.achieved_left_revs, 100.0 / 330.0);
+        assert_close(trace.achieved_right_revs, -200.0 / 330.0);
+    }
+
+    // The correction settle finishes with no fresh yaw and publishes the outcome.
+    assert_eq!(
+        intent.step(&observation(1_040, None)).action,
+        IntentAction::WaitUntil { deadline_ms: 1_440 }
+    );
+    assert_eq!(intent.step(&observation(1_440, None)).action, IntentAction::Finished);
+    match intent.outcome() {
+        Some(DriveOutcome::Completed { telemetry }) => match telemetry {
+            CompletionTelemetry::RotateExact {
+                achieved_left_counts,
+                achieved_right_counts,
+                achieved_left_revs,
+                achieved_right_revs,
+                ..
+            } => {
+                assert_eq!(achieved_left_counts, 100);
+                assert_eq!(achieved_right_counts, -200);
+                assert_close(achieved_left_revs, 100.0 / 330.0);
+                assert_close(achieved_right_revs, -200.0 / 330.0);
+            }
+            other => panic!("expected RotateExact telemetry, got {other:?}"),
+        },
+        other => panic!("expected Completed, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_overshoot_reversal_reverses_the_encoder_sign() {
+    let mut intent = Intent::new(rotate(90.0, CW, SPEED), 1_000);
+    start(&mut intent, 1_000);
+
+    let _ = intent.step(&observation_with_encoder(
+        1_020,
+        Some(EncoderSample {
+            left: 0,
+            right: 0,
+            timestamp_ms: 1_020,
+        }),
+        yaw(0.0, 1_020),
+    ));
+    let _ = intent.step(&observation_with_encoder(
+        1_040,
+        Some(EncoderSample {
+            left: 60,
+            right: 60,
+            timestamp_ms: 1_040,
+        }),
+        yaw(-30.0, 1_040),
+    ));
+    assert_eq!(
+        tick(&mut intent, 1_060, -95.0),
+        IntentAction::SetTracks { left: -46, right: 46 }
+    );
+    let _ = intent.step(&observation_with_encoder(
+        1_080,
+        Some(EncoderSample {
+            left: 80,
+            right: 90,
+            timestamp_ms: 1_080,
+        }),
+        yaw(-95.0, 1_080),
+    ));
+
+    match intent.cancellation_telemetry(1_120) {
+        CompletionTelemetry::RotateExact {
+            achieved_left_counts,
+            achieved_right_counts,
+            ..
+        } => {
+            assert_eq!(achieved_left_counts, 40);
+            assert_eq!(achieved_right_counts, -30);
+        }
+        other => panic!("expected RotateExact telemetry, got {other:?}"),
+    }
 }
 
 #[test]

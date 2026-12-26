@@ -413,9 +413,15 @@ async fn process_set_tracks(
     // the negation of the logically resolved command. The log's hardware duty uses
     // the same `hardware_duty` helper as the hardware write, so the two cannot
     // disagree; the stage keeps the logical duty.
+    #[cfg(any(
+        feature = "telemetry_logs",
+        feature = "bench_motor_calibrate",
+        feature = "bench_motor_measure"
+    ))]
     let hardware_left = hardware_duty(Track::Left, final_left);
 
-    debug!(
+    #[cfg(feature = "telemetry_logs")]
+    info!(
         "SetTracks{}: logical [{}, {}] -> resolved_permille [{}, {}] (vcomp: {}); hardware_permille left {} (inverted={})",
         match layers {
             CalibrationLayers::Raw => " (raw)",

@@ -341,6 +341,8 @@ pub(super) async fn execute_intent_teardown(teardown: IntentTeardown) {
     match teardown {
         IntentTeardown::RotationImu => {
             lifecycle::stop_rotation_imu();
+            #[cfg(feature = "telemetry_logs")]
+            lifecycle::stop_encoder_sampling().await;
         }
         IntentTeardown::DistanceImuAndMotors => {
             // Stop motors first (safety: covers failure paths where the controller
