@@ -78,7 +78,9 @@ cross-direction equality).
   nominal scale and reports Missing; it never mirrors the other direction. A
   direction's scale selects both the encoder target and the reported distance
   for travel in that direction, including curve/arc distance legs. Rotation and
-  in-place turns do not use a distance scale.
+  in-place turns do not use a distance scale for control; rotation telemetry
+  may carry the Directional Distance Scale only to report accumulated track
+  travel.
 - **Direction Speed Trim** is derived at runtime from the Directional Distance
   Scale and trims each direction's Target Speed before inversion through the
   leg's measured speed series, so equal requested speeds give equal ground

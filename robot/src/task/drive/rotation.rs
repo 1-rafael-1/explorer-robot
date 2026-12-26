@@ -65,7 +65,7 @@ pub(super) async fn init(
 ) -> super::state::ActiveIntent {
     lifecycle::start_rotation_imu();
     clear_imu_measurements();
-    let scale = calibration::get_directional_distance_scale().await;
+    let directional_distance_scale = calibration::get_directional_distance_scale().await;
 
     motor_driver::send_motor_command(MotorCommand::SetTracks {
         left_speed: 0,
@@ -83,7 +83,7 @@ pub(super) async fn init(
             degrees,
             direction,
             motion,
-            scale,
+            directional_distance_scale,
         },
         started_at_ms,
     );

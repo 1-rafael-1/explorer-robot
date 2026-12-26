@@ -5,8 +5,9 @@
 //! stationary and while-moving speed laws, ramp-down near the threshold,
 //! tolerance completion, overshoot reversal, the flip limit, the overall
 //! timeout and the turn's completion telemetry. A stationary turn that reaches
-//! tolerance hands over to the provisional post-stop correction phase in
-//! [`crate::correction`], which owns the remaining policy and telemetry.
+//! tolerance brakes and hands over to the provisional post-stop correction phase
+//! in [`crate::correction`], which owns the braked rest checks, remaining policy
+//! and telemetry. A while-moving turn keeps its zero-speed stop contract.
 //!
 //! It is a pure step machine. It never reads a clock, starts a sensor,
 //! commands a motor or allocates: every timestamp comes from the
@@ -193,15 +194,17 @@ impl RotationState {
         target_angle: f32,
         direction: RotationDirection,
         motion: RotationMotion,
-        scale: DirectionalDistanceScale,
+        directional_distance_scale: DirectionalDistanceScale,
         started_at_ms: u64,
     ) -> Self {
         let base_speed = match motion {
             RotationMotion::Stationary { speed: _ } => 0,
             RotationMotion::WhileMoving(speed) => speed,
         };
-        let forward_counts_per_rev = scale.scale(Direction::Forward).counts_per_cm() * SPROCKET_CIRCUMFERENCE_CM;
-        let reverse_counts_per_rev = scale.scale(Direction::Reverse).counts_per_cm() * SPROCKET_CIRCUMFERENCE_CM;
+        let forward_counts_per_rev =
+            directional_distance_scale.scale(Direction::Forward).counts_per_cm() * SPROCKET_CIRCUMFERENCE_CM;
+        let reverse_counts_per_rev =
+            directional_distance_scale.scale(Direction::Reverse).counts_per_cm() * SPROCKET_CIRCUMFERENCE_CM;
 
         Self {
             target_angle,
@@ -342,15 +345,25 @@ impl RotationState {
         angle_error_deg: f32,
         duration_ms: u64,
     ) -> CompletionTelemetry {
+        let travel = if self.last_encoder.is_some() {
+            (
+                Some(self.accumulated_left_revs),
+                Some(self.accumulated_right_revs),
+                Some(self.accumulated_left_counts),
+                Some(self.accumulated_right_counts),
+            )
+        } else {
+            (None, None, None, None)
+        };
         CompletionTelemetry::RotateExact {
             start_yaw_deg,
             final_yaw_deg,
             angle_error_deg,
             duration_ms,
-            achieved_left_revs: self.accumulated_left_revs,
-            achieved_right_revs: self.accumulated_right_revs,
-            achieved_left_counts: self.accumulated_left_counts,
-            achieved_right_counts: self.accumulated_right_counts,
+            achieved_left_revs: travel.0,
+            achieved_right_revs: travel.1,
+            achieved_left_counts: travel.2,
+            achieved_right_counts: travel.3,
         }
     }
 
@@ -418,9 +431,9 @@ impl RotationState {
 
     /// Record a successful turn and emit the stop command.
     ///
-    /// A while-moving turn publishes its outcome and finishes. A stationary turn
-    /// hands over to the correction phase, which owns the terminal telemetry
-    /// from here on.
+    /// A while-moving turn publishes its outcome and finishes with a zero-speed
+    /// stop. A stationary turn brakes and hands over to the correction phase,
+    /// which owns the braked rest checks and terminal telemetry from here on.
     fn complete(&mut self, sample: &YawSample, now_ms: u64) -> Step {
         if matches!(self.motion, RotationMotion::Stationary { .. }) {
             self.correction = Some(Correction::new(
@@ -433,7 +446,7 @@ impl RotationState {
                 now_ms,
             ));
             self.phase = Phase::Correction;
-            return self.make_step(IntentAction::SetTracks { left: 0, right: 0 });
+            return self.make_step(IntentAction::BrakeAll);
         }
 
         self.pending_outcome = Some(DriveOutcome::Completed {
@@ -490,6 +503,9 @@ impl RotationState {
     }
 
     /// Record a terminal failure at `now_ms` and emit the stop command.
+    ///
+    /// A stationary turn brakes to rest; a while-moving turn keeps its
+    /// zero-speed stop contract.
     fn fail(&mut self, fault: DriveFault, now_ms: u64) -> Step {
         self.pending_outcome = Some(DriveOutcome::Failed {
             fault,
@@ -501,7 +517,12 @@ impl RotationState {
             ),
         });
         self.phase = Phase::Stopping;
-        self.make_step(IntentAction::SetTracks { left: 0, right: 0 })
+        let stop = if matches!(self.motion, RotationMotion::Stationary { .. }) {
+            IntentAction::BrakeAll
+        } else {
+            IntentAction::SetTracks { left: 0, right: 0 }
+        };
+        self.make_step(stop)
     }
 
     /// Build a step, attaching a trace snapshot only when the `trace` feature is on.

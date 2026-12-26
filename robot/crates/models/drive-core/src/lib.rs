@@ -115,15 +115,20 @@ pub enum CompletionTelemetry {
         /// Duration in milliseconds.
         duration_ms: u64,
         /// Signed sprocket revolutions on the left track, using the commanded
-        /// track direction for the sign and its directional scale.
-        achieved_left_revs: f32,
+        /// track direction for the sign and its directional scale. `None` when no
+        /// encoder sample was observed (for example a build without encoder
+        /// sampling).
+        achieved_left_revs: Option<f32>,
         /// Signed sprocket revolutions on the right track, using the commanded
-        /// track direction for the sign and its directional scale.
-        achieved_right_revs: f32,
-        /// Signed encoder pulse counts accumulated on the left track.
-        achieved_left_counts: i32,
-        /// Signed encoder pulse counts accumulated on the right track.
-        achieved_right_counts: i32,
+        /// track direction for the sign and its directional scale. `None` when no
+        /// encoder sample was observed.
+        achieved_right_revs: Option<f32>,
+        /// Signed encoder pulse counts accumulated on the left track. `None` when
+        /// no encoder sample was observed.
+        achieved_left_counts: Option<i32>,
+        /// Signed encoder pulse counts accumulated on the right track. `None` when
+        /// no encoder sample was observed.
+        achieved_right_counts: Option<i32>,
     },
     /// Telemetry for `DriveDistance`.
     DriveDistance {
@@ -245,7 +250,7 @@ pub enum DriveFault {
     RotationTimeout,
     /// The correction phase overshot the target more times than allowed.
     CorrectionLimit,
-    /// One correction iteration ran past its timeout.
+    /// The correction phase ran past its timeout or could not settle to rest.
     CorrectionTimeout,
     /// Every correction iteration was used without reaching tolerance.
     CorrectionExhausted,
@@ -269,9 +274,9 @@ pub enum IntentParams {
         direction: RotationDirection,
         /// Whether the turn happens in place or while the tracks keep moving.
         motion: RotationMotion,
-        /// Directional encoder scales used only to report accumulated track
-        /// travel in telemetry and trace; they do not affect the control law.
-        scale: DirectionalDistanceScale,
+        /// Directional Distance Scale used only to report accumulated track
+        /// travel in telemetry and trace; it does not affect the control law.
+        directional_distance_scale: DirectionalDistanceScale,
     },
     /// Drive a fixed distance, straight or along an arc.
     DriveDistance {
@@ -385,8 +390,14 @@ impl Intent {
                 degrees,
                 direction,
                 motion,
-                scale,
-            } => IntentState::RotateExact(rotation::RotationState::new(degrees, direction, motion, scale, now_ms)),
+                directional_distance_scale,
+            } => IntentState::RotateExact(rotation::RotationState::new(
+                degrees,
+                direction,
+                motion,
+                directional_distance_scale,
+                now_ms,
+            )),
             IntentParams::DriveDistance {
                 kind,
                 direction,

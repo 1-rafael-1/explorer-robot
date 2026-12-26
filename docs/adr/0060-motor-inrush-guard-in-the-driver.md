@@ -8,7 +8,7 @@ sequences a direction change through an immediate brake, a 120 ms hold and an up
 guard is open loop and lives in the driver so the Drive Queue, Drive Core and every other caller
 stay unaware of it. The pure model is a new `motor-inrush-guard` crate.
 
-**Status:** accepted.
+**Status:** accepted; amended by ADR-0067 (Correction Steps bypass the guard).
 
 **Considered Options**
 

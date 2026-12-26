@@ -52,7 +52,7 @@ const fn rotate(degrees: f32, direction: RotationDirection, motion: RotationMoti
         degrees,
         direction,
         motion,
-        scale: DirectionalDistanceScale::nominal(),
+        directional_distance_scale: DirectionalDistanceScale::nominal(),
     }
 }
 
@@ -354,18 +354,30 @@ fn the_first_sample_anchors_the_absolute_target() {
         tick(&mut cw, 1_040, 160.0),
         IntentAction::SetTracks { left: 47, right: -47 }
     );
-    // Reaching 150° completes the turn; the stationary turn then settles for
-    // 400 ms before the correction phase finishes.
-    assert_eq!(
-        tick(&mut cw, 1_060, 150.0),
-        IntentAction::SetTracks { left: 0, right: 0 }
-    );
+    // Reaching 150° completes the turn; the stationary turn brakes and confirms
+    // rest at 1 260 before the correction phase finishes.
+    assert_eq!(tick(&mut cw, 1_060, 150.0), IntentAction::BrakeAll);
     assert_eq!(
         cw.step(&observation(1_060, None)).action,
-        IntentAction::WaitUntil { deadline_ms: 1_460 }
+        IntentAction::WaitUntil { deadline_ms: 1_110 }
     );
-    assert_eq!(cw.step(&observation(1_460, None)).action, IntentAction::Finished);
-    assert_completed(&cw, Some(170.0), 150.0, 0.0, 460);
+    assert_eq!(
+        cw.step(&observation(1_110, yaw(150.0, 1_110))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_160 }
+    );
+    assert_eq!(
+        cw.step(&observation(1_160, yaw(150.0, 1_160))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_210 }
+    );
+    assert_eq!(
+        cw.step(&observation(1_210, yaw(150.0, 1_210))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_260 }
+    );
+    assert_eq!(
+        cw.step(&observation(1_260, yaw(150.0, 1_260))).action,
+        IntentAction::Finished
+    );
+    assert_completed(&cw, Some(170.0), 150.0, 0.0, 260);
 
     // Counter-clockwise 20° from 170°: target yaw wraps to −170°.
     let mut ccw = Intent::new(rotate(20.0, CCW, SPEED), 1_000);
@@ -378,16 +390,28 @@ fn the_first_sample_anchors_the_absolute_target() {
         tick(&mut ccw, 1_040, 180.0),
         IntentAction::SetTracks { left: -47, right: 47 }
     );
-    assert_eq!(
-        tick(&mut ccw, 1_060, -170.0),
-        IntentAction::SetTracks { left: 0, right: 0 }
-    );
+    assert_eq!(tick(&mut ccw, 1_060, -170.0), IntentAction::BrakeAll);
     assert_eq!(
         ccw.step(&observation(1_060, None)).action,
-        IntentAction::WaitUntil { deadline_ms: 1_460 }
+        IntentAction::WaitUntil { deadline_ms: 1_110 }
     );
-    assert_eq!(ccw.step(&observation(1_460, None)).action, IntentAction::Finished);
-    assert_completed(&ccw, Some(170.0), -170.0, 0.0, 460);
+    assert_eq!(
+        ccw.step(&observation(1_110, yaw(-170.0, 1_110))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_160 }
+    );
+    assert_eq!(
+        ccw.step(&observation(1_160, yaw(-170.0, 1_160))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_210 }
+    );
+    assert_eq!(
+        ccw.step(&observation(1_210, yaw(-170.0, 1_210))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_260 }
+    );
+    assert_eq!(
+        ccw.step(&observation(1_260, yaw(-170.0, 1_260))).action,
+        IntentAction::Finished
+    );
+    assert_completed(&ccw, Some(170.0), -170.0, 0.0, 260);
 }
 
 #[test]
@@ -454,24 +478,36 @@ fn a_sample_within_tolerance_completes_the_turn() {
     );
 
     // −0.5° error is exactly inside the tolerance.
-    assert_eq!(
-        tick(&mut intent, 1_040, -90.5),
-        IntentAction::SetTracks { left: 0, right: 0 }
-    );
+    assert_eq!(tick(&mut intent, 1_040, -90.5), IntentAction::BrakeAll);
     assert!(
         intent.outcome().is_none(),
         "the outcome is published only with Finished"
     );
 
-    // The stationary turn now runs the correction phase: a 400 ms settle with
-    // no fresh sample keeps the turn's final yaw, which is already converged.
+    // The stationary turn now runs the correction phase's braked rest check:
+    // four fresh polls confirm rest at 1 240, then the turn finishes there.
     assert_eq!(
         intent.step(&observation(1_040, None)).action,
-        IntentAction::WaitUntil { deadline_ms: 1_440 }
+        IntentAction::WaitUntil { deadline_ms: 1_090 }
     );
-    assert_eq!(intent.step(&observation(1_440, None)).action, IntentAction::Finished);
-    // final yaw −90.5, error 0.5, duration 440 ms.
-    assert_completed(&intent, Some(0.0), -90.5, 0.5, 440);
+    assert_eq!(
+        intent.step(&observation(1_090, yaw(-90.5, 1_090))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_140 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_140, yaw(-90.5, 1_140))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_190 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_190, yaw(-90.5, 1_190))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_240 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_240, yaw(-90.5, 1_240))).action,
+        IntentAction::Finished
+    );
+    // final yaw −90.5, error 0.5, duration 240 ms.
+    assert_completed(&intent, Some(0.0), -90.5, 0.5, 240);
     assert_eq!(
         intent.step(&observation(1_999, None)).action,
         IntentAction::Finished,
@@ -514,9 +550,9 @@ fn the_turn_fails_after_the_flip_limit() {
         last = tick(&mut intent, now, sample);
     }
 
-    // The twelfth flip fails the turn with the stop command.
+    // The twelfth flip fails the turn with an active brake.
     assert_eq!(now, 1_260);
-    assert_eq!(last, IntentAction::SetTracks { left: 0, right: 0 });
+    assert_eq!(last, IntentAction::BrakeAll);
     assert_eq!(intent.step(&observation(now, None)).action, IntentAction::Finished);
     // Start yaw 0°, final yaw 0°, error −90°, duration 260 ms.
     assert_failed(&intent, DriveFault::CorrectionLimit, Some(0.0), 0.0, -90.0, 260);
@@ -545,7 +581,7 @@ fn the_turn_fails_when_the_overshoot_correction_runs_too_long() {
 
     // 1 040 + 4 020 ms: the first tick strictly past the 4 000 ms bound.
     assert_eq!(now, 5_060);
-    assert_eq!(last, IntentAction::SetTracks { left: 0, right: 0 });
+    assert_eq!(last, IntentAction::BrakeAll);
     assert_eq!(intent.step(&observation(now, None)).action, IntentAction::Finished);
     // Start yaw 0°, final yaw −95°, error +5°, duration 4 060 ms.
     assert_failed(&intent, DriveFault::CorrectionTimeout, Some(0.0), -95.0, 5.0, 4_060);
@@ -569,7 +605,7 @@ fn the_turn_times_out_with_samples_present() {
 
     // 8 000 ms is a strict bound: the first tick at 8 020 ms fails.
     assert_eq!(now, 9_020);
-    assert_eq!(last, IntentAction::SetTracks { left: 0, right: 0 });
+    assert_eq!(last, IntentAction::BrakeAll);
     assert_eq!(intent.step(&observation(now, None)).action, IntentAction::Finished);
     // The start anchored at 0°; no sample ever moved the turn, so the final yaw
     // is still 0°.
@@ -584,11 +620,8 @@ fn the_turn_times_out_when_no_sample_ever_arrives() {
 
     let (actions, finished_at) = run(&mut intent, first_deadline, |_| None);
 
-    // The last two actions are always the stop command and Finished.
-    assert_eq!(
-        actions[actions.len() - 2],
-        IntentAction::SetTracks { left: 0, right: 0 }
-    );
+    // The last two actions are always the active brake and Finished.
+    assert_eq!(actions[actions.len() - 2], IntentAction::BrakeAll);
     assert_eq!(actions[actions.len() - 1], IntentAction::Finished);
     // The 8 000 ms bound is reached on a 40 ms no-sample tick cadence.
     assert_eq!(finished_at, 9_020);
@@ -653,7 +686,7 @@ fn a_stationary_turn_reports_signed_encoder_travel() {
         }),
         yaw(-90.5, 1_040),
     ));
-    assert_eq!(progress.action, IntentAction::SetTracks { left: 0, right: 0 });
+    assert_eq!(progress.action, IntentAction::BrakeAll);
     #[cfg(feature = "trace")]
     {
         let trace = progress.trace.expect("the trace feature is on");
@@ -661,12 +694,27 @@ fn a_stationary_turn_reports_signed_encoder_travel() {
         assert_close(trace.achieved_right_revs, -200.0 / 330.0);
     }
 
-    // The correction settle finishes with no fresh yaw and publishes the outcome.
+    // The braked rest check publishes the outcome at the resting yaw.
     assert_eq!(
         intent.step(&observation(1_040, None)).action,
-        IntentAction::WaitUntil { deadline_ms: 1_440 }
+        IntentAction::WaitUntil { deadline_ms: 1_090 }
     );
-    assert_eq!(intent.step(&observation(1_440, None)).action, IntentAction::Finished);
+    assert_eq!(
+        intent.step(&observation(1_090, yaw(-90.5, 1_090))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_140 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_140, yaw(-90.5, 1_140))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_190 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_190, yaw(-90.5, 1_190))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_240 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_240, yaw(-90.5, 1_240))).action,
+        IntentAction::Finished
+    );
     match intent.outcome() {
         Some(DriveOutcome::Completed { telemetry }) => match telemetry {
             CompletionTelemetry::RotateExact {
@@ -676,14 +724,34 @@ fn a_stationary_turn_reports_signed_encoder_travel() {
                 achieved_right_revs,
                 ..
             } => {
-                assert_eq!(achieved_left_counts, 100);
-                assert_eq!(achieved_right_counts, -200);
-                assert_close(achieved_left_revs, 100.0 / 330.0);
-                assert_close(achieved_right_revs, -200.0 / 330.0);
+                assert_eq!(achieved_left_counts, Some(100));
+                assert_eq!(achieved_right_counts, Some(-200));
+                assert_close(achieved_left_revs.expect("left travel recorded"), 100.0 / 330.0);
+                assert_close(achieved_right_revs.expect("right travel recorded"), -200.0 / 330.0);
             }
             other => panic!("expected RotateExact telemetry, got {other:?}"),
         },
         other => panic!("expected Completed, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_turn_without_encoder_samples_reports_unknown_travel() {
+    let intent = Intent::new(rotate(90.0, CW, SPEED), 1_000);
+    match intent.cancellation_telemetry(1_500) {
+        CompletionTelemetry::RotateExact {
+            achieved_left_revs,
+            achieved_right_revs,
+            achieved_left_counts,
+            achieved_right_counts,
+            ..
+        } => {
+            assert_eq!(achieved_left_revs, None);
+            assert_eq!(achieved_right_revs, None);
+            assert_eq!(achieved_left_counts, None);
+            assert_eq!(achieved_right_counts, None);
+        }
+        other => panic!("expected RotateExact telemetry, got {other:?}"),
     }
 }
 
@@ -730,8 +798,8 @@ fn an_overshoot_reversal_reverses_the_encoder_sign() {
             achieved_right_counts,
             ..
         } => {
-            assert_eq!(achieved_left_counts, 40);
-            assert_eq!(achieved_right_counts, -30);
+            assert_eq!(achieved_left_counts, Some(40));
+            assert_eq!(achieved_right_counts, Some(-30));
         }
         other => panic!("expected RotateExact telemetry, got {other:?}"),
     }

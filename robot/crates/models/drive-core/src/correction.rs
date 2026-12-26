@@ -1,9 +1,9 @@
 //! The provisional post-stop rotation correction policy.
 //!
-//! An explicit phase machine: settle after the turn stops, a torque-ladder
-//! pulse, a post-pulse settle, then the next iteration or a terminal result. It
-//! runs only for a stationary turn that reached the target tolerance; a
-//! while-moving turn never enters it.
+//! An explicit phase machine: a braked rest check after the stationary turn
+//! brakes, a torque-ladder pulse, a braked post-pulse rest check, then the next
+//! iteration or a terminal result. It runs only for a stationary turn that
+//! reached the target tolerance; a while-moving turn never enters it.
 //!
 //! The module is pure. It reads only [`Observation::now_ms`] and
 //! [`Observation::yaw`], never reads a clock, starts a sensor, commands a motor
@@ -12,30 +12,41 @@
 //!
 //! The policy is provisional and isolated: the physical result is recorded on
 //! the bench, not gated. The transitions, the torque ladder, the overshoot
-//! accounting, the per-iteration timeout and the exhaustion path are pinned by
-//! host tests.
+//! accounting, the rest window, the per-iteration timeout and the exhaustion
+//! path are pinned by host tests.
 //!
 //! # Policy
 //!
-//! 1. **Settle** — after the turn stop, wait up to [`SETTLE_MS`] for a fresh
-//!    yaw sample. A sample that is already available ends the wait immediately;
-//!    otherwise the wait runs to its deadline and the previous sample is kept.
-//! 2. **Iteration entry** — converge if `|error| <= TOLERANCE_DEG`. Otherwise
-//!    count an overshoot when the error sign flipped since the previous
-//!    iteration, and emit the next pulse.
+//! Every stop is an active [`IntentAction::BrakeAll`] (the adapter's Latched
+//! Stop), never a zero `SetTracks` coast; a later pulse `SetTracks` clears the
+//! brake latch. The 50 % breakaway floor is kept because the assembled robot
+//! needs it to move reliably, and braking removes the freewheel coast that
+//! otherwise carried a pulse past the target.
+//!
+//! 1. **Braked rest check** — after the stationary turn brakes (and after every
+//!    pulse stops), poll fresh yaw samples every [`REST_POLL_MS`]. The robot is
+//!    at rest once the yaw stays within [`REST_DELTA_DEG`] of a window anchor
+//!    for [`REST_WINDOW_MS`]; a larger move restarts the window. The wait is
+//!    bounded by [`REST_TIMEOUT_MS`] and fails with `CorrectionTimeout` if rest
+//!    is not confirmed. No convergence or telemetry is accepted from a moving
+//!    sample.
+//! 2. **Iteration entry** — converge at the resting yaw if
+//!    `|error| <= TOLERANCE_DEG`. Otherwise count an overshoot when the error
+//!    sign flipped since the previous iteration, and emit the next pulse.
 //! 3. **Pulse** — a pulse at the torque-ladder speed whose sign follows the
 //!    error. While it runs, a fresh sample either converges, flips the error
 //!    sign (an overshoot) or neither. A converged, flipped or timed-out pulse
-//!    stops the tracks and hands over to the post-pulse settle; a while-moving
-//!    sample is never the terminal yaw.
-//! 4. **Post-pulse settle** — wait up to [`SETTLE_MS`] for the coast to land,
-//!    then converge at the settled yaw or start the next iteration. After
-//!    [`MAX_ITERATIONS`] pulses without convergence the correction is exhausted.
+//!    brakes immediately and hands over to the post-pulse rest check; a
+//!    while-moving sample is never the terminal yaw.
+//! 4. **Post-pulse rest check** — evaluate at the resting yaw. Convergence
+//!    finishes at that resting yaw; otherwise increment the iteration and
+//!    continue. After [`MAX_ITERATIONS`] pulses without convergence the
+//!    correction is exhausted.
 
 use libm::roundf;
 
 use crate::{
-    CompletionTelemetry, DriveFault, DriveOutcome, IntentAction, Observation, RotationDirection,
+    CompletionTelemetry, DriveFault, DriveOutcome, IntentAction, Observation, RotationDirection, YawSample,
     rotation::normalize_angle,
 };
 
@@ -45,8 +56,14 @@ use crate::{
 const TOLERANCE_DEG: f32 = 0.5;
 /// Maximum correction iterations (pulses) after the initial turn stops.
 const MAX_ITERATIONS: u8 = 15;
-/// Settle wait after the turn stops and after each pulse (ms).
-const SETTLE_MS: u64 = 400;
+/// Maximum time to wait for the braked robot to rest at each stop (ms).
+const REST_TIMEOUT_MS: u64 = 500;
+/// Poll interval for fresh yaw samples while waiting for braked rest (ms).
+const REST_POLL_MS: u64 = 50;
+/// Maximum yaw movement allowed across the rest window (degrees).
+const REST_DELTA_DEG: f32 = 0.2;
+/// Time the yaw must stay inside [`REST_DELTA_DEG`] to confirm rest (ms).
+const REST_WINDOW_MS: u64 = 150;
 /// Starting speed for the first pulse (0-100 %).
 ///
 /// The assembled robot needs at least 50 % to break away reliably; earlier
@@ -71,12 +88,13 @@ const SPEED_PER_DEG: f32 = 6.0;
 /// Where the correction phase is between adapter actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
-    /// Waiting for a settle sample until `deadline_ms`.
-    Settle {
-        /// Absolute time at which the settle wait gives up on a fresh sample.
+    /// Brake is latched; waiting for fresh yaw samples to confirm rest until
+    /// `deadline_ms`.
+    Rest {
+        /// Absolute time at which the braked rest check times out.
         deadline_ms: u64,
-        /// Whether this settle follows a pulse, and so increments the iteration
-        /// and checks the exhaustion limit when it ends.
+        /// Whether this rest check follows a pulse, and so increments the
+        /// iteration and checks the exhaustion limit when it ends.
         after_pulse: bool,
     },
     /// Check convergence, then emit a pulse or finish.
@@ -113,6 +131,8 @@ pub struct Correction {
     overshoot_count: u8,
     /// Error sign at the previous iteration entry, for inter-iteration overshoots.
     last_error_sign: i8,
+    /// Yaw and sample time that anchored the current braked-rest window.
+    rest_anchor: Option<(f32, u64)>,
     /// The terminal outcome, present once the correction has finished.
     outcome: Option<DriveOutcome>,
     /// Where the phase machine is between adapter actions.
@@ -144,9 +164,10 @@ impl Correction {
             iteration: 0,
             overshoot_count: 0,
             last_error_sign: 0,
+            rest_anchor: None,
             outcome: None,
-            phase: Phase::Settle {
-                deadline_ms: now_ms.saturating_add(SETTLE_MS),
+            phase: Phase::Rest {
+                deadline_ms: now_ms.saturating_add(REST_TIMEOUT_MS),
                 after_pulse: false,
             },
         }
@@ -155,32 +176,52 @@ impl Correction {
     /// Advance the correction by one action.
     ///
     /// Pure: every time and sample comes from `obs`. Decision-only phases
-    /// (settle expiry, iteration entry) are resolved inside this call, so every
+    /// (rest expiry, iteration entry) are resolved inside this call, so every
     /// return is exactly one action for the adapter.
     pub fn step(&mut self, obs: &Observation) -> IntentAction {
         loop {
             match self.phase {
-                Phase::Settle {
+                Phase::Rest {
                     deadline_ms,
                     after_pulse,
                 } => {
-                    let settled = self.absorb(obs);
-                    if !settled && obs.now_ms < deadline_ms {
-                        return IntentAction::WaitUntil { deadline_ms };
+                    if let Some(sample) = self.absorb(obs) {
+                        match self.rest_anchor {
+                            Some((anchor_yaw, anchor_ms)) => {
+                                if normalize_angle(sample.yaw_deg - anchor_yaw).abs() > REST_DELTA_DEG {
+                                    self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
+                                } else if sample.timestamp_ms.saturating_sub(anchor_ms) >= REST_WINDOW_MS {
+                                    self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
+                                    if after_pulse {
+                                        if self.converged() {
+                                            self.complete(obs.now_ms);
+                                            return IntentAction::Finished;
+                                        }
+                                        self.iteration = self.iteration.saturating_add(1);
+                                        if self.iteration >= MAX_ITERATIONS {
+                                            self.exhaust(obs.now_ms);
+                                            return IntentAction::Finished;
+                                        }
+                                    }
+                                    self.phase = Phase::IterationEntry;
+                                    continue;
+                                }
+                            }
+                            None => {
+                                self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
+                            }
+                        }
                     }
 
-                    if after_pulse {
-                        if self.converged() {
-                            self.complete(obs.now_ms);
-                            return IntentAction::Finished;
-                        }
-                        self.iteration = self.iteration.saturating_add(1);
-                        if self.iteration >= MAX_ITERATIONS {
-                            self.exhaust(obs.now_ms);
-                            return IntentAction::Finished;
-                        }
+                    if obs.now_ms >= deadline_ms {
+                        self.fail(DriveFault::CorrectionTimeout, obs.now_ms);
+                        return IntentAction::Finished;
                     }
-                    self.phase = Phase::IterationEntry;
+
+                    let next_deadline = obs.now_ms.saturating_add(REST_POLL_MS).min(deadline_ms);
+                    return IntentAction::WaitUntil {
+                        deadline_ms: next_deadline,
+                    };
                 }
                 Phase::IterationEntry => {
                     if self.converged() {
@@ -203,30 +244,24 @@ impl Correction {
                 }
                 Phase::Pulse { deadline_ms, sign } => {
                     if obs.now_ms > deadline_ms {
-                        self.phase = Phase::Settle {
-                            deadline_ms: obs.now_ms.saturating_add(SETTLE_MS),
-                            after_pulse: true,
-                        };
-                        return IntentAction::SetTracks { left: 0, right: 0 };
+                        // Consume any sample already in this observation so the
+                        // rest window starts from samples after the brake.
+                        self.absorb(obs);
+                        self.start_rest(obs.now_ms, true);
+                        return IntentAction::BrakeAll;
                     }
 
-                    if self.absorb(obs) {
+                    if self.absorb(obs).is_some() {
                         if self.converged() {
-                            // A moving sample is not the resting yaw: stop and
-                            // let the post-pulse settle re-evaluate the error.
-                            self.phase = Phase::Settle {
-                                deadline_ms: obs.now_ms.saturating_add(SETTLE_MS),
-                                after_pulse: true,
-                            };
-                            return IntentAction::SetTracks { left: 0, right: 0 };
+                            // A moving sample is not the resting yaw: brake and
+                            // let the post-pulse rest check re-evaluate the error.
+                            self.start_rest(obs.now_ms, true);
+                            return IntentAction::BrakeAll;
                         }
                         if self.error_sign() != sign {
                             self.overshoot_count = self.overshoot_count.saturating_add(1);
-                            self.phase = Phase::Settle {
-                                deadline_ms: obs.now_ms.saturating_add(SETTLE_MS),
-                                after_pulse: true,
-                            };
-                            return IntentAction::SetTracks { left: 0, right: 0 };
+                            self.start_rest(obs.now_ms, true);
+                            return IntentAction::BrakeAll;
                         }
                     }
 
@@ -262,16 +297,25 @@ impl Correction {
 
     /// Consume a fresh yaw sample from `obs`, if there is one.
     ///
-    /// Returns `true` when a sample newer than the last consumed one arrived.
-    const fn absorb(&mut self, obs: &Observation) -> bool {
+    /// Returns the consumed sample when it is newer than the last one.
+    const fn absorb(&mut self, obs: &Observation) -> Option<YawSample> {
         match obs.yaw {
             Some(sample) if sample.timestamp_ms > self.last_sample_ms => {
                 self.last_yaw = sample.yaw_deg;
                 self.last_sample_ms = sample.timestamp_ms;
-                true
+                Some(sample)
             }
-            _ => false,
+            _ => None,
         }
+    }
+
+    /// Enter a braked rest check at `now_ms`.
+    const fn start_rest(&mut self, now_ms: u64, after_pulse: bool) {
+        self.rest_anchor = None;
+        self.phase = Phase::Rest {
+            deadline_ms: now_ms.saturating_add(REST_TIMEOUT_MS),
+            after_pulse,
+        };
     }
 
     /// Whether the remaining error is inside the tolerance.
@@ -325,8 +369,13 @@ impl Correction {
 
     /// Record the exhaustion failure after the last iteration.
     fn exhaust(&mut self, now_ms: u64) {
+        self.fail(DriveFault::CorrectionExhausted, now_ms);
+    }
+
+    /// Record a terminal correction failure at `now_ms`.
+    fn fail(&mut self, fault: DriveFault, now_ms: u64) {
         self.outcome = Some(DriveOutcome::Failed {
-            fault: DriveFault::CorrectionExhausted,
+            fault,
             telemetry: self.telemetry(now_ms),
         });
         self.phase = Phase::Finished;
@@ -334,7 +383,7 @@ impl Correction {
 
     /// The correction-inclusive rotation telemetry at `now_ms`.
     ///
-    /// The track-travel fields are zero here; the owning rotation state fills
+    /// The track-travel fields are unknown here; the owning rotation state fills
     /// them in when it publishes the outcome.
     fn telemetry(&self, now_ms: u64) -> CompletionTelemetry {
         CompletionTelemetry::RotateExact {
@@ -342,10 +391,10 @@ impl Correction {
             final_yaw_deg: self.last_yaw,
             angle_error_deg: -self.remaining_deg(),
             duration_ms: now_ms.saturating_sub(self.started_at_ms),
-            achieved_left_revs: 0.0,
-            achieved_right_revs: 0.0,
-            achieved_left_counts: 0,
-            achieved_right_counts: 0,
+            achieved_left_revs: None,
+            achieved_right_revs: None,
+            achieved_left_counts: None,
+            achieved_right_counts: None,
         }
     }
 }

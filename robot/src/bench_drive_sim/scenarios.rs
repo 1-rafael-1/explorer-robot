@@ -397,7 +397,7 @@ const fn rotate(degrees: f32, direction: RotationDirection, motion: RotationMoti
         degrees,
         direction,
         motion,
-        scale: DirectionalDistanceScale::nominal(),
+        directional_distance_scale: DirectionalDistanceScale::nominal(),
     }
 }
 
@@ -497,17 +497,6 @@ fn table_sample(now_ms: u64, entries: &[(u64, f32)]) -> Option<YawSample> {
     })
 }
 
-/// A sample that exists only at exactly `time_ms`.
-///
-/// The correction scenarios use this so the poll cadence and the settle
-/// deadlines are explicit, mirroring the host worked examples.
-fn exact_sample(entries: &[(u64, f32)], now_ms: u64) -> Option<YawSample> {
-    entries
-        .iter()
-        .find(|(timestamp_ms, _)| *timestamp_ms == now_ms)
-        .map(|&(timestamp_ms, yaw_deg)| YawSample { yaw_deg, timestamp_ms })
-}
-
 /// Assert the run emitted exactly `expected` actions.
 fn expect_actions(run: &RunResult, expected: &[IntentAction]) -> Result<(), &'static str> {
     if run.count != expected.len() {
@@ -540,13 +529,10 @@ fn expect_pulses(run: &RunResult, expected: &[(i8, i8)]) -> Result<(), &'static 
     Ok(())
 }
 
-/// Assert the last two actions are a zero track command and `Finished`.
+/// Assert the last two actions are an active brake and `Finished`.
 const fn expect_teardown(run: &RunResult) -> Result<(), &'static str> {
     match run.last_two {
-        [
-            Some(IntentAction::SetTracks { left: 0, right: 0 }),
-            Some(IntentAction::Finished),
-        ] => Ok(()),
+        [Some(IntentAction::BrakeAll), Some(IntentAction::Finished)] => Ok(()),
         _ => Err("unexpected teardown"),
     }
 }
@@ -743,12 +729,15 @@ fn rotate_stationary_cw() -> Result<(), &'static str> {
             wait(1_080),
             set_tracks(48, -48),
             wait(1_100),
-            set_tracks(0, 0),
-            wait(1_500),
+            IntentAction::BrakeAll,
+            wait(1_150),
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
             FINISHED,
         ],
     )?;
-    expect_completed(&run, -90.0, 0.0, 500)
+    expect_completed(&run, -90.0, 0.0, 300)
 }
 
 /// Counter-clockwise stationary turn: the mirrored ramp law.
@@ -769,12 +758,15 @@ fn rotate_stationary_ccw() -> Result<(), &'static str> {
             wait(1_080),
             set_tracks(-48, 48),
             wait(1_100),
-            set_tracks(0, 0),
-            wait(1_500),
+            IntentAction::BrakeAll,
+            wait(1_150),
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
             FINISHED,
         ],
     )?;
-    expect_completed(&run, 90.0, 0.0, 500)
+    expect_completed(&run, 90.0, 0.0, 300)
 }
 
 /// Forward while-moving turn: the differential stays on the inner track.
@@ -895,12 +887,15 @@ fn rotate_first_sample_anchoring() -> Result<(), &'static str> {
             wait(1_040),
             set_tracks(47, -47),
             wait(1_060),
-            set_tracks(0, 0),
-            wait(1_460),
+            IntentAction::BrakeAll,
+            wait(1_110),
+            wait(1_160),
+            wait(1_210),
+            wait(1_260),
             FINISHED,
         ],
     )?;
-    expect_completed(&cw, 150.0, 0.0, 460)?;
+    expect_completed(&cw, 150.0, 0.0, 260)?;
 
     let ccw = run_sim(rotate(20.0, CCW, SPEED_60), START_MS, |now| {
         table_sample(now, CCW_TABLE)
@@ -914,12 +909,15 @@ fn rotate_first_sample_anchoring() -> Result<(), &'static str> {
             wait(1_040),
             set_tracks(-47, 47),
             wait(1_060),
-            set_tracks(0, 0),
-            wait(1_460),
+            IntentAction::BrakeAll,
+            wait(1_110),
+            wait(1_160),
+            wait(1_210),
+            wait(1_260),
             FINISHED,
         ],
     )?;
-    expect_completed(&ccw, -170.0, 0.0, 460)
+    expect_completed(&ccw, -170.0, 0.0, 260)
 }
 
 /// The remaining error wraps across the ±180° seam.
@@ -937,12 +935,15 @@ fn rotate_yaw_wrap() -> Result<(), &'static str> {
             wait(1_040),
             set_tracks(47, -47),
             wait(1_060),
-            set_tracks(0, 0),
-            wait(1_460),
+            IntentAction::BrakeAll,
+            wait(1_110),
+            wait(1_160),
+            wait(1_210),
+            wait(1_260),
             FINISHED,
         ],
     )?;
-    expect_completed(&run, 170.0, 0.0, 460)
+    expect_completed(&run, 170.0, 0.0, 260)
 }
 
 /// Ramp-down above, exactly at and below the 60° threshold.
@@ -975,12 +976,15 @@ fn rotate_ramp_down() -> Result<(), &'static str> {
             wait(1_120),
             set_tracks(47, -47),
             wait(1_140),
-            set_tracks(0, 0),
-            wait(1_540),
+            IntentAction::BrakeAll,
+            wait(1_190),
+            wait(1_240),
+            wait(1_290),
+            wait(1_340),
             FINISHED,
         ],
     )?;
-    expect_completed(&run, -90.0, 0.0, 540)
+    expect_completed(&run, -90.0, 0.0, 340)
 }
 
 /// A sample inside the tolerance completes the turn.
@@ -995,12 +999,15 @@ fn rotate_tolerance_completion() -> Result<(), &'static str> {
             wait(1_020),
             set_tracks(60, -60),
             wait(1_040),
-            set_tracks(0, 0),
-            wait(1_440),
+            IntentAction::BrakeAll,
+            wait(1_090),
+            wait(1_140),
+            wait(1_190),
+            wait(1_240),
             FINISHED,
         ],
     )?;
-    expect_completed(&run, -90.5, 0.5, 440)
+    expect_completed(&run, -90.5, 0.5, 240)
 }
 
 /// An overshoot reverses the effective rotation direction.
@@ -1017,12 +1024,15 @@ fn rotate_overshoot_reverse() -> Result<(), &'static str> {
             wait(1_040),
             set_tracks(-46, 46),
             wait(1_060),
-            set_tracks(0, 0),
-            wait(1_460),
+            IntentAction::BrakeAll,
+            wait(1_110),
+            wait(1_160),
+            wait(1_210),
+            wait(1_260),
             FINISHED,
         ],
     )?;
-    expect_completed(&run, -90.0, 0.0, 460)
+    expect_completed(&run, -90.0, 0.0, 260)
 }
 
 /// The turn fails after the twelfth corrective direction flip.
@@ -1087,48 +1097,18 @@ fn rotate_no_sample_wait() -> Result<(), &'static str> {
 
 // ── Correction scenarios ──────────────────────────────────────────────────────
 
-/// The first correction pulse converges mid-pulse, stops and settles before finishing.
+/// The first correction pulse converges mid-pulse, brakes and finishes at the resting yaw.
 fn rotate_correction_mid_pulse() -> Result<(), &'static str> {
-    // The turn stops at 1 040. The settle at 1 440 leaves 10° of error; the
-    // first pulse runs until the 1 460 sample lands inside tolerance, then the
-    // intent stops and waits out the post-pulse settle to 1 860.
-    const SAMPLES: &[(u64, f32)] = &[(1_020, 0.0), (1_040, -90.0), (1_440, -80.0), (1_460, -90.0)];
-    let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| exact_sample(SAMPLES, now))?;
-
-    expect_actions(
-        &run,
-        &[
-            set_tracks(0, 0),
-            wait(1_020),
-            set_tracks(60, -60),
-            wait(1_040),
-            set_tracks(0, 0),
-            wait(1_440),
-            set_tracks(60, -60),
-            wait(1_445),
-            wait(1_450),
-            wait(1_455),
-            wait(1_460),
-            set_tracks(0, 0),
-            wait(1_860),
-            FINISHED,
-        ],
-    )?;
-    expect_completed(&run, -90.0, 0.0, 860)
-}
-
-/// The post-pulse settle converges without a second stop command.
-fn rotate_correction_after_settle() -> Result<(), &'static str> {
-    // The pulse overshoots at 1 450 and stops; the settle at 1 850 lands back
-    // inside tolerance.
+    // The initial rest at 1 240 leaves 10° of error. The first pulse runs until
+    // the 1 260 sample lands inside tolerance; it brakes and rests at −90.3°.
     const SAMPLES: &[(u64, f32)] = &[
         (1_020, 0.0),
         (1_040, -90.0),
-        (1_440, -80.0),
-        (1_450, -90.6),
-        (1_850, -90.2),
+        (1_090, -80.0),
+        (1_260, -90.1),
+        (1_310, -90.3),
     ];
-    let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| exact_sample(SAMPLES, now))?;
+    let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| table_sample(now, SAMPLES))?;
 
     expect_actions(
         &run,
@@ -1137,66 +1117,105 @@ fn rotate_correction_after_settle() -> Result<(), &'static str> {
             wait(1_020),
             set_tracks(60, -60),
             wait(1_040),
-            set_tracks(0, 0),
-            wait(1_440),
+            IntentAction::BrakeAll,
+            wait(1_090),
+            wait(1_140),
+            wait(1_190),
+            wait(1_240),
             set_tracks(60, -60),
-            wait(1_445),
-            wait(1_450),
-            set_tracks(0, 0),
-            wait(1_850),
+            wait(1_245),
+            wait(1_250),
+            wait(1_255),
+            wait(1_260),
+            IntentAction::BrakeAll,
+            wait(1_310),
+            wait(1_360),
+            wait(1_410),
+            wait(1_460),
             FINISHED,
         ],
     )?;
-    expect_completed(&run, -90.2, 0.2, 850)
+    expect_completed(&run, -90.3, 0.3, 460)
+}
+
+/// The post-pulse rest check converges without a second brake command.
+fn rotate_correction_after_settle() -> Result<(), &'static str> {
+    // The pulse overshoots at 1 250 and brakes; the rest check settles at
+    // −90.2° inside tolerance.
+    const SAMPLES: &[(u64, f32)] = &[
+        (1_020, 0.0),
+        (1_040, -90.0),
+        (1_090, -80.0),
+        (1_250, -90.6),
+        (1_300, -90.2),
+    ];
+    let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| table_sample(now, SAMPLES))?;
+
+    expect_actions(
+        &run,
+        &[
+            set_tracks(0, 0),
+            wait(1_020),
+            set_tracks(60, -60),
+            wait(1_040),
+            IntentAction::BrakeAll,
+            wait(1_090),
+            wait(1_140),
+            wait(1_190),
+            wait(1_240),
+            set_tracks(60, -60),
+            wait(1_245),
+            wait(1_250),
+            IntentAction::BrakeAll,
+            wait(1_300),
+            wait(1_350),
+            wait(1_400),
+            wait(1_450),
+            FINISHED,
+        ],
+    )?;
+    expect_completed(&run, -90.2, 0.2, 450)
 }
 
 /// The torque ladder steps down while each pulse times out.
 fn rotate_correction_ladder() -> Result<(), &'static str> {
-    // Each pulse times out at `S + 405`; its settle finds the same 10° error at
-    // `S + 805`, so the next pulse starts there. The fourth pulse converges at
-    // 3 860 and settles to 4 260.
-    const SAMPLES: &[(u64, f32)] = &[
-        (1_020, 0.0),
-        (1_040, -90.0),
-        (1_440, -80.0),
-        (2_245, -80.0),
-        (3_050, -80.0),
-        (3_855, -80.0),
-        (3_860, -90.0),
-    ];
-    let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| exact_sample(SAMPLES, now))?;
+    // Each pulse times out at `S + 405`; its braked rest confirms at `S + 605`,
+    // so the next pulse starts there. The fourth pulse converges at 3 060 and
+    // rests at 3 260.
+    const SAMPLES: &[(u64, f32)] = &[(1_020, 0.0), (1_040, -90.0), (1_090, -80.0), (3_060, -90.0)];
+    let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| table_sample(now, SAMPLES))?;
 
     expect_pulses(&run, &[(60, -60), (60, -60), (58, -58), (56, -56), (54, -54)])?;
-    if run.end_ms != 4_260 {
+    if run.end_ms != 3_260 {
         return Err("unexpected ladder end time");
     }
-    expect_completed(&run, -90.0, 0.0, 3_260)
+    expect_completed(&run, -90.0, 0.0, 2_260)
 }
 
-/// A sign flip after the settle reverses the next pulse.
+/// A sign flip after the rest check reverses the next pulse.
 fn rotate_correction_sign_flip() -> Result<(), &'static str> {
-    // The first pulse runs an undershoot (+10°) and times out. The settle
-    // sample at 1 845 is −5°, so the second pulse reverses direction and sits
-    // at the 50 floor; it converges at 1 850 and settles to 2 250.
+    // The first pulse runs an undershoot (+10°) and times out. The rest check
+    // at 1 845 has flipped to −5°, so the second pulse reverses direction and
+    // sits at the 50 floor; it converges at 1 850 and rests to 2 050.
     const SAMPLES: &[(u64, f32)] = &[
         (1_020, 0.0),
         (1_040, -90.0),
-        (1_440, -80.0),
-        (1_845, -95.0),
+        (1_090, -80.0),
+        (1_695, -95.0),
         (1_850, -90.0),
     ];
-    let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| exact_sample(SAMPLES, now))?;
+    let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| table_sample(now, SAMPLES))?;
 
     expect_pulses(&run, &[(60, -60), (60, -60), (-50, 50)])?;
-    expect_completed(&run, -90.0, 0.0, 1_250)
+    expect_completed(&run, -90.0, 0.0, 1_050)
 }
 
 /// Fifteen failed pulses exhaust the correction.
 fn rotate_correction_exhausted() -> Result<(), &'static str> {
-    // The error never returns to tolerance: 15 pulses at `S + 805` spacing, and
-    // the fifteenth settle exhausts it at 13 515.
-    const SAMPLES: &[(u64, f32)] = &[(1_020, 0.0), (1_040, -90.0), (1_440, -80.0)];
-    let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| exact_sample(SAMPLES, now))?;
+    // The error never returns to tolerance: 15 pulses at `S + 605` spacing, and
+    // the fifteenth rest exhausts it at 10 315.
+    const SAMPLES: &[(u64, f32)] = &[(1_020, 0.0), (1_040, -90.0), (1_090, -80.0)];
+    let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, |now| table_sample(now, SAMPLES))?;
 
     expect_pulses(
         &run,
@@ -1219,10 +1238,10 @@ fn rotate_correction_exhausted() -> Result<(), &'static str> {
             (50, -50),
         ],
     )?;
-    if run.end_ms != 13_515 {
+    if run.end_ms != 10_315 {
         return Err("unexpected exhaustion end time");
     }
-    expect_failed(&run, DriveFault::CorrectionExhausted, -80.0, -10.0, 12_515)
+    expect_failed(&run, DriveFault::CorrectionExhausted, -80.0, -10.0, 9_315)
 }
 
 // ── Distance scenarios ────────────────────────────────────────────────────────

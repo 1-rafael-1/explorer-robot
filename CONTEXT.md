@@ -218,7 +218,7 @@ The `drive` module tree owns all motion control. Commands flow through a thin di
 - **Forward / Reverse** — The two drive directions. Forward travels toward the front; reverse travels toward the rear. The Remote sends signed centimetres with forward positive, the Basic Motor Test's Test Legs use the same two words, and the motor driver's forward/backward direction pins are the electrical counterpart.
 - **Manual Drive** — A transient Activity for one volatile Remote drive command (`DriveDistance` or `RotateBy`). It holds the **Active Claim** while it runs, appears in Activity State under the Activity-only id `0x000D` so the panel can follow and stop it, and leaves no Result Report; its outcome is the drive completion event. It is not a Procedure and is not in the Catalogue.
 - **Drive Distance** — A `DriveAction` that commands travel of a specified distance (straight or curved arc) using encoder feedback with optional IMU correction. Completes when target is reached or an interrupt preempts it.
-- **Rotate Exact** — A `DriveAction` that commands in-place rotation to a target angle using IMU feedback. Completes when the angle is reached within tolerance.
+- **Rotate Exact** — A `DriveAction` that commands in-place rotation to a target angle using IMU feedback. Its main phase ends with an **Undershoot Handoff**; **Fine Correction** closes the remaining gap and accepts convergence only at **Braked Rest**.
 - **Drift Compensation** — The heading correction that keeps a drive on its intended path: IMU yaw error on a straight drive, and encoder-derived expected yaw plus IMU yaw error on a curve. Handled by the distance intent in **Drive Core**.
 - **Ramp-Down** — Progressive speed reduction as a distance or rotation command approaches its target. Prevents overshoot.
 - **Voltage Compensation** — Scales PWM duty cycle to maintain 6V effective motor voltage as battery drains: `compensation = 6.0 / battery_voltage`.
@@ -240,26 +240,45 @@ The `drive` module tree owns all motion control. Commands flow through a thin di
 
 ### Motor Start Shaping
 
-- **Motor Inrush Guard** — The motor driver's open-loop shaping of applied duty: every upward change is a **Start Ramp** at the **Duty Slew Limit**, and every direction change is a **Reversal Sequence**, so a start cannot reproduce the resistance-limited inrush. It bounds the trajectory, not the current under a true stall.
+- **Motor Inrush Guard** — The motor driver's open-loop shaping of applied duty: every upward change is a **Start Ramp** at the **Duty Slew Limit**, except a **Correction Step**, which bypasses it, and every direction change is a **Reversal Sequence**, so a start cannot reproduce the resistance-limited inrush. It bounds the trajectory, not the current under a true stall.
   _Avoid_: soft start, current limiter
 - **Motor Output Stage** — The motor driver's pure output state for both tracks: it owns the **Motor Inrush Guard**, the **Latched Stop** and the caller-supplied elapsed advance, and returns one **Shaped Track Output** per track. The driver task adapts it to the command channel, voltage compensation, motion state and pins.
   _Avoid_: motor controller, output controller, driver state
-- **Shaped Track Output** — One track's output from the **Motor Output Stage**: either a signed duty or a brake. A caller cannot observe a duty while the track is braking.
+- **Shaped Track Output** — One track's output from the **Motor Output Stage**: either a signed duty or a **Short Brake**. A caller cannot observe a duty while the track is braking.
   _Avoid_: applied duty, track command
 - **Start Ramp** — The motor driver's rate-limited rise of a commanded duty increase, so it reaches its target over a short interval rather than as a step. A start from rest is the extreme case.
   _Avoid_: soft start, ramp-up
 - **Duty Slew Limit** — The maximum rate of change of applied duty, in per-mille per millisecond, that the motor driver enforces on an upward duty change.
   _Avoid_: ramp rate, slope
-- **Reversal Sequence** — The motor driver's ordered handling of a commanded direction change: brake, hold until the motor has stopped, then start-ramp in the new direction.
+- **Reversal Sequence** — The motor driver's ordered handling of a commanded direction change: **Short Brake**, hold until the motor has stopped, then **Start Ramp** in the new direction.
   _Avoid_: brake-and-reverse, plugging
-- **Latched Stop** — A brake or coast commanded by a safety path that the **Motor Output Stage** holds until a later `SetTracks` or `SetTracksRaw` clears it; a shaping tick cannot undo it.
+- **Latched Stop** — A **Short Brake** or **Coast** commanded by a safety path that the **Motor Output Stage** holds until a later `SetTracks` or `SetTracksRaw` clears it; a shaping tick cannot undo it.
   _Avoid_: emergency stop (that is the interrupt), hard stop
+- **Short Brake** — The motor driver state that electrically shorts both motor terminals to resist rotation. It is the brake a **Latched Stop** or **Reversal Sequence** uses; distinct from **Coast**.
+  _Avoid_: electrical brake, hard stop
+- **Coast** — The motor driver state with both outputs off, so the motor freewheels. It is the stop a normal zero command or a **Latched Stop** Coast uses; distinct from **Short Brake**.
+  _Avoid_: freewheel state, high-Z
 - **Start Slip** — At a commanded start, the track losing static grip so the sprocket turns without the robot advancing as commanded, or the robot creeps backward. It is distinct from the general slip in turns.
   _Avoid_: backslip, wheelspin
 - **Backward Roll** — The robot moving backward on a gradient before the motors produce enough torque to hold or advance.
   _Avoid_: rollback, backdrift, backslip
 - **Start Lurch** — The torque impulse at a start jerking the chassis, gear mesh or track, unsettling or dislodging the robot.
   _Avoid_: jerk, jolt, backslip
+
+### Rotation Heading
+
+- **Undershoot Handoff** — The Rotate Exact main phase ends deliberately short of the target and never reverses at speed, handing the remaining heading gap to **Fine Correction**. The gap is the **Predicted Rest** plus a margin, so the handoff is short on every surface.
+  _Avoid_: coarse stop, hard stop
+- **Fine Correction** — The Rotate Exact phase after the **Undershoot Handoff** that closes the remaining heading gap with **Correction Steps** and accepts convergence only at **Braked Rest**.
+  _Avoid_: correction pulses, pulse correction
+- **Correction Step** — One short in-place rotation burst issued from rest in **Fine Correction** at a reliable breakaway effort, ended when the **Predicted Rest** reaches the step's heading target, with motion onset as the minimum trigger. It bypasses the **Motor Inrush Guard**.
+  _Avoid_: pulse, micro-pulse
+- **Predicted Rest** — The heading the robot is expected to come to rest at if it brakes now, estimated from the current yaw rate and the observed stop behaviour; used to time the **Undershoot Handoff** and the end of a **Correction Step**.
+  _Avoid_: predicted stop, stopping point
+- **Braked Rest** — The confirmed stationary state of a rotation after a **Short Brake**, with the heading inside a small window for a hold period; the only state where Rotate Exact accepts convergence.
+  _Avoid_: settle, settling (that is **DMP Settling**)
+- **DMP Settling** — The DMP filter's start-up transient after a fresh start, which must pass before a heading is anchored or trusted.
+  _Avoid_: IMU warm-up, settle (unqualified)
 
 ## Odometry
 

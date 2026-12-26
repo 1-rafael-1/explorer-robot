@@ -377,10 +377,10 @@ fn report_turn(step_index: u8, completion: &DriveQueueCompletion) -> TurnsTestSt
                     } = step.telemetry
                     {
                         (
-                            Some(achieved_left_counts),
-                            Some(achieved_right_counts),
-                            Some(achieved_left_revs),
-                            Some(achieved_right_revs),
+                            achieved_left_counts,
+                            achieved_right_counts,
+                            achieved_left_revs,
+                            achieved_right_revs,
                         )
                     } else {
                         (None, None, None, None)

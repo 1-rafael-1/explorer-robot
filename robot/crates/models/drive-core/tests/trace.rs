@@ -73,7 +73,7 @@ fn a_wait_step_traces_its_deadline_and_no_speeds() {
             degrees: 90.0,
             direction: RotationDirection::Clockwise,
             motion: RotationMotion::Stationary { speed: 60 },
-            scale: DirectionalDistanceScale::nominal(),
+            directional_distance_scale: DirectionalDistanceScale::nominal(),
         },
         1_000,
     );
@@ -104,7 +104,7 @@ fn a_set_tracks_step_traces_the_anchored_decision() {
             degrees: 90.0,
             direction: RotationDirection::Clockwise,
             motion: RotationMotion::Stationary { speed: 60 },
-            scale: DirectionalDistanceScale::nominal(),
+            directional_distance_scale: DirectionalDistanceScale::nominal(),
         },
         1_000,
     );
