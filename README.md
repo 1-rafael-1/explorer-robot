@@ -236,12 +236,14 @@ Bridge on [`esp-hal`](https://github.com/esp-rs/esp-hal), `esp-radio`, `esp-rtos
 and `embassy-net` (with `smoltcp`); the Remote daemon on
 [`tokio`](https://tokio.rs/) and [`axum`](https://github.com/tokio-rs/axum).
 `defmt`, `heapless`, `sequential-storage`, `embedded-graphics`, `nalgebra`,
-`micromath`, `nanorand`, `icm20948-rs`, `vl53l1x-simple`, `serde` and `clap` do a
-lot of the everyday work, and `probe-rs` and `espflash` do the flashing.
+`micromath`, `nanorand`, `serde` and `clap` do a lot of the everyday work, and
+`probe-rs` and `espflash` do the flashing.
 
 The `rp235xb` footprints and 3D models are derived from the Raspberry Pi RP2350B
-Minimal reference design, and some footprints and symbols come from the EasyEDA
-library; see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+Minimal reference design, some footprints and symbols come from the EasyEDA
+library, and the VL53L1X driver's initialisation and read sequences are ported
+from `vl53l1x-simple` 0.2.0; see
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 ## License
 
