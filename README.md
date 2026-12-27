@@ -1,29 +1,47 @@
 # explorer-robot
 
-A tracked robot that is being built to explore a room on its own, keep a map of
-it, and take drive paths from a PC. It is built around a custom RP2350B board,
-with a 360° COIN-D6 LiDAR, two VL53L1X rangefinders, an ICM-20948 IMU, an ST7789
-touch panel, an ESP32-C3 bridge for the network link, and a Grove Vision AI V2
-camera that is not yet integrated. The firmware is written in Rust on
-[Embassy](https://embassy.dev/); the PC side is a web app.
+A hand-built tracked robot: a 3D-printed chassis and track pods from my own CAD, a
+hand-designed RP2350B PCB (v0.1), Rust/Embassy firmware, an ESP32-C3 network bridge
+and a browser Remote App.
 
-The chassis and PCB v0.1 exist, and the firmware runs on the board. The robot is
-not yet assembled, so the autonomous modes have not run on a complete robot. It
-builds on hardware experience from
-[simple-robot](https://github.com/1-rafael-1/simple-robot).
+The robot is assembled and drives on the floor. **Straight Drive** and **Turns
+Test** are Test Mode Procedures, tuned and operator-verified: about **1 cm
+distance accuracy over a 150 cm leg** and **under 0.5° turn accuracy**, measured
+on hardwood, tiles and carpet. A 360° LiDAR, two VL53L1X rangefinders, an
+ICM-20948 IMU, an ST7789 touch panel and an RGB LED are mounted and working, and
+the network link works down to −79 dBm. The next milestone is collision control
+tuned for the LiDAR's position, then **Coast-and-Avoid**.
 
 ![CAD assembly of the tracked chassis with LiDAR and front panel](docs/images/assembly_view.png)
 
-*CAD assembly of the robot: tracked chassis, LiDAR and front panel.*
+*CAD assembly of the robot: tracked chassis, LiDAR and front panel. The assembled
+robot follows this design.*
+
+## Why this is different
+
+- **Built end to end by hand.** The chassis and track pods are my own CAD, printed
+  in PLA; the board is a hand-designed KiCad PCB v0.1 built around an RP2350B,
+  assembled and brought up on the bench.
+- **The whole stack is in one tree.** RP2350B firmware in Rust on
+  [Embassy](https://embassy.dev/), an ESP32-C3 bridge in Rust, a Link Protocol
+  with explicit reliability and fail-safe semantics, a host daemon and a static
+  browser app in vanilla ES modules.
+- **Evidence, not promises.** Decisions are recorded as [ADRs](docs/adr/), the
+  vocabulary in the [domain glossary](CONTEXT.md), and behaviour in host tests
+  and bench measurements; the [hardware page](hardware/README.md) carries the
+  BOM, print notes and electrical safety. What is not done is listed below.
 
 ## State
 
-| Area | State |
-|---|---|
-| Hardware | Chassis V1 is a demonstrator; it needs extending before the hardware can be mounted securely, and a second iteration is planned. PCB v0.1 is assembled and brought up on the bench. The robot is not assembled; panel, LiDAR, antenna, C3 bridge, rangefinders, RGB LED and cabling are still to mount, with space reserved for the AI camera. |
-| Firmware | Board bring-up passes and the fitted components can be driven. Motor calibration measures a speed curve. The panel menu covers tests, calibration and LiDAR. LiDAR clouds stream over the Link. Coast-and-avoid is wired to the panel's LiDAR warm-up but has not run on an assembled chassis; attempt-straight-line and gap analysis are unwired. Room exploration is not implemented. The AI camera driver is not implemented. |
-| Remote | Bridge firmware and remote daemon carry the network link. The web app connects, pairs, shows telemetry and the LiDAR room scan, and sends point-and-go. Drive and exploration UI are partial; the manual phone touch pass is not done. |
-| Next | Integrate the PCB, cabling, panel, LiDAR, antenna, C3 board, rangefinders and RGB LED into the chassis, then drive in the real world, then finish the autonomous modes and room exploration. |
+| Area | Works today | Not yet |
+|---|---|---|
+| Robot | Assembled and integrated: PCB v0.1, touch panel, LiDAR, two VL53L1X rangefinders, ICM-20948 IMU, RGB LED, battery and C3 bridge. **Straight Drive** ≈ 1 cm per 150 cm leg and **Turns Test** < 0.5° on hardwood, tiles and carpet (operator-measured). LiDAR clouds stream over the Link; the link was verified on two networks down to −79 dBm. | **Coast-and-Avoid** has not yet been run on the assembled robot — the next step is collision control tuned for the LiDAR's position. **Attempt Straight Line**, **Gap Analysis**, room exploration and the AI camera driver are not implemented. Straight Drive still shows an occasional heading wobble (open tuning item). |
+| Remote | The daemon connects over the Bridge, pairs with the panel's Pairing Token, shows telemetry and the LiDAR room scan, and can send Stop. | Remote drive UI (point-and-go / Manual Drive) is developed against the bench stub but is not yet part of the verified robot workflow; the manual phone pass is unfinished and the phone app is still an idea. |
+| Hardware | PCB v0.1, chassis, track pods and print files are in [`hardware/`](hardware/README.md). | The AI camera is not mounted or integrated; its bay is reserved. |
+
+**Next milestone:** tune collision control for the LiDAR's position and get
+**Coast-and-Avoid** running on the assembled robot; then **Attempt Straight Line**
+and room exploration.
 
 ## PCB, bench and Remote App
 
@@ -38,6 +56,12 @@ builds on hardware experience from
 ![Remote App showing a LiDAR room scan, robot pose and link status](docs/images/remote-app-room-scan.png)
 
 *Remote App showing a LiDAR room scan, robot pose and link status.*
+
+## Run the assembled robot
+
+If you have the assembled, flashed robot, start with
+[Run the assembled robot](docs/operate.md): power-on, Bridge Wi-Fi provisioning,
+the daemon, pairing, a Test Mode run and the LiDAR scan in the Remote App.
 
 ## Aim
 
@@ -61,7 +85,7 @@ and the written material.
 | Bridge | `bridge/` | Its own workspace: the ESP32-C3 RISC-V firmware (`riscv32imc-unknown-none-elf`, `build-std`) that translates between the home network and the robot's UART1, and the HAL-free `bridge-core` rules | [bridge](bridge/README.md) |
 | Remote | `remote/` | Its own host workspace (`x86_64-unknown-linux-gnu`): the `remote-daemon` relay, the shared `bridge-net` network edge, the two bench stubs and the static Remote App with its headless browser suite | [remote](remote/README.md) |
 | Hardware | `hardware/` | SolidCraft chassis and running gear, KiCad schematic and PCB, BOM, print notes, assembly photos and safety notes — no Cargo target | [hardware](hardware/README.md) |
-| Documentation | `docs/`, `CONTEXT.md` | The docs index, [architecture and data flow](docs/architecture.md), the [component pages](docs/README.md#component-pages), the [ADRs](docs/adr/), the [domain glossary](CONTEXT.md) and the README images — no Cargo target | [docs](docs/README.md) |
+| Documentation | `docs/`, `CONTEXT.md` | The docs index, the [operator runbook](docs/operate.md), [architecture and data flow](docs/architecture.md), the [component pages](docs/README.md#component-pages), the [ADRs](docs/adr/), the [domain glossary](CONTEXT.md) and the README images — no Cargo target | [docs](docs/README.md) |
 
 The robot workspace holds `link-protocol` and `link-core` under
 `robot/crates/link/`, the async drivers under `robot/crates/drivers/`, and the
@@ -69,6 +93,9 @@ pure models under `robot/crates/models/`; see the [robot package
 README](robot/README.md) for the bucket map.
 
 ## Quickstart
+
+For the assembled robot, the operator path is
+[Run the assembled robot](docs/operate.md). To build and test from source:
 
 | Part | Start here | First command |
 |---|---|---|
@@ -94,28 +121,39 @@ README](robot/README.md) for the bucket map.
   whose `xarxa-driver` generation does not match embassy master's. The Bridge
   moves once the Espressif crates ship the newer generation; the reasoning is in
   [the Bridge dependency pin](docs/components/bridge.md#dependency-pin).
-- **Nothing is packaged.** There are no published binaries, releases, OTA
-  updates or installers. Build from source: `probe-rs` and SWD for the robot,
-  `espflash` for the Bridge, `cargo` for the Remote.
+- **No software is packaged.** There are no published binaries, OTA updates or
+  installers; the repository's `0.1.0` release carries hardware design files only
+  ([ADR-0069](docs/adr/0069-hardware-design-files-under-mit.md)). Build from
+  source: `probe-rs` and SWD for the robot, `espflash` for the Bridge, `cargo`
+  for the Remote.
 
-## AI use
+## How this was built
 
-Almost all code is written with heavy agent assistance in the
-[Zed editor](https://zed.dev/), currently with DeepSeek V4.1 Flash. The model is
-not one of the large frontier models; it is sufficient for this work, and
-evaluating how far agentic workflows carry a project of this size is part of the
-exercise. AI is also used to draft and format documentation and to maintain the
-code and documentation graph with Graphify.
+The AI workflow is part of the experiment. I use a deliberately small,
+composable set of agent skills — [mattpocock/skills](https://github.com/mattpocock/skills) —
+with an agent (DeepSeek V4.1 Flash in [Zed](https://zed.dev/)): grilling
+sessions to settle a design before building, ADRs to record the decisions, a
+code graph for navigation and impact checks, and incremental tickets. The bet is
+that the method carries the work even on a cheap model; the evidence is the
+repository's ADRs, host tests and bench results.
 
-The PCB was not designed by AI. AI was used to discuss electronics questions and
-to review the schematic and PCB; the circuit and layout were made by hand. The
-CAD work was done in SolidCraft with AI Assistance only for converting STEP Files from my originl FreeCAD design into SolidCraft pasrametric parts so I could continue work without redoing sll.
+What AI did **not** do:
 
-Code is co-reviewed with AI and tested, including on the hardware where a change
-requires it. Documentation is co-reviewed with AI.
+- **PCB** — designed by hand in KiCad. AI was used to discuss electronics
+  questions and to review the schematic and board.
+- **CAD** — started in FreeCAD with AI for discussing ideas and concepts, then
+  moved to SolidCraft. AI re-created some models from STEP files (SolidCraft has
+  no FreeCAD import), answered usage questions and generated repeated parts (all
+  links in a track pod).
+- **Electronics learning** — *Practical Electronics for Inventors*, *The Art of
+  Electronics* and its learning companion *Learning the Art of Electronics*.
+- **Ownership** — architecture, review, tests, bench measurements and the final
+  decisions are mine. Code and documentation are drafted with the agent and
+  co-reviewed; everything that requires hardware is verified on the bench.
 
 ## Read next
 
+- [Run the assembled robot](docs/operate.md)
 - [Documentation index](docs/README.md)
 - [Architecture — repo map and data flow](docs/architecture.md)
 - Component pages: [robot](docs/components/robot.md),
@@ -124,9 +162,21 @@ requires it. Documentation is co-reviewed with AI.
 - [Domain glossary](CONTEXT.md) and the [architecture decision records](docs/adr/)
 - [Hardware notes](hardware/README.md)
 
+## Author
+
+Built by Rafael Koch ([@1-rafael-1](https://github.com/1-rafael-1)) in spare
+time. By profession I work in ERP consulting and software development management
+(20+ years); my degree is in earth sciences. I'm an autodidact in electronics,
+embedded Rust and mechanical design, and use this project partly as a test bed
+for how I organise work professionally — the hobby feeds the job. I love this
+hobby because it has so many facets, and I rediscovered the joy of learning.
+Based in Germany. Contact: [rafael.koch@gmx.net](mailto:rafael.koch@gmx.net) or
+GitHub issues.
+
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). The hardware design files in `hardware/` are under
+the same MIT licence ([ADR-0069](docs/adr/0069-hardware-design-files-under-mit.md)).
 
 Portions are derived from the Raspberry Pi RP2350B Minimal reference design
 (MIT); see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for details.

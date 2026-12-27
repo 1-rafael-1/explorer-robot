@@ -13,10 +13,12 @@ flags and six counters (28 bytes), then a length-prefixed Station Network SSID
 is read-only telemetry; it is unacknowledged and does not renew the Session lease or
 re-arm the Deadman (ADR-0042, ADR-0050).
 
-There is no packaged Bridge: no published binary, OTA update, tag or release
-artifact. You build the image from source and write it over USB with `espflash`.
-The Wi-Fi credentials and Pairing Token are device state on the `bridge_data`
-partition, not repository files.
+There is no packaged Bridge: no published binary, OTA update or installer; the
+repository's `0.1.0` release carries hardware design files only
+([ADR-0069](../adr/0069-hardware-design-files-under-mit.md)). You build the image
+from source and write it over USB with `espflash`. The Wi-Fi credentials and
+Pairing Token are device state on the `bridge_data` partition, not repository
+files.
 
 ## Build identity
 

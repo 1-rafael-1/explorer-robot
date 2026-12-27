@@ -4,7 +4,9 @@ The PC-side client: the `explorer-robot-remote-daemon` binary hosts the **Relay*
 the static web app, with the two bench stubs and the shared `bridge-net`
 network edge in the same workspace. The daemon owns the **Session** and the
 protocol; the app draws pixels. Nothing here is built for the robot's target.
-There is still no release artifact or packaged installer: the operator starts
+There is still no packaged software or installer — the repository's `0.1.0`
+release carries hardware design files only
+([ADR-0069](../adr/0069-hardware-design-files-under-mit.md)): the operator starts
 from a clone, and either installs the daemon for their own account with
 `cargo install --path daemon --locked` (it then runs as
 `explorer-robot-remote-daemon` from any directory, in a terminal or as a
