@@ -11,7 +11,8 @@
 //! - the **Target Speed** at a Power Step is the slowest of the four Test Legs
 //!   (both tracks and both directions) in bench encoder counts per second, only
 //!   when all four legs sustained motion at that step, so the slowest leg is
-//!   never attenuated and no correction exceeds `1.00`;
+//!   never attenuated and no correction exceeds `1.00`; a request at a Power
+//!   Step with no target is passed through raw instead of interpolated across;
 //! - the **Calibration Floor** is the highest **Breakaway** across all four legs,
 //!   and below it [`Curve::resolve`] returns the raw command;
 //! - each leg's measured speed series is made monotone (running maximum) before
@@ -22,8 +23,8 @@
 //!   ratio. The motor's speed-versus-command response is nonlinear at low duty,
 //!   and the ratio over-attenuates there;
 //! - Target Speeds and the inverse curve are interpolated linearly between
-//!   measured Power Steps, a zero request stays zero, and at or above 100 % the
-//!   top point holds.
+//!   measured Power Steps that have a target, a zero request stays zero, and at
+//!   or above 100 % the top point holds.
 //!
 //! Derivations are fallible. A missing or malformed point, a leg that does not
 //! move at 100 %, or a correction below the plausibility band returns a
@@ -319,12 +320,13 @@ impl Curve {
 
     /// Resolve a requested magnitude for `track` and `direction`.
     ///
-    /// A zero request resolves to zero, a request below the Calibration Floor is
-    /// returned unchanged (as `magnitude * 10` per-mille), and any other request
-    /// is resolved to the command that produces the interpolated Target Speed,
-    /// rounded once to the nearest per-mille and clamped to the Calibration Floor,
-    /// `0..=magnitude * 10` and `0..=1000`. The corrected path is only taken at
-    /// or above the floor, so the floor never lifts the result above the request.
+    /// A zero request resolves to zero, a request below the Calibration Floor or
+    /// at a Power Step with no common Target Speed is returned unchanged (as
+    /// `magnitude * 10` per-mille), and any other request is resolved to the
+    /// command that produces the interpolated Target Speed, rounded once to the
+    /// nearest per-mille and clamped to the Calibration Floor, `0..=magnitude * 10`
+    /// and `0..=1000`. The corrected path is only taken at or above the floor, so
+    /// the floor never lifts the result above the request.
     ///
     /// This is the motor-only resolution: it is [`Self::resolve_with_trim`] with
     /// [`DirectionSpeedTrim::identity`].
@@ -406,9 +408,12 @@ impl Curve {
     /// The common Target Speed at `magnitude`, interpolated linearly between the
     /// measured Power Steps.
     ///
-    /// Zero maps to zero, and a magnitude above the highest measured Power Step
-    /// holds that point's target. `None` means the curve had no target at any
-    /// Power Step.
+    /// A request at an exact Power Step with no common target returns `None`
+    /// rather than interpolating across the gap. Magnitudes between Power Steps
+    /// interpolate between the nearest steps that do have a target. Zero maps to
+    /// zero, and a magnitude above the highest measured Power Step holds that
+    /// point's target. `None` also means the curve had no target at any Power
+    /// Step.
     #[allow(clippy::cast_precision_loss)]
     fn target_speed(&self, magnitude: u8) -> Option<f32> {
         if magnitude == 0 {
@@ -417,12 +422,12 @@ impl Curve {
         let series = &self.targets;
         let mut lower: Option<(u8, u32)> = None;
         for (index, &target) in series.iter().enumerate() {
-            if target == 0 {
-                continue;
-            }
             let percent = POWER_STEP_PERCENTS[index];
             if percent == magnitude {
-                return Some(target as f32);
+                return if target == 0 { None } else { Some(target as f32) };
+            }
+            if target == 0 {
+                continue;
             }
             if percent > magnitude {
                 let upper_speed = target as f32;
@@ -621,7 +626,8 @@ pub fn derive_curve(sweep: Sweep<'_>) -> Result<Curve, CurveError> {
             for &command_percent in POWER_STEP_PERCENTS.iter().skip(floor_index) {
                 // Judge the un-floored ideal, not the correction the panel shows:
                 // the floor clamp in `correction` must not hide an implausible
-                // measurement.
+                // measurement. A Power Step with no common target has no ideal and
+                // is skipped because it resolves raw.
                 let ideal = curve.ideal_correction(leg.track, leg.direction, command_percent);
                 if let Some(correction) = ideal
                     && correction < MIN_PLAUSIBLE_CORRECTION

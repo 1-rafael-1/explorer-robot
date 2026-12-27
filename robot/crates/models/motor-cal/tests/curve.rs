@@ -342,8 +342,9 @@ fn a_step_where_any_leg_did_not_move_has_no_target() {
     ));
 
     // When that same leg does not sustain motion at 50 %, no target exists at
-    // 50 %: the curve stops at the measured 40 % and 60 % targets instead, and
-    // the forward legs see the interpolated 700 counts/s.
+    // 50 %: a request at the exact step passes through raw instead of
+    // interpolating across the gap, while a magnitude between the measured 40 %
+    // and 60 % targets still interpolates.
     let mut left_reverse_stalled = base;
     left_reverse_stalled[4] = stalled(50, 0);
     let stalled_curve = derive_curve(sweep(
@@ -362,9 +363,20 @@ fn a_step_where_any_leg_did_not_move_has_no_target() {
         );
         assert_eq!(
             stalled_curve.resolve(Track::Left, Direction::Forward, 50),
-            CurveCommand::Corrected(450)
+            CurveCommand::Raw(500)
         );
-        assert_correction(stalled_curve.correction(Track::Left, Direction::Forward, 50), 0.9);
+        assert_eq!(stalled_curve.correction(Track::Left, Direction::Forward, 50), None);
+        // 45 % is between the valid 40 % and 60 % anchors: the interpolated
+        // target is 550 counts/s, which inverts to command 42.5 % for the
+        // forward leg.
+        assert_eq!(
+            stalled_curve.resolve(Track::Left, Direction::Forward, 45),
+            CurveCommand::Corrected(425)
+        );
+        assert_correction(
+            stalled_curve.correction(Track::Left, Direction::Forward, 45),
+            17.0 / 18.0,
+        );
     }
 }
 
@@ -632,16 +644,29 @@ fn a_point_that_never_moved_is_excluded_from_the_target() {
 
     assert!(curve.is_ok());
     if let Ok(curve) = curve {
-        // The stalled point is excluded, so the target at 50 % is interpolated
-        // between the measured 40 % and 60 % points (500 counts/s), not dragged
-        // down to the stalled point's running maximum (400 counts/s).
-        assert_correction(curve.correction(Track::Left, Direction::Forward, 50), 1.0);
-        assert_correction(curve.correction(Track::Right, Direction::Forward, 50), 1.0);
-        assert_correction(curve.correction(Track::Right, Direction::Forward, 40), 1.0);
-        assert_correction(curve.correction(Track::Right, Direction::Forward, 60), 1.0);
+        // The stalled point is excluded, so the exact 50 % step has no target
+        // and resolves raw, while 55 % interpolates between the measured 40 %
+        // and 60 % points (550 counts/s) instead of being dragged down to the
+        // stalled point's running maximum (400 counts/s).
+        assert_eq!(
+            curve.resolve(Track::Left, Direction::Forward, 50),
+            CurveCommand::Raw(500)
+        );
         assert_eq!(
             curve.resolve(Track::Right, Direction::Forward, 50),
-            CurveCommand::Corrected(500)
+            CurveCommand::Raw(500)
+        );
+        assert_eq!(curve.correction(Track::Left, Direction::Forward, 50), None);
+        assert_eq!(curve.correction(Track::Right, Direction::Forward, 50), None);
+        assert_correction(curve.correction(Track::Left, Direction::Forward, 40), 1.0);
+        assert_correction(curve.correction(Track::Right, Direction::Forward, 40), 1.0);
+        assert_correction(curve.correction(Track::Left, Direction::Forward, 55), 1.0);
+        assert_correction(curve.correction(Track::Right, Direction::Forward, 55), 1.0);
+        assert_correction(curve.correction(Track::Left, Direction::Forward, 60), 1.0);
+        assert_correction(curve.correction(Track::Right, Direction::Forward, 60), 1.0);
+        assert_eq!(
+            curve.resolve(Track::Right, Direction::Forward, 55),
+            CurveCommand::Corrected(550)
         );
     }
 }
