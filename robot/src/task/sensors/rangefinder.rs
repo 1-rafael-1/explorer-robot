@@ -29,8 +29,8 @@ use embassy_rp::{
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 use embassy_time::{Delay, Duration, Instant, Ticker, Timer};
 use rangefinder::{
-    DROP_THRESHOLD_MM, GATE_TIMEOUT_MS, GateRefusal, PairState, RANGING_PERIOD_MS, Rangefinder, RangefinderReading,
-    SensorLifecycle, SensorState, gate, pair_state,
+    FRONT_DROP_THRESHOLD_MM, GATE_TIMEOUT_MS, GateRefusal, PairState, RANGING_PERIOD_MS, REAR_DROP_THRESHOLD_MM,
+    Rangefinder, RangefinderReading, SensorLifecycle, SensorState, gate, pair_state,
 };
 
 use crate::{
@@ -251,8 +251,8 @@ impl SensorSide {
 #[allow(clippy::large_futures)]
 pub async fn rangefinder_task(session: RangefinderSession) {
     let RangefinderSession { mut front, mut rear } = session;
-    let mut front_runtime = SensorRuntime::new();
-    let mut rear_runtime = SensorRuntime::new();
+    let mut front_runtime = SensorRuntime::new(FRONT_DROP_THRESHOLD_MM);
+    let mut rear_runtime = SensorRuntime::new(REAR_DROP_THRESHOLD_MM);
     let mut delay = Delay;
 
     info!("[rangefinder] task started (pair off)");
@@ -650,7 +650,8 @@ async fn publish(front: &SensorRuntime, rear: &SensorRuntime, pair: PairState, f
         rear: rear.telemetry(now),
         pair,
         floor_drop,
-        threshold_mm: DROP_THRESHOLD_MM,
+        front_threshold_mm: FRONT_DROP_THRESHOLD_MM,
+        rear_threshold_mm: REAR_DROP_THRESHOLD_MM,
     })
     .await;
 }
@@ -714,10 +715,10 @@ struct SensorRuntime {
 }
 
 impl SensorRuntime {
-    /// A sensor that has not been enabled yet.
-    const fn new() -> Self {
+    /// A sensor that has not been enabled yet, with its own drop threshold.
+    const fn new(threshold_mm: u16) -> Self {
         Self {
-            lifecycle: SensorLifecycle::new(DROP_THRESHOLD_MM),
+            lifecycle: SensorLifecycle::new(threshold_mm),
             last_reading_ms: None,
             last_reading: None,
             needs_recovery: false,

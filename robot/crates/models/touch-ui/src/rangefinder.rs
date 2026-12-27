@@ -8,12 +8,12 @@
 //!
 //! # Rows
 //!
-//! Each of the two sensor columns draws seven rows, in order: the Floor-Drop
-//! Protection state (`St`), the range in millimetres (`Rng`), the decoded
-//! VL53L1X Range Status name and its raw 8-bit code (`Sts`), the signal rate
-//! (`Sig`), the ambient rate (`Amb`), the floor state (`Flr`) and the sample age
-//! in milliseconds (`Age`). A footer carries the pair state, the aggregate floor
-//! state and the floor-drop threshold.
+//! Each of the two sensor columns is headed `Front` or `Rear` and draws seven
+//! data rows, in order: the Floor-Drop Protection state (`St`), the range in
+//! millimetres (`Rng`), the decoded VL53L1X Range Status name and its raw 8-bit
+//! code (`Sts`), the signal rate (`Sig`), the ambient rate (`Amb`), the floor
+//! state (`Flr`) and the sample age in milliseconds (`Age`). A footer carries the
+//! pair state, the aggregate floor state and both floor-drop thresholds.
 //!
 //! The signal and ambient rows convert the driver's raw 7.7 fixed-point count
 //! rates to tenths of Mcps, so the model needs no floating point. The status name
@@ -24,8 +24,11 @@
 
 use crate::buffer::TextBuf;
 
-/// The number of rows each sensor column draws.
+/// The number of data rows each sensor column draws.
 pub const ROWS: usize = 7;
+
+/// The two column headers, in front/rear order.
+pub const HEADERS: [&str; 2] = ["Front", "Rear"];
 
 /// The Floor-Drop Protection state of the pair, or one sensor's contribution to
 /// it.
@@ -182,7 +185,7 @@ impl SensorReadout {
 }
 
 /// The neutral Rangefinder Test Readout: both sensors, the pair state and the
-/// threshold the panel formats into columns.
+/// per-sensor thresholds the panel formats into columns.
 ///
 /// The firmware builds one of these each publish tick and hands it to the UI
 /// through the telemetry snapshot. [`RangefinderTestReadout::waiting`] is the
@@ -198,20 +201,24 @@ pub struct RangefinderTestReadout {
     /// The aggregate floor state: `true` when either sensor sees a drop, or
     /// `None` before the first sample.
     pub floor_drop: Option<bool>,
-    /// The floor-drop threshold in millimetres.
-    pub threshold_mm: u16,
+    /// The front floor-drop threshold in millimetres.
+    pub front_threshold_mm: u16,
+    /// The rear floor-drop threshold in millimetres.
+    pub rear_threshold_mm: u16,
 }
 
 impl RangefinderTestReadout {
-    /// A readout with no samples yet and the given floor-drop threshold.
+    /// A readout with no samples yet and the given per-sensor floor-drop
+    /// thresholds.
     #[must_use]
-    pub const fn waiting(threshold_mm: u16) -> Self {
+    pub const fn waiting(front_threshold_mm: u16, rear_threshold_mm: u16) -> Self {
         Self {
             front: SensorReadout::empty(),
             rear: SensorReadout::empty(),
             pair: None,
             floor_drop: None,
-            threshold_mm,
+            front_threshold_mm,
+            rear_threshold_mm,
         }
     }
 
@@ -222,8 +229,8 @@ impl RangefinderTestReadout {
         [sensor_cells(&self.front), sensor_cells(&self.rear)]
     }
 
-    /// The formatted footer: the pair state, the aggregate floor state and the
-    /// threshold.
+    /// The formatted footer: the pair state, the aggregate floor state and both
+    /// thresholds.
     #[must_use]
     pub fn footer(&self) -> TextBuf {
         let pair = self.pair.map_or("--", ProtectionState::label);
@@ -233,7 +240,10 @@ impl RangefinderTestReadout {
             None => "--",
         };
         let mut footer = TextBuf::new();
-        footer.fill(format_args!("Pair {pair}  Flr {floor}  TH {}mm", self.threshold_mm));
+        footer.fill(format_args!(
+            "Pair {pair}  Flr {floor}  TH F{} R{}",
+            self.front_threshold_mm, self.rear_threshold_mm
+        ));
         footer
     }
 }

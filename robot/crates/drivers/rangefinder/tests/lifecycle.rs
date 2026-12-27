@@ -1,8 +1,8 @@
 //! Host-side tests for the per-sensor lifecycle and recovery budget.
 
 use rangefinder::{
-    DROP_THRESHOLD_MM, FloorState, RangeDiagnostics, RangeStatus, RangefinderReading, Reading, RecoveryCause,
-    SensorLifecycle, SensorState,
+    FRONT_DROP_THRESHOLD_MM, FloorState, REAR_DROP_THRESHOLD_MM, RangeDiagnostics, RangeStatus, RangefinderReading,
+    Reading, RecoveryCause, SensorLifecycle, SensorState,
 };
 
 /// Build a reading from its decoded parts.
@@ -35,28 +35,28 @@ const fn hardware_fail() -> RangefinderReading {
 
 /// Arm a lifecycle with one valid floor reading at 50 ms.
 fn armed_lifecycle() -> SensorLifecycle {
-    let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+    let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
     lifecycle.begin_enable(0);
-    lifecycle.on_reading(floor(200), 50);
+    lifecycle.on_reading(floor(30), 50);
     lifecycle
 }
 
 #[test]
 fn a_fresh_enable_waits_for_the_first_valid_reading() {
-    let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+    let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
     lifecycle.begin_enable(0);
 
     assert_eq!(lifecycle.state(), SensorState::Waiting);
     assert_eq!(lifecycle.floor(), FloorState::Unknown);
 
-    let _ = lifecycle.on_reading(floor(200), 50);
+    let _ = lifecycle.on_reading(floor(30), 50);
     assert_eq!(lifecycle.state(), SensorState::Armed);
     assert_eq!(lifecycle.floor(), FloorState::Floor);
 }
 
 #[test]
 fn an_invalid_reading_does_not_arm_a_waiting_sensor() {
-    let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+    let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
     lifecycle.begin_enable(0);
 
     lifecycle.on_reading(hardware_fail(), 50);
@@ -67,7 +67,7 @@ fn an_invalid_reading_does_not_arm_a_waiting_sensor() {
 
 #[test]
 fn the_attempt_budget_is_three_per_enable() {
-    let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+    let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
     lifecycle.begin_enable(0);
 
     assert_eq!(lifecycle.begin_attempt(), Some(1));
@@ -81,7 +81,7 @@ fn the_attempt_budget_is_three_per_enable() {
 
 #[test]
 fn a_successful_attempt_does_not_replenish_the_budget() {
-    let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+    let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
     lifecycle.begin_enable(0);
 
     assert_eq!(lifecycle.begin_attempt(), Some(1));
@@ -98,7 +98,7 @@ fn a_successful_attempt_does_not_replenish_the_budget() {
 
 #[test]
 fn a_valid_reading_replenishes_the_budget() {
-    let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+    let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
     lifecycle.begin_enable(0);
 
     assert_eq!(lifecycle.begin_attempt(), Some(1));
@@ -106,7 +106,7 @@ fn a_valid_reading_replenishes_the_budget() {
     lifecycle.attempt_succeeded(100);
     assert_eq!(lifecycle.begin_attempt(), Some(3));
 
-    lifecycle.on_reading(floor(200), 150);
+    lifecycle.on_reading(floor(30), 150);
 
     assert_eq!(
         lifecycle.begin_attempt(),
@@ -117,7 +117,7 @@ fn a_valid_reading_replenishes_the_budget() {
 
 #[test]
 fn a_failed_sensor_has_no_recovery_cause() {
-    let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+    let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
     lifecycle.begin_enable(0);
     lifecycle.mark_failed();
 
@@ -127,9 +127,9 @@ fn a_failed_sensor_has_no_recovery_cause() {
 
 #[test]
 fn starting_recovery_from_armed_fails_safe() {
-    let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+    let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
     lifecycle.begin_enable(0);
-    lifecycle.on_reading(floor(200), 50);
+    lifecycle.on_reading(floor(30), 50);
 
     lifecycle.begin_recovery();
 
@@ -139,7 +139,7 @@ fn starting_recovery_from_armed_fails_safe() {
 
 #[test]
 fn starting_recovery_from_waiting_does_not_invent_a_drop() {
-    let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+    let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
     lifecycle.begin_enable(0);
 
     lifecycle.begin_recovery();
@@ -150,9 +150,9 @@ fn starting_recovery_from_waiting_does_not_invent_a_drop() {
 
 #[test]
 fn a_successful_attempt_retains_a_held_drop_until_two_valid_floors() {
-    let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+    let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
     lifecycle.begin_enable(0);
-    lifecycle.on_reading(floor(200), 50);
+    lifecycle.on_reading(floor(30), 50);
     lifecycle.begin_recovery();
     assert!(lifecycle.is_drop());
 
@@ -164,20 +164,20 @@ fn a_successful_attempt_retains_a_held_drop_until_two_valid_floors() {
         "a reset must not release protection before fresh readings"
     );
 
-    lifecycle.on_reading(floor(200), 150);
+    lifecycle.on_reading(floor(30), 150);
     assert!(lifecycle.is_drop(), "one valid floor reading is not enough");
 
-    lifecycle.on_reading(floor(200), 200);
+    lifecycle.on_reading(floor(30), 200);
     assert!(!lifecycle.is_drop(), "two consecutive valid floors clear the drop");
 }
 
 #[test]
 fn a_stale_sensor_is_a_recovery_cause_waiting_or_armed() {
     for armed in [false, true] {
-        let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+        let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
         lifecycle.begin_enable(0);
         if armed {
-            lifecycle.on_reading(floor(200), 50);
+            lifecycle.on_reading(floor(30), 50);
         }
 
         let last = if armed { 50 } else { 0 };
@@ -192,9 +192,9 @@ fn a_stale_sensor_is_a_recovery_cause_waiting_or_armed() {
 
 #[test]
 fn a_sustained_invalid_status_is_a_recovery_cause_once_armed() {
-    let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+    let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
     lifecycle.begin_enable(0);
-    lifecycle.on_reading(floor(200), 50);
+    lifecycle.on_reading(floor(30), 50);
 
     lifecycle.on_reading(hardware_fail(), 100);
     assert_eq!(lifecycle.recovery_cause(150), None, "the invalid hold is still running");
@@ -322,7 +322,7 @@ fn a_sustained_scene_status_holds_and_fails_safe_without_recovery() {
 
 #[test]
 fn a_waiting_sensor_recovers_from_a_sustained_fault() {
-    let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+    let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
     lifecycle.begin_enable(0);
 
     lifecycle.on_reading(hardware_fail(), 100);
@@ -347,7 +347,7 @@ fn a_waiting_sensor_does_not_recover_from_non_fault_invalids() {
         (RangeStatus::OutOfBounds, 5),
         (RangeStatus::MinRangeFail, 13),
     ] {
-        let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+        let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
         lifecycle.begin_enable(0);
 
         for now in [100, 300] {
@@ -368,10 +368,36 @@ fn a_waiting_sensor_does_not_recover_from_non_fault_invalids() {
 }
 
 #[test]
+fn each_side_keeps_its_threshold_across_enable_recovery_and_disable() {
+    for (side, threshold) in [("front", FRONT_DROP_THRESHOLD_MM), ("rear", REAR_DROP_THRESHOLD_MM)] {
+        let mut lifecycle = SensorLifecycle::new(threshold);
+        lifecycle.begin_enable(0);
+        lifecycle.on_reading(floor(30), 50);
+        lifecycle.begin_recovery();
+        lifecycle.attempt_succeeded(100);
+
+        lifecycle.on_reading(floor(threshold + 1), 150);
+        assert!(
+            lifecycle.is_drop(),
+            "{side} recovers with its own threshold and drops above it"
+        );
+
+        lifecycle.begin_disable();
+        lifecycle.begin_enable(200);
+        lifecycle.on_reading(floor(threshold), 250);
+        assert_eq!(
+            lifecycle.floor(),
+            FloorState::Floor,
+            "{side} keeps its threshold across disable and enable"
+        );
+    }
+}
+
+#[test]
 fn a_disable_resets_the_lifecycle_and_the_detector() {
-    let mut lifecycle = SensorLifecycle::new(DROP_THRESHOLD_MM);
+    let mut lifecycle = SensorLifecycle::new(FRONT_DROP_THRESHOLD_MM);
     lifecycle.begin_enable(0);
-    lifecycle.on_reading(floor(500), 50);
+    lifecycle.on_reading(floor(100), 50);
     assert!(lifecycle.is_drop());
 
     lifecycle.begin_disable();

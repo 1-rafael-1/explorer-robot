@@ -49,8 +49,10 @@ pub struct RangefinderTelemetry {
     pub pair: PairState,
     /// The aggregate floor-drop decision: the OR of the two sensor states.
     pub floor_drop: bool,
-    /// The distance above which a valid reading means floor drop.
-    pub threshold_mm: u16,
+    /// The distance above which a valid front reading means floor drop.
+    pub front_threshold_mm: u16,
+    /// The distance above which a valid rear reading means floor drop.
+    pub rear_threshold_mm: u16,
 }
 
 /// The latest snapshot, or `None` before the first publish and after a clear.

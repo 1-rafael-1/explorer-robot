@@ -41,12 +41,13 @@ use touch_ui::{
         link_action_rect, link_info_row_rect, link_info_top, link_result_rect, max_scroll_for, menu_item_rect,
         nudge_minus_rect, nudge_plus_rect, panel_rect, progress_bar_rect, prompt_action_rect, prompt_done_rect,
         prompt_instruction_rect, prompt_progress_rect, prompt_redo_rect, prompt_status_rect, rangefinder_column_rect,
-        rangefinder_footer_rect, readout_area, readout_rect, readout_row_pitch, readout_row_rect,
-        room_scan_caption_rect, save_button_rect, scroll_track_rect, slider_touch_rect,
+        rangefinder_footer_rect, rangefinder_header_rect, readout_area, readout_rect, readout_row_pitch,
+        readout_row_rect, room_scan_caption_rect, save_button_rect, scroll_track_rect, slider_touch_rect,
     },
     imu::{Euler, ImuHealth, ImuReadout, ImuReadoutKind, MAX_IMU_ROWS, MagDiagnostics, Vector3},
     palette::{SMALL_FONT, TITLE_FONT},
     radar,
+    rangefinder::HEADERS,
     screens::{Readout, Screen, StatusView, ValueFlow},
     system_info::{CalibrationStatus, SystemInfo},
     widgets::{header_title_font, link_info_rows, wrap_text},
@@ -3260,7 +3261,8 @@ const fn sample_rangefinder() -> RangefinderTestReadout {
         },
         pair: Some(ProtectionState::Degraded),
         floor_drop: Some(true),
-        threshold_mm: 400,
+        front_threshold_mm: 70,
+        rear_threshold_mm: 45,
     }
 }
 
@@ -3268,6 +3270,7 @@ const fn sample_rangefinder() -> RangefinderTestReadout {
 /// seven row labels and values, and the pair/floor/threshold footer.
 #[test]
 fn the_rangefinder_readout_renders_both_sensor_columns_and_the_footer() {
+    assert_eq!(HEADERS, ["Front", "Rear"]);
     let cells = sample_rangefinder().cells();
 
     let front = [
@@ -3296,14 +3299,17 @@ fn the_rangefinder_readout_renders_both_sensor_columns_and_the_footer() {
         assert_eq!(cell.as_str(), expected);
     }
 
-    assert_eq!(sample_rangefinder().footer().as_str(), "Pair Degr  Flr DROP  TH 400mm");
+    assert_eq!(
+        sample_rangefinder().footer().as_str(),
+        "Pair Degr  Flr DROP  TH F70 R45"
+    );
 }
 
 /// Test that a missing state, range, status, signal, ambient, floor or age
 /// renders a clear `--` placeholder rather than a stale or zero value.
 #[test]
 fn a_missing_rangefinder_value_renders_a_placeholder() {
-    let waiting = RangefinderTestReadout::waiting(400);
+    let waiting = RangefinderTestReadout::waiting(70, 45);
     let placeholders = ["St --", "Rng --", "Sts --", "Sig --", "Amb --", "Flr --", "Age --"];
 
     let cells = waiting.cells();
@@ -3313,7 +3319,7 @@ fn a_missing_rangefinder_value_renders_a_placeholder() {
     for (cell, expected) in cells[1].iter().zip(placeholders) {
         assert_eq!(cell.as_str(), expected);
     }
-    assert_eq!(waiting.footer().as_str(), "Pair --  Flr --  TH 400mm");
+    assert_eq!(waiting.footer().as_str(), "Pair --  Flr --  TH F70 R45");
 
     let partial = RangefinderTestReadout {
         front: SensorReadout {
@@ -3321,7 +3327,7 @@ fn a_missing_rangefinder_value_renders_a_placeholder() {
             raw_status: Some(4),
             ..SensorReadout::empty()
         },
-        ..RangefinderTestReadout::waiting(400)
+        ..RangefinderTestReadout::waiting(70, 45)
     };
     assert_eq!(partial.cells()[0][0].as_str(), "St --");
     assert_eq!(partial.cells()[0][1].as_str(), "Rng 300mm");
@@ -3333,7 +3339,7 @@ fn a_missing_rangefinder_value_renders_a_placeholder() {
             status: Some(RangeStatusName::NoWrapCheck),
             ..SensorReadout::empty()
         },
-        ..RangefinderTestReadout::waiting(400)
+        ..RangefinderTestReadout::waiting(70, 45)
     };
     assert_eq!(no_raw.cells()[0][2].as_str(), "Sts --");
 }
@@ -3366,7 +3372,7 @@ fn the_range_status_names_match_the_vl53l1x_vocabulary() {
             raw_status: Some(7),
             ..SensorReadout::empty()
         },
-        ..RangefinderTestReadout::waiting(400)
+        ..RangefinderTestReadout::waiting(70, 45)
     };
     assert_eq!(readout.cells()[0][2].as_str(), "Sts Sigma (7)");
 }
@@ -3403,6 +3409,13 @@ fn a_rangefinder_readout_redraws_only_when_a_displayed_value_changes() {
     let changed_view = view.with_readout(Readout::Rangefinder(changed));
     assert!(ui.set_status(changed_view));
     assert!(!ui.set_status(changed_view));
+
+    let retuned = RangefinderTestReadout {
+        rear_threshold_mm: 46,
+        ..sample
+    };
+    let retuned_view = view.with_readout(Readout::Rangefinder(retuned));
+    assert!(ui.set_status(retuned_view), "a displayed threshold change redraws");
 }
 
 /// Test that every Rangefinder row and the footer sit inside the readout area
@@ -3413,6 +3426,13 @@ fn the_rangefinder_columns_and_footer_fit_inside_the_status_panel() {
     let area = readout_area();
 
     for column in 0..2 {
+        let header = rangefinder_header_rect(column);
+        assert!(header.top_left.x >= area.top_left.x);
+        assert!(header.top_left.y >= area.top_left.y);
+        assert!(bottom_right(header).x <= bottom_right(area).x);
+        assert!(bottom_right(header).y <= bottom_right(area).y);
+        assert!(header.top_left.y < rangefinder_column_rect(column, 0).top_left.y);
+
         for row in 0..7 {
             let rect = rangefinder_column_rect(column, row);
             assert!(rect.top_left.x >= area.top_left.x);

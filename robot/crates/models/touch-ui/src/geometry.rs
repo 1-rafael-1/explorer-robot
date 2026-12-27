@@ -639,18 +639,38 @@ pub const fn basic_motor_summary_cell_rect(column: usize, columns: usize, index:
     )
 }
 
+/// The number of rows in a Rangefinder Test Readout column: its header above
+/// the seven data rows.
+const RANGEFINDER_TOTAL_ROWS: usize = RANGEFINDER_ROWS + 1;
+
+/// The on-screen rectangle of the Rangefinder Test Readout header for sensor
+/// column `column` (0 is front, 1 is rear).
+///
+/// The header sits above the seven data rows, and the header plus data rows
+/// share the height left above [`rangefinder_footer_rect`] at an even pitch.
+#[must_use]
+pub const fn rangefinder_header_rect(column: usize) -> Rectangle {
+    rangefinder_row_rect(column, 0)
+}
+
 /// The on-screen rectangle of Rangefinder Test Readout sensor column `column`
-/// (0 is front, 1 is rear) at row `row`.
+/// (0 is front, 1 is rear) at data row `row`.
 ///
 /// The two columns split [`readout_area`] either side of
-/// [`RANGEFINDER_COLUMN_GAP`], and each column's seven rows share the height
-/// left above [`rangefinder_footer_rect`].
+/// [`RANGEFINDER_COLUMN_GAP`], and each column's header and seven data rows
+/// share the height left above [`rangefinder_footer_rect`].
 #[must_use]
 pub const fn rangefinder_column_rect(column: usize, row: usize) -> Rectangle {
+    rangefinder_row_rect(column, row + 1)
+}
+
+/// The rectangle of Rangefinder Test Readout row `row` (0 is the header) in
+/// sensor column `column`.
+const fn rangefinder_row_rect(column: usize, row: usize) -> Rectangle {
     let area = readout_area();
     let width = (area.size.width - RANGEFINDER_COLUMN_GAP) / 2;
     let rows_height = area.size.height - RANGEFINDER_FOOTER_H - RANGEFINDER_FOOTER_GAP;
-    let pitch = rows_height / RANGEFINDER_ROWS as u32;
+    let pitch = rows_height / RANGEFINDER_TOTAL_ROWS as u32;
     Rectangle::new(
         Point::new(
             area.top_left.x + (column as u32 * (width + RANGEFINDER_COLUMN_GAP)) as i32,

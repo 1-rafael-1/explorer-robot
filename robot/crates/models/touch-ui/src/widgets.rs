@@ -29,16 +29,16 @@ use crate::{
         info_page_label_rect, info_page_value_rect, link_action_rect, link_info_cell_rect, link_info_row_rect,
         link_result_line_rect, link_result_rect, list_view_height, nudge_minus_rect, nudge_plus_rect, panel_rect,
         progress_bar_rect, progress_readout_area, progress_readout_row_rect, prompt_instruction_rect,
-        prompt_progress_rect, prompt_status_rect, rangefinder_column_rect, rangefinder_footer_rect, readout_area,
-        readout_rect, readout_row_rect, room_scan_caption_rect, save_button_rect, scroll_track_rect, slider_thumb_rect,
-        slider_track_rect,
+        prompt_progress_rect, prompt_status_rect, rangefinder_column_rect, rangefinder_footer_rect,
+        rangefinder_header_rect, readout_area, readout_rect, readout_row_rect, room_scan_caption_rect,
+        save_button_rect, scroll_track_rect, slider_thumb_rect, slider_track_rect,
     },
     hit::{AttitudePromptAction, HeaderAction, Hit, LinkAction, PromptAction},
     imu::ImuReadout,
     info_page::InfoPage,
     palette::{ACCENT, BG, BUTTON_BG, BUTTON_BORDER, LABEL_FONT, MUTED, READOUT_FONT, SMALL_FONT, TEXT, TITLE_FONT},
     radar,
-    rangefinder::RangefinderTestReadout,
+    rangefinder::{HEADERS as RANGEFINDER_HEADERS, RangefinderTestReadout},
     screens::{PromptView, Readout, StatusView, ValueFlow},
     sensor::SensorState,
     straight_drive::{
@@ -515,14 +515,15 @@ where
     Ok(())
 }
 
-/// Draw the Rangefinder Test Readout's two sensor columns and footer inside the
-/// status panel.
+/// Draw the Rangefinder Test Readout's two named sensor columns and footer
+/// inside the status panel.
 ///
-/// The cells come from the readout model, so labels, units, raw-status names and
-/// placeholders stay in one place. The front column is drawn on the left and the
-/// rear on the right, each with its seven rows, and the footer carries the pair
-/// state, the aggregate floor state and the threshold. Drawing is clipped to the
-/// readout area so a hostile over-long value cannot paint over the panel border.
+/// The headers and cells come from the readout model, so labels, units,
+/// raw-status names and placeholders stay in one place. The front column is
+/// drawn on the left and the rear on the right, each with its `Front` or `Rear`
+/// header and seven data rows, and the footer carries the pair state, the
+/// aggregate floor state and both thresholds. Drawing is clipped to the readout
+/// area so a hostile over-long value cannot paint over the panel border.
 ///
 /// # Errors
 ///
@@ -535,6 +536,11 @@ where
     let mut clipped = d.clipped(&area);
     let style = MonoTextStyle::new(SMALL_FONT, TEXT);
     let cells = readout.cells();
+
+    for (column, header) in RANGEFINDER_HEADERS.iter().enumerate() {
+        let rect = rangefinder_header_rect(column);
+        draw_readout_line(&mut clipped, rect, header, style)?;
+    }
 
     for (column, column_cells) in cells.iter().enumerate() {
         for (row, cell) in column_cells.iter().enumerate() {

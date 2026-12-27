@@ -5,8 +5,11 @@
 //! pair task's ticker cannot drift apart; the remaining values are the policy
 //! numbers recorded in ADR-0048.
 
-/// A valid reading strictly above this distance means the floor is gone.
-pub const DROP_THRESHOLD_MM: u16 = 400;
+/// A valid front reading strictly above this distance means the floor is gone.
+pub const FRONT_DROP_THRESHOLD_MM: u16 = 70;
+
+/// A valid rear reading strictly above this distance means the floor is gone.
+pub const REAR_DROP_THRESHOLD_MM: u16 = 45;
 
 /// Inter-measurement period for continuous timed ranging.
 ///

@@ -848,9 +848,12 @@ fn status_view(snapshot: &Snapshot, readout: Option<Readout>) -> StatusView {
         |procedure| StatusView::for_procedure(procedure, body),
     );
     let view = match snapshot.procedure() {
-        Some(Procedure::RangefinderTest) => view.with_readout(readout.unwrap_or(Readout::Rangefinder(
-            RangefinderTestReadout::waiting(rangefinder::DROP_THRESHOLD_MM),
-        ))),
+        Some(Procedure::RangefinderTest) => {
+            view.with_readout(readout.unwrap_or(Readout::Rangefinder(RangefinderTestReadout::waiting(
+                rangefinder::FRONT_DROP_THRESHOLD_MM,
+                rangefinder::REAR_DROP_THRESHOLD_MM,
+            ))))
+        }
         Some(Procedure::BasicMotor) => match snapshot.stage {
             // A failed Basic Motor Test keeps its reason on the panel: a safety
             // stop is never hidden behind numbers.
