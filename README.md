@@ -44,6 +44,11 @@ and room exploration.
 
 ## Hardware, PCB and Remote App
 
+![Assembled robot: printed chassis and track pods, LiDAR, RGB LED, touch panel running the Room Scan radar and the hand-designed PCB v0.1 inside](docs/images/assembled-robot.jpg)
+
+*Assembled robot: printed chassis and track pods, LiDAR, RGB LED, the touch
+panel running the Room Scan radar, and the hand-designed PCB v0.1 inside.*
+
 ![CAD assembly of the tracked chassis with LiDAR and front panel](docs/images/assembly_view.png)
 
 *CAD assembly of the robot: tracked chassis, LiDAR and front panel. The assembled
