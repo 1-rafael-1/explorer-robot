@@ -18,8 +18,8 @@
 - **Quiesce** — To stop a branch's protocol, drain the UART's software buffer, and wait for the hardware transmitter to go idle before removing the UART from its pins. Quiescing is not the same as dropping the UART object.
 - **Tri-state** — To release an MCU pin to high impedance with no pull, so it cannot source current into an unpowered branch. A branch's UART lines are tri-stated rather than driven low; a driven low is a break condition.
 - **Branch Off-state** — The state of a switched branch after its protocol is stopped, its UART is quiesced and deinitialized, its MCU-side lines are tri-stated, and its `*_PWR` enable is low. No MCU pin may source current into the branch in this state.
-- **Front Rangefinder** — VL53L1X (TOF0400C) time-of-flight module at the front of the enclosure, angled down and forward, on dedicated I2C0 (GPIO16/17). Its `XSHUT` is GPIO1 and its `INT` is GPIO2; it runs from the unswitched `+3.3V` rail through a 6-pin JST-PH connector (ADR-0026). Detects floor drops and near-field obstacles ahead.
-- **Rear Rangefinder** — VL53L1X (TOF0400C) time-of-flight module at the rear of the enclosure, angled down and backward, on dedicated I2C1 (GPIO26/27). Its `XSHUT` is GPIO3 and its `INT` is GPIO31; it has the same power and connector treatment as the front unit (ADR-0026). Detects floor drops and near-field obstacles behind when reversing.
+- **Front Rangefinder** — VL53L1X (TOF0400C) time-of-flight module at the front of the enclosure, angled down and forward, roughly 30° from vertical, on dedicated I2C0 (GPIO16/17). Its `XSHUT` is GPIO1 and its `INT` is GPIO2; it runs from the unswitched `+3.3V` rail through a 6-pin JST-PH connector (ADR-0026). Detects floor drops and near-field obstacles ahead.
+- **Rear Rangefinder** — VL53L1X (TOF0400C) time-of-flight module at the rear of the enclosure, mounted about a quarter of the body length inboard of the rear edge and looking straight down (it could not be angled in the chassis), on dedicated I2C1 (GPIO26/27). Its `XSHUT` is GPIO3 and its `INT` is GPIO31; it has the same power and connector treatment as the front unit (ADR-0026). Detects floor drops and near-field obstacles behind when reversing, with no look-ahead because of its downward mount and inboard position.
 - **Rangefinder Pair** — The front and rear VL53L1X modules together. Their buses are electrically separate, so both keep the default `0x29` address without XSHUT sequencing. The pair is a floor-drop/near-field sensor; feeding it into obstacle avoidance is deferred (ADR-0026). It is armed on demand, and both sensors must be **Armed** for motion (ADR-0048).
 - **Panel** — The 2.8″ 240×320 (320×240 landscape) ST7789 TFT display module and its resistive touch layer, sharing a full-duplex SPI1 bus. Its 5 V branch is switched by a TPS22917 high-side load switch enabled by `PANEL_PWR` (GPIO0, ADR-0024). The robot's only input and output surface: the Display draws, the Touch Panel senses.
 - **Display** — The Panel's drawing surface: a 320×240 landscape RGB565 framebuffer rendered by the ST7789 controller.
@@ -62,9 +62,9 @@
 ### Rangefinder
 
 - **Floor Drop** — The condition that the floor has dropped away beneath the
-  front or rear sensor, derived from valid readings beyond the threshold and
-  the fail-safe hold. It is not an obstacle; it raises its own
-  `FloorDropDetected` edge. _Avoid_: ledge detection, cliff.
+  front or rear sensor, derived from valid readings beyond that sensor's
+  **Floor-Drop Threshold** and the fail-safe hold. It is not an obstacle; it
+  raises its own `FloorDropDetected` edge. _Avoid_: ledge detection, cliff.
 - **Rangefinder Reading** — One decoded reading from one VL53L1X: the
   classified reading, the decoded **Range Status**, the raw 8-bit code and the
   signal/ambient/SPAD diagnostics. There is no `8190` sentinel. _Avoid_: sample,
@@ -93,16 +93,33 @@
   `Armed`, `Degraded` or `Failed`. It is distinct from **Floor Drop**; motion
   requires `Armed`. _Avoid_: rangefinder state.
 - **Floor-Drop Gate** — The drive pre-flight that arms the pair and requires
-  `Armed` plus a clear `FLOOR_DROP` before the first motor command.
+  `Armed` plus a clear `FLOOR_DROP` before the first motor command. The
+  **Floor-Drop Escape** is the only automatic move that bypasses it.
+- **Floor-Drop Threshold** — The beam range above which a valid **Rangefinder
+  Reading** means the floor has dropped away: 70 mm at the **Front Rangefinder**
+  and 45 mm at the **Rear Rangefinder**. It is a distance along each sensor's
+  beam, not a physical step height, and it is not an obstacle distance.
+  _Avoid_: drop height, cliff distance.
+- **Floor-Drop Escape** — The bounded automatic five-centimetre move away from
+  a latched **Floor Drop** after a floor-drop-caused brake, at fixed 80 % speed:
+  reverse when only the **Front Rangefinder** dropped, forward when only the
+  **Rear Rangefinder** dropped. It runs only while the **Rangefinder Pair** is
+  **Armed** and the opposite sensor currently reads `Floor`, once per drop
+  event; an obstacle brake, operator Stop or other stop never moves the robot.
+  It raises no completion event and is not an operator command; it is distinct
+  from the **Floor-Drop Gate**. _Avoid_: recovery nudge, auto-retreat.
 - **Rangefinder Test** — The panel-only Procedure that streams both sensors'
-  seven-row readout, plus the pair state, aggregate floor state and threshold.
-  Its readout never enters Activity State or the Link Protocol; the Procedure
-  itself is an ordinary Activity with an identity and a running screen.
+  two-column readout, plus the pair state, aggregate floor state and both
+  thresholds. Its readout never enters Activity State or the Link Protocol; the
+  Procedure itself is an ordinary Activity with an identity and a running
+  screen.
 - **Rangefinder Test Readout** — The live two-column block inside the Rangefinder
-  Test's running screen: per sensor, seven rows (protection state, range, status,
-  signal, ambient, floor state and age) plus the pair/floor/threshold footer. The
-  status row shows the decoded name and raw code; `Sig`/`Amb` show tenths of
-  Mcps. It is not part of Activity State.
+  Test's running screen, with a **Front** / **Rear** header row above seven
+  data rows per sensor (protection state, range, status, signal, ambient, floor
+  state and age) and a footer with the pair state, aggregate floor state and
+  both **Floor-Drop Threshold** values. The status row shows the decoded name
+  and raw code; `Sig`/`Amb` show tenths of Mcps. It is not part of Activity
+  State.
 
 ### Touch
 

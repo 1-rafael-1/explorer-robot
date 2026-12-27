@@ -1,9 +1,13 @@
 # VL53L1X rangefinder pair: in-repo async driver and 8-bit status
 
-> **Superseded in part by [ADR-0052](0052-scene-statuses-do-not-drive-recovery.md).**
+> **Superseded in part by [ADR-0052](0052-scene-statuses-do-not-drive-recovery.md)
+> and [ADR-0070](0070-per-sensor-floor-drop-thresholds-readout-and-escape.md).**
 > The driver, status vocabulary and read path below remain valid. The recovery
 > set is now hardware, no-update and unknown; sigma, wrap and crosstalk are
-> scene statuses that stay invalid readings and fail safe without a reset.
+> scene statuses that stay invalid readings and fail safe without a reset. The
+> shared 400 mm floor-drop threshold inherited from ADR-0048 is superseded by
+> ADR-0070's per-sensor 70 mm front / 45 mm rear thresholds; the threshold
+> stays policy, not driver.
 
 The robot's rangefinder modules are TOF0400C/VL53L1X parts, not the VL53L0X
 assumed by ADR-0048. The pair is still the floor-drop safety sensor on two

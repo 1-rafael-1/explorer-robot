@@ -1,9 +1,13 @@
 # VL53L0X rangefinder pair: async edrv driver, raw range status and on-demand lifecycle
 
-> **Superseded in part by [ADR-0049](0049-vl53l1x-async-driver.md).** The
-> lifecycle, floor-drop detector, gate and test-mode decisions below remain
+> **Superseded in part by [ADR-0049](0049-vl53l1x-async-driver.md) and
+> [ADR-0070](0070-per-sensor-floor-drop-thresholds-readout-and-escape.md).**
+> The lifecycle, floor-drop detector, gate and test-mode decisions below remain
 > valid. The driver choice (`edrv-vl53l0x`) and the 4-bit range-status
 > assumptions are superseded by the in-repo VL53L1X driver and its 8-bit status.
+> The shared 400 mm floor-drop threshold and the single-threshold readout are
+> superseded by ADR-0070's per-sensor thresholds and named `Front`/`Rear`
+> readout.
 
 The robot carries two VL53L0X time-of-flight modules, one per dedicated I2C
 bus, as a floor-drop safety sensor (ADR-0026). The firmware had only a
