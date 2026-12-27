@@ -161,10 +161,13 @@ What AI did **not** do:
 
 - **PCB** — designed by hand in KiCad. AI was used to discuss electronics
   questions and to review the schematic and board.
-- **CAD** — started in FreeCAD with AI for discussing ideas and concepts, then
-  moved to SolidCraft. AI re-created some models from STEP files (SolidCraft has
-  no FreeCAD import), answered usage questions and generated repeated parts (all
-  links in a track pod).
+- **CAD design** — modelled by hand in FreeCAD. AI was used there only to
+  discuss engineering questions (for example, whether to drive a track from the
+  rear or the front). I later switched to SolidCraft for the better user
+  experience; since it has no FreeCAD import, AI re-created some parts from STEP
+  files and did convenience work — mainly answering usage questions, repairing
+  assemblies broken by Flatpak, and placing the many track links around a track
+  pod.
 - **Electronics learning** — *Practical Electronics for Inventors*, *The Art of
   Electronics* and its learning companion *Learning the Art of Electronics*.
 - **Ownership** — architecture, review, tests, bench measurements and the final
