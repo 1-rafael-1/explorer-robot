@@ -19,7 +19,7 @@
 //! 6) `IMU_TEST_STATE` — independent leaf; never taken while another state mutex is held
 //! 7) `RANGEFINDER_STATE` / `RANGEFINDER_TEST_STATE` — independent leaves; never taken while another state mutex is held
 
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
 use lidar_cloud::Cloud;
@@ -46,6 +46,10 @@ static FLOOR_DROP_REAR: AtomicBool = AtomicBool::new(false);
 /// cell so lock-free readers never see a torn sensor/pair combination.
 static FLOOR_DROP_STATUS: AtomicU8 =
     AtomicU8::new(FloorDropStatus::new(FloorState::Unknown, FloorState::Unknown, PairState::Off).encode());
+/// Monotonic sequence of aggregate floor-drop detected edges — incremented on
+/// each `false -> true` transition so the drive can run at most one
+/// Floor-Drop Escape per event.
+static FLOOR_DROP_EVENT: AtomicU32 = AtomicU32::new(0);
 
 /// The per-sensor floor-drop decisions and their aggregate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,7 +126,11 @@ pub fn set_floor_drop(drops: FloorDrops, status: FloorDropStatus) -> ChangeDetec
     let detected = drops.any();
     let old = FLOOR_DROP.load(Ordering::Relaxed);
     FLOOR_DROP.store(detected, Ordering::Relaxed);
-    change_detected(old, detected)
+    let change = change_detected(old, detected);
+    if matches!(change, ChangeDetected::ChangedToDetected) {
+        FLOOR_DROP_EVENT.fetch_add(1, Ordering::Relaxed);
+    }
+    change
 }
 
 /// Returns `true` if the `LiDAR` sensor reports an obstacle.
@@ -149,11 +157,20 @@ pub fn floor_drops() -> FloorDrops {
 /// Returns each sensor's reported floor state and the pair's Floor-Drop
 /// Protection state as one coherent lock-free snapshot.
 ///
-/// Lock-free — safe to call from any context. The drive path will consume this
-/// once the escape behaviour lands.
-#[allow(dead_code)]
+/// Lock-free — safe to call from any context. The drive path reads this for the
+/// Floor-Drop Escape decision and its ongoing interlock.
 pub fn floor_drop_status() -> FloorDropStatus {
     FloorDropStatus::decode(FLOOR_DROP_STATUS.load(Ordering::Relaxed))
+}
+
+/// Returns the current floor-drop event sequence.
+///
+/// It increments once per aggregate detected edge, so the drive can bound the
+/// Floor-Drop Escape to one move per drop event even when an interrupted
+/// Activity's teardown races the brake interrupt. Lock-free — safe to call from
+/// any context.
+pub fn floor_drop_event() -> u32 {
+    FLOOR_DROP_EVENT.load(Ordering::Relaxed)
 }
 
 // ── Public accessors (async — touch the mutex) ────────────────────────────────

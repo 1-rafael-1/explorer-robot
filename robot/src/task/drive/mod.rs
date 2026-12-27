@@ -159,6 +159,13 @@ pub async fn drive() {
     let mut loop_state = DriveLoop::new();
 
     loop {
+        // A floor-drop brake requests at most one internal escape move. Start
+        // it before polling an active intent; it bypasses the Floor-Drop Gate.
+        if let Some(direction) = loop_state.pending_escape.take() {
+            loop_state.start_floor_drop_escape(direction).await;
+            continue;
+        }
+
         // Step 1: If an intent is active, poll it with higher priority than new commands.
         if let Some(outcome) = poll_active_intent(&mut loop_state).await {
             match outcome {

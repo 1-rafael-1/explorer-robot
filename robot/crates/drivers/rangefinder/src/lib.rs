@@ -13,6 +13,7 @@
 //! - [`SensorLifecycle`], the per-sensor arming and recovery state machine. Only
 //!   a **Rangefinder Fault** status drives invalid-streak recovery.
 //! - [`pair_state`] and [`gate`], the pair lifecycle and drive-gate policy.
+//! - [`escape_direction`], the pure Floor-Drop Escape decision policy.
 //!
 //! The crate is `#![no_std]`. Enable the `std` feature to build and run the
 //! host-side integration tests.
@@ -22,6 +23,7 @@
 
 pub mod constants;
 pub mod detector;
+pub mod escape;
 pub mod lifecycle;
 pub mod pair;
 
@@ -30,6 +32,7 @@ pub use constants::{
     REAR_DROP_THRESHOLD_MM, RESET_ATTEMPTS, STALE_TIMEOUT_MS, TEST_PUBLISH_HZ, TIMING_BUDGET_US,
 };
 pub use detector::{FloorDropDetector, FloorState, ReadingHealth};
+pub use escape::{EscapeDirection, escape_direction, escape_interlock};
 pub use lifecycle::{RecoveryCause, SensorLifecycle};
 pub use pair::{FloorDropStatus, GateRefusal, PairState, SensorState, gate, pair_state};
 pub use vl53l1x::{Error, RangeDiagnostics, RangeStatus, Rangefinder, RangefinderReading, Reading};

@@ -93,6 +93,15 @@ impl RangefinderSession {
 /// Current pair state, read lock-free by the drive gate.
 static PAIR_STATE: AtomicU8 = AtomicU8::new(0);
 
+/// Active Floor-Drop Escape holds that keep the pair armed.
+///
+/// An interrupted Activity's terminal call disarms the pair through [`disable`].
+/// While a Floor-Drop Escape is pending or moving, that disarm must not power
+/// the sensors down mid-escape or clear the drop latch. The drive takes a hold
+/// before it cancels the interrupted intent and releases it when the escape
+/// ends.
+static ESCAPE_HOLDS: AtomicU8 = AtomicU8::new(0);
+
 /// Next enable-request id. Every enable carries one so the gate can tell a
 /// fresh arming request from an `Armed` state left over from the previous
 /// enabled period.
@@ -137,9 +146,24 @@ pub async fn enable() -> u32 {
 /// Ask the task to disarm and power down the pair.
 ///
 /// One-way: the task stops ranging, holds `XSHUT` low and clears the telemetry.
-/// Disabling when the pair is already off is inert.
+/// Disabling when the pair is already off is inert. A disable requested while a
+/// Floor-Drop Escape holds the pair is ignored so the escape and the drop latch
+/// survive the interrupted Activity's teardown.
 pub async fn disable() {
+    if ESCAPE_HOLDS.load(Ordering::Acquire) > 0 {
+        return;
+    }
     COMMAND.send(RangefinderCommand::Disable).await;
+}
+
+/// Hold the pair armed across a Floor-Drop Escape.
+pub fn acquire_escape_hold() {
+    ESCAPE_HOLDS.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Release a hold taken by [`acquire_escape_hold`].
+pub fn release_escape_hold() {
+    let _ = ESCAPE_HOLDS.try_update(Ordering::AcqRel, Ordering::Acquire, |holds| holds.checked_sub(1));
 }
 
 /// Current pair state. Lock-free, safe from any context.

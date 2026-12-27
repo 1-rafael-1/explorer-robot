@@ -41,6 +41,10 @@ name = "continuous"
 required-features = ["std"]
 
 [[test]]
+name = "escape"
+required-features = ["std"]
+
+[[test]]
 name = "brake_coast"
 required-features = ["std"]
 

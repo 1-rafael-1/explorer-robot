@@ -31,6 +31,7 @@
 
 use drive_core::Intent;
 use embassy_time::Instant;
+use rangefinder::EscapeDirection;
 
 use super::types::DriveCalibrationPath;
 
@@ -61,6 +62,16 @@ pub(super) enum ActiveIntent {
         /// Whether this intent should emit a completion event when finished.
         completion_requested: bool,
     },
+    /// An internal Floor-Drop Escape move: a bounded 5 cm move away from a drop.
+    ///
+    /// It is not an operator command and not a queued Drive Action, and it
+    /// raises no completion event.
+    FloorDropEscape {
+        /// The `drive-core` model that owns the escape control law.
+        model: Intent,
+        /// The chosen escape direction, used for the ongoing interlock.
+        direction: EscapeDirection,
+    },
     /// Active idle intent backed by the `drive-core` model.
     Idle {
         /// The `drive-core` model that owns the coast and duration timing.
@@ -83,6 +94,10 @@ pub(super) struct DriveLoop {
     pub(super) standby_enabled: bool,
     /// The intent currently being executed, if any.
     pub(super) active_intent: Option<ActiveIntent>,
+    /// The escape chosen by the most recent floor-drop brake, awaiting start.
+    pub(super) pending_escape: Option<EscapeDirection>,
+    /// The floor-drop event sequence last handled for escape.
+    pub(super) last_escape_event: Option<u32>,
 }
 
 impl DriveLoop {
@@ -91,6 +106,8 @@ impl DriveLoop {
         Self {
             standby_enabled: true,
             active_intent: None,
+            pending_escape: None,
+            last_escape_event: None,
         }
     }
 }
@@ -103,9 +120,15 @@ impl ActiveIntent {
             Self::DriveDistance { .. } | Self::DriveContinuous { .. } => {
                 super::types::IntentTeardown::DistanceImuAndMotors
             }
+            Self::FloorDropEscape { .. } => super::types::IntentTeardown::EscapeBrake,
             Self::Idle { .. } => super::types::IntentTeardown::None,
             Self::BrakeCoast { .. } => super::types::IntentTeardown::EncoderSettle,
         }
+    }
+
+    /// Returns true if this is the internal Floor-Drop Escape intent.
+    pub(super) const fn is_escape(&self) -> bool {
+        matches!(self, Self::FloorDropEscape { .. })
     }
 
     /// Returns true if this intent requested a completion event.
@@ -126,6 +149,7 @@ impl ActiveIntent {
             | Self::BrakeCoast {
                 completion_requested, ..
             } => *completion_requested,
+            Self::FloorDropEscape { .. } => false,
         }
     }
 
@@ -135,6 +159,7 @@ impl ActiveIntent {
             Self::RotateExact { model, .. }
             | Self::DriveDistance { model, .. }
             | Self::DriveContinuous { model, .. }
+            | Self::FloorDropEscape { model, .. }
             | Self::Idle { model, .. }
             | Self::BrakeCoast { model, .. } => model.cancellation_telemetry(Instant::now().as_millis()),
         }

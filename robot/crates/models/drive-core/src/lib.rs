@@ -320,6 +320,19 @@ pub enum IntentParams {
         /// Speed magnitude (0-100).
         speed: u8,
     },
+    /// Move away from a floor drop with the dedicated bounded escape.
+    ///
+    /// A straight 5 cm encoder-target drive at a fixed 80 % requested speed:
+    /// it has no distance ramp-down to 40 %, brakes on completion and on a
+    /// terminal fault, and uses the travel direction's scale through the normal
+    /// distance controller.
+    FloorDropEscape {
+        /// Drive direction (forward or reverse).
+        direction: DriveDirection,
+        /// The resolved directional encoder scales; the travel direction's
+        /// scale is used for the target and reported distance.
+        scale: DirectionalDistanceScale,
+    },
     /// Brake both tracks electrically and wait for the encoder to settle.
     ///
     /// Selects the `BrakeCoast` intent state, as does [`Self::Coast`].
@@ -488,6 +501,9 @@ impl Intent {
             )),
             IntentParams::DriveContinuous { direction, speed } => {
                 IntentState::DriveContinuous(distance::DistanceState::new_continuous(direction, speed, now_ms))
+            }
+            IntentParams::FloorDropEscape { direction, scale } => {
+                IntentState::DriveDistance(distance::DistanceState::new_escape(direction, scale, now_ms))
             }
             IntentParams::Brake => {
                 IntentState::BrakeCoast(brake_coast::BrakeCoastState::new(brake_coast::Action::Brake, now_ms))

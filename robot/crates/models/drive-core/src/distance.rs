@@ -1,10 +1,12 @@
 //! The distance and continuous drive control law.
 //!
-//! This module owns the `DriveDistance` and `DriveContinuous` intents, which
-//! share one controller: encoder progress, the stall/encoder-timeout/anomaly
-//! checks, the speed ramp and the IMU heading or curve-yaw correction. Only the
-//! end condition differs — a target drive completes inside a tolerance, a
-//! continuous drive never does.
+//! This module owns the `DriveDistance`, `DriveContinuous` and `FloorDropEscape`
+//! intents, which share one controller: encoder progress, the
+//! stall/encoder-timeout/anomaly checks, the speed ramp and the IMU heading or
+//! curve-yaw correction. Only the end condition and the speed profile differ —
+//! a target drive completes inside a tolerance and ramps down near it, a
+//! continuous drive never completes, and the escape reaches a fixed 5 cm target
+//! at a fixed 80 % speed with no ramp-down and brakes on completion.
 //!
 //! # Geometry
 //!
@@ -53,6 +55,10 @@ use crate::{
 const RAMP_DOWN_START_REVS: f32 = 0.25;
 /// Minimum speed during ramp-down (0-100).
 const MIN_SPEED: u8 = 40;
+/// Floor-Drop Escape target distance (centimetres).
+const ESCAPE_DISTANCE_CM: f32 = 5.0;
+/// Floor-Drop Escape requested speed (0-100), held for the whole target.
+const ESCAPE_SPEED: u8 = 80;
 /// Maximum speed clamp for distance driving (0-100).
 const MAX_SPEED: u8 = 100;
 /// Completion tolerance for distance driving (revolutions).
@@ -142,6 +148,9 @@ enum Mode {
     Target,
     /// Run until interrupted: no target, no completion check, no ramp-down.
     Continuous,
+    /// The bounded Floor-Drop Escape: a fixed 5 cm target at a fixed 80 %
+    /// requested speed, with no ramp-down, braking on completion or fault.
+    Escape,
 }
 
 /// Where the step machine is between adapter actions.
@@ -356,6 +365,26 @@ impl DistanceState {
         state
     }
 
+    /// Create a Floor-Drop Escape: a straight 5 cm target at a fixed 80 %
+    /// requested speed through the normal calibrated distance controller.
+    ///
+    /// Built through [`Self::new_target`] so the travel direction's scale and
+    /// straight geometry are the same as a normal distance drive; the mode
+    /// suppresses the ramp-down and selects the braking stop action.
+    pub const fn new_escape(direction: DriveDirection, scales: DirectionalDistanceScale, started_at_ms: u64) -> Self {
+        let mut state = Self::new_target(
+            DriveDistanceKind::Straight {
+                distance_cm: ESCAPE_DISTANCE_CM,
+            },
+            direction,
+            ESCAPE_SPEED,
+            scales,
+            started_at_ms,
+        );
+        state.mode = Mode::Escape;
+        state
+    }
+
     /// Advance the intent one step and return the action the adapter executes.
     pub fn step(&mut self, obs: &Observation) -> Step {
         match self.phase {
@@ -488,9 +517,10 @@ impl DistanceState {
             EncoderRead::Progress => {}
         }
 
-        // Only a target drive can finish and ramp.
+        // Only a target drive and the escape can finish; only the target drive
+        // ramps down near its target.
         let base_speed = match self.mode {
-            Mode::Target => {
+            Mode::Target | Mode::Escape => {
                 let remaining = (self.target_inner_revs - self.inner_progress()).max(0.0);
                 if remaining <= TOLERANCE_REVS {
                     // The terminal observation's yaw is the controller's final
@@ -499,9 +529,18 @@ impl DistanceState {
                     let telemetry = self.make_telemetry(now_ms);
                     self.pending_outcome = Some(DriveOutcome::Completed { telemetry });
                     self.phase = Phase::Stopping;
-                    return self.make_step(IntentAction::SetTracks { left: 0, right: 0 });
+                    let stop = if matches!(self.mode, Mode::Escape) {
+                        IntentAction::BrakeAll
+                    } else {
+                        IntentAction::SetTracks { left: 0, right: 0 }
+                    };
+                    return self.make_step(stop);
                 }
-                ramp_speed(self.base_speed, remaining)
+                if matches!(self.mode, Mode::Escape) {
+                    self.base_speed.min(MAX_SPEED)
+                } else {
+                    ramp_speed(self.base_speed, remaining)
+                }
             }
             // No target: run at the commanded speed until an interrupt arrives.
             Mode::Continuous => self.base_speed.min(MAX_SPEED),
@@ -649,7 +688,7 @@ impl DistanceState {
     /// Build the telemetry snapshot for a completion, failure or cancellation.
     const fn make_telemetry(&self, now_ms: u64) -> CompletionTelemetry {
         match self.mode {
-            Mode::Target => CompletionTelemetry::DriveDistance {
+            Mode::Target | Mode::Escape => CompletionTelemetry::DriveDistance {
                 achieved_left_revs: self.accumulated_left_revs,
                 achieved_right_revs: self.accumulated_right_revs,
                 achieved_left_counts: self.accumulated_left_counts,
@@ -678,13 +717,20 @@ impl DistanceState {
 
     /// Record a terminal failure and emit `Finished`.
     ///
-    /// The model emits no stop: the adapter's teardown stops the tracks after a
-    /// terminal fault, so a fault needs no motor command here.
+    /// A normal distance or continuous intent emits no stop: the adapter's
+    /// teardown stops the tracks after a terminal fault. A Floor-Drop Escape
+    /// brakes first so its fault leaves the tracks short-braked.
     fn fail(&mut self, fault: DriveFault, now_ms: u64) -> Step {
-        self.outcome = Some(DriveOutcome::Failed {
+        let outcome = DriveOutcome::Failed {
             fault,
             telemetry: self.make_telemetry(now_ms),
-        });
+        };
+        if matches!(self.mode, Mode::Escape) {
+            self.pending_outcome = Some(outcome);
+            self.phase = Phase::Stopping;
+            return self.make_step(IntentAction::BrakeAll);
+        }
+        self.outcome = Some(outcome);
         self.phase = Phase::Finished;
         self.make_step(IntentAction::Finished)
     }
@@ -731,7 +777,7 @@ impl DistanceState {
             },
             remaining_deg: 0.0,
             remaining_revs: match self.mode {
-                Mode::Target => (self.target_inner_revs - self.inner_progress()).max(0.0),
+                Mode::Target | Mode::Escape => (self.target_inner_revs - self.inner_progress()).max(0.0),
                 Mode::Continuous => 0.0,
             },
             achieved_left_revs: self.accumulated_left_revs,

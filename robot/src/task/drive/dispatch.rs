@@ -11,7 +11,7 @@
 use defmt::info;
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Timer};
-use rangefinder::{GateRefusal, gate};
+use rangefinder::{EscapeDirection, GateRefusal, escape_direction, gate};
 
 use crate::{
     system::state::{motion, perception},
@@ -172,19 +172,43 @@ impl DriveLoop {
 
     /// Wake motor drivers from standby if the action is a movement command.
     async fn wake_from_standby(&mut self, action: &DriveAction) {
+        if action_requires_motion(action) {
+            self.wake_motors().await;
+        }
+    }
+
+    /// Enable the motor drivers from standby and let them settle.
+    async fn wake_motors(&mut self) {
         if !self.standby_enabled {
             return;
         }
-        match action {
-            DriveAction::Differential { .. }
-            | DriveAction::RotateExact { .. }
-            | DriveAction::DriveDistance { .. }
-            | DriveAction::DriveContinuous { .. } => {
-                motor_driver::send_motor_command(MotorCommand::SetAllDriversEnable { enabled: true }).await;
-                self.standby_enabled = false;
-                Timer::after(Duration::from_millis(100)).await;
+        motor_driver::send_motor_command(MotorCommand::SetAllDriversEnable { enabled: true }).await;
+        self.standby_enabled = false;
+        Timer::after(Duration::from_millis(100)).await;
+    }
+
+    /// Start the internal Floor-Drop Escape requested by a floor-drop brake.
+    ///
+    /// The escape policy has already checked the pair is armed and the opposite
+    /// sensor reads `Floor`, so this bypasses the Floor-Drop Gate pre-flight and
+    /// never re-arms the pair. It still wakes the drivers and starts the normal
+    /// distance sensors. The initialisation is selected against the drive
+    /// interrupt so a new interrupt preempts before the first track command,
+    /// brakes, and releases the escape hold.
+    pub(super) async fn start_floor_drop_escape(&mut self, direction: EscapeDirection) {
+        let init = async {
+            self.wake_motors().await;
+            distance::init_escape(direction).await
+        };
+        match select(init, api::DRIVE_INTERRUPT.wait()).await {
+            Either::First(intent) => {
+                self.active_intent = Some(intent);
             }
-            _ => {}
+            Either::Second(kind) => {
+                self.handle_interrupt(kind).await;
+                execute_intent_teardown(IntentTeardown::EscapeBrake).await;
+                crate::task::sensors::rangefinder::release_escape_hold();
+            }
         }
     }
 
@@ -275,6 +299,36 @@ impl DriveLoop {
         }
     }
 
+    /// Evaluate the pure escape policy after a floor-drop brake.
+    ///
+    /// At most one escape is requested per floor-drop event. The pair and
+    /// per-sensor states are read from the lock-free snapshot; a disarmed pair,
+    /// both dropped, or an opposite sensor not currently `Floor` requests
+    /// nothing. A chosen escape takes an escape hold before the active intent's
+    /// completion is sent so the interrupted Activity's terminal disarm cannot
+    /// power the pair down mid-escape.
+    fn request_escape_after_floor_drop_brake(&mut self, kind: types::InterruptKind) {
+        if !matches!(kind, types::InterruptKind::FloorDropBrake) {
+            return;
+        }
+        let event = perception::floor_drop_event();
+        if self.last_escape_event == Some(event) {
+            return;
+        }
+        self.last_escape_event = Some(event);
+
+        let status = perception::floor_drop_status();
+        if let Some(direction) = escape_direction(status) {
+            crate::task::sensors::rangefinder::acquire_escape_hold();
+            self.pending_escape = Some(direction);
+            let label = match direction {
+                EscapeDirection::Forward => "forward",
+                EscapeDirection::Reverse => "reverse",
+            };
+            info!("Floor-drop escape: direction={=str}", label);
+        }
+    }
+
     /// Handle an interrupt — cancel active intent, stop sensors, bump epoch, drain queue.
     pub(super) async fn handle_interrupt(&mut self, kind: types::InterruptKind) {
         match kind {
@@ -286,6 +340,10 @@ impl DriveLoop {
             }
         }
 
+        // Decide on an escape before cancelling the active intent so its hold
+        // blocks the interrupted Activity's terminal disarm.
+        self.request_escape_after_floor_drop_brake(kind);
+
         let mut completion_sent = false;
 
         // Cancel and resolve the active intent using teardown descriptors.
@@ -293,8 +351,12 @@ impl DriveLoop {
             let completion_requested = intent.completion_requested();
             let teardown = intent.teardown();
             let telemetry = intent.cancellation_telemetry();
+            let was_escape = intent.is_escape();
 
             execute_intent_teardown(teardown).await;
+            if was_escape {
+                crate::task::sensors::rangefinder::release_escape_hold();
+            }
             api::send_completion(
                 completion_requested,
                 DriveCompletion {
@@ -360,6 +422,14 @@ pub(super) async fn execute_intent_teardown(teardown: IntentTeardown) {
                 policy: TrackPolicy::TRIMMED,
             })
             .await;
+            motion::set_track_speeds(0, 0).await;
+            lifecycle::stop_encoder_sampling().await;
+            lifecycle::stop_distance_imu(&types::DriveDistanceKind::Straight { distance_cm: 0.0 });
+        }
+        IntentTeardown::EscapeBrake => {
+            // Short-brake first so the escape ends braked even when an operator
+            // Stop or Cancel interrupted it through the coast path.
+            motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
             motion::set_track_speeds(0, 0).await;
             lifecycle::stop_encoder_sampling().await;
             lifecycle::stop_distance_imu(&types::DriveDistanceKind::Straight { distance_cm: 0.0 });

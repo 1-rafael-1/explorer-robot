@@ -31,3 +31,7 @@ required-features = ["std"]
 [[test]]
 name = "constants"
 required-features = ["std"]
+
+[[test]]
+name = "escape"
+required-features = ["std"]

@@ -216,6 +216,11 @@ pub(super) enum IntentTeardown {
     RotationImu,
     /// Stop distance IMU + motors.
     DistanceImuAndMotors,
+    /// Stop the distance IMU and encoder sampling, and short-brake the motors.
+    ///
+    /// Used by the Floor-Drop Escape so completion, a fault, an interlock loss
+    /// and any interrupting brake leave the tracks short-braked.
+    EscapeBrake,
     /// Stop encoder sampling.
     EncoderSettle,
     /// No teardown needed.

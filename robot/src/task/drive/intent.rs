@@ -53,6 +53,9 @@ pub(super) async fn poll_active_intent(loop_state: &mut DriveLoop) -> Option<Act
         Some(super::state::ActiveIntent::DriveContinuous { model, .. }) => Some(intent_poll_to_outcome(
             distance::run_distance_poll(model, types::DriveCalibrationPath::Trimmed).await,
         )),
+        Some(super::state::ActiveIntent::FloorDropEscape { model, direction }) => Some(intent_poll_to_outcome(
+            distance::run_escape_poll(model, *direction).await,
+        )),
         Some(super::state::ActiveIntent::BrakeCoast { model, .. }) => {
             Some(intent_poll_to_outcome(brake_coast::run_brake_coast_poll(model).await))
         }
@@ -86,6 +89,9 @@ pub(super) async fn apply_completion(
         });
 
     execute_intent_teardown(teardown).await;
+    if matches!(teardown, IntentTeardown::EscapeBrake) {
+        crate::task::sensors::rangefinder::release_escape_hold();
+    }
     send_completion(completion_requested, DriveCompletion { status, telemetry }).await;
     loop_state.active_intent = None;
 }

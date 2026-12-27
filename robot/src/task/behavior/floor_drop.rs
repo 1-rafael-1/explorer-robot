@@ -16,7 +16,9 @@ use crate::{
 /// handler reads the live value rather than writing the event payload back. A
 /// set flag updates the indicator and sends a `FloorDropBrake` interrupt to the
 /// drive task — braking all motors and stopping the robot before it can drive off
-/// the edge. A floor drop brakes in every mode.
+/// the edge. A floor drop brakes in every mode; the drive task decides on the
+/// bounded **Floor-Drop Escape** from the brake cause and the live floor
+/// snapshot.
 pub fn handle_floor_drop_detected(_detected: bool) {
     let detected = perception::is_floor_drop_detected();
     let state_label = if detected { "DETECTED" } else { "CLEAR" };

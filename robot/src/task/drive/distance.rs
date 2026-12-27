@@ -23,9 +23,10 @@ use drive_core::{
 };
 use embassy_time::Instant;
 use motor_cal::{Direction, DirectionalDistanceScale};
+use rangefinder::{EscapeDirection, escape_interlock};
 
 use crate::{
-    system::state::calibration,
+    system::state::{calibration, perception},
     task::{
         drive::{
             adapter::{self, ActionGuard, IntentPoll, IntentStepResult},
@@ -60,6 +61,12 @@ const ACTION_LOOP_LABEL: &str = "DistanceActionLoop";
 /// Unreachable with the current model; it exists so a model defect still
 /// resolves the completion.
 const OUTCOME_MISSING_LABEL: &str = "DistanceOutcomeMissing";
+
+/// Internal detail for a Floor-Drop Escape that lost its interlock mid-move.
+///
+/// The escape raises no completion event; the label only names the terminal
+/// result before its braking teardown stops the tracks.
+const ESCAPE_INTERLOCK_LABEL: &str = "FloorDropEscapeInterlock";
 
 /// Initialise a target-distance intent.
 ///
@@ -122,6 +129,71 @@ pub(super) async fn init_continuous(direction: DriveDirection, speed: u8, comple
     ActiveIntent::DriveContinuous {
         model,
         completion_requested,
+    }
+}
+
+/// Initialise an internal Floor-Drop Escape move.
+///
+/// Resolves the travel direction's encoder scale, builds the fixed 80 % 5 cm
+/// model intent and starts the normal distance sensor streams. The caller wakes
+/// the drivers and has already checked the escape interlock; this never runs
+/// the Floor-Drop Gate pre-flight.
+pub(super) async fn init_escape(direction: EscapeDirection) -> ActiveIntent {
+    let drive_direction = match direction {
+        EscapeDirection::Forward => DriveDirection::Forward,
+        EscapeDirection::Reverse => DriveDirection::Reverse,
+    };
+    let scales = drive_scales(drive_direction).await;
+    let started_at_ms = Instant::now().as_millis();
+    let model = Intent::new(
+        IntentParams::FloorDropEscape {
+            direction: drive_direction,
+            scale: scales,
+        },
+        started_at_ms,
+    );
+
+    start_sensors(&DriveDistanceKind::Straight { distance_cm: 0.0 }).await;
+
+    ActiveIntent::FloorDropEscape { model, direction }
+}
+
+/// Run an internal Floor-Drop Escape until it finishes, faults, loses its
+/// interlock or an interrupt preempts a wait.
+///
+/// Before every model step the opposite-sensor `Floor` and pair `Armed`
+/// interlock is rechecked; the escape stops and its braking teardown stops the
+/// tracks as soon as either fails. The escape uses the normal `Trimmed`
+/// calibration path and shares the distance controller's stall and
+/// encoder-timeout handling.
+pub(super) async fn run_escape_poll(model: &mut Intent, direction: EscapeDirection) -> IntentPoll {
+    let mut observation = build_observation().await;
+    let mut guard = ActionGuard::new();
+
+    loop {
+        if !escape_interlock(perception::floor_drop_status(), direction) {
+            return IntentPoll::Step(adapter::adapter_failure(model, ESCAPE_INTERLOCK_LABEL));
+        }
+
+        let step = model.step(&observation);
+        match step.action {
+            IntentAction::WaitUntil { deadline_ms } => {
+                guard.reset();
+                match adapter::wait_until(deadline_ms).await {
+                    Some(kind) => return IntentPoll::Interrupt(kind),
+                    None => observation = build_observation().await,
+                }
+            }
+            IntentAction::Finished => {
+                return IntentPoll::Step(adapter::terminal(model, OUTCOME_MISSING_LABEL));
+            }
+            action => {
+                adapter::execute_non_blocking(action, DriveCalibrationPath::Trimmed).await;
+                if !guard.record() {
+                    return IntentPoll::Step(adapter::adapter_failure(model, ACTION_LOOP_LABEL));
+                }
+            }
+        }
     }
 }
 
