@@ -4,8 +4,8 @@
 //! assert the other half of the contract: `Step::trace` is `None`.
 
 use drive_core::{
-    DirectionalDistanceScale, DistanceScale, DriveDirection, DriveDistanceKind, EncoderSample, Intent, IntentAction,
-    IntentParams, Observation, RotationDirection, RotationMotion, Trace, YawSample,
+    DirectionalDistanceScale, DistanceScale, DriveDirection, DriveDistanceKind, EncoderSample, HandoffState, Intent,
+    IntentAction, IntentParams, Observation, RotationDirection, RotationMotion, StepOutcome, Trace, YawSample,
 };
 
 /// An observation carrying only the clock and an optional yaw sample.
@@ -42,6 +42,11 @@ fn trace_of(step: drive_core::Step) -> Trace {
                 left: None,
                 right: None,
                 deadline_ms: None,
+                yaw_rate_deg_per_ms: None,
+                predicted_rest_yaw_deg: None,
+                handoff_state: None,
+                correction_step: None,
+                step_outcome: None,
             }
         }
     }
@@ -98,6 +103,11 @@ fn a_wait_step_traces_its_deadline_and_no_speeds() {
     assert_eq!(start_trace.left, Some(0));
     assert_eq!(start_trace.right, Some(0));
     assert_eq!(start_trace.deadline_ms, None);
+    assert_eq!(start_trace.yaw_rate_deg_per_ms, None);
+    assert_eq!(start_trace.predicted_rest_yaw_deg, None);
+    assert_eq!(start_trace.handoff_state, Some(drive_core::HandoffState::Main));
+    assert_eq!(start_trace.correction_step, None);
+    assert_eq!(start_trace.step_outcome, None);
 
     let wait = trace_of(intent.step(&observation(1_000, None)));
     assert_eq!(wait.deadline_ms, Some(1_020));
@@ -139,6 +149,38 @@ fn a_set_tracks_step_traces_the_anchored_decision() {
     assert_eq!(trace.left, Some(60));
     assert_eq!(trace.right, Some(-60));
     assert_eq!(trace.deadline_ms, None);
+    assert_eq!(trace.yaw_rate_deg_per_ms, None);
+    assert_eq!(trace.predicted_rest_yaw_deg, Some(0.0));
+    assert_eq!(trace.handoff_state, Some(HandoffState::Main));
+    assert_eq!(trace.correction_step, None);
+    assert_eq!(trace.step_outcome, None);
+}
+
+#[test]
+fn a_main_phase_trace_carries_yaw_rate_and_predicted_rest() {
+    let mut intent = Intent::new(
+        IntentParams::RotateExact {
+            degrees: 30.0,
+            direction: RotationDirection::Clockwise,
+            motion: RotationMotion::Stationary { speed: 60 },
+            directional_distance_scale: DirectionalDistanceScale::nominal(),
+        },
+        1_000,
+    );
+    let _ = intent.step(&observation(1_000, None));
+    let _ = intent.step(&observation(1_000, None));
+    let _ = intent.step(&observation(1_020, yaw(1_020, 0.0)));
+
+    // -2° over 20 ms is -0.1°/ms; the 80 ms default predicts rest at
+    // -2 + (-0.1 × 80) = -10°.
+    let step = intent.step(&observation(1_040, yaw(1_040, -2.0)));
+    assert_eq!(step.action, IntentAction::SetTracks { left: 52, right: -52 });
+    let trace = trace_of(step);
+    assert_eq!(trace.handoff_state, Some(HandoffState::Main));
+    assert_eq!(trace.yaw_rate_deg_per_ms, Some(-0.1));
+    assert!((trace.predicted_rest_yaw_deg.expect("a Predicted Rest") + 10.0).abs() < 1e-3);
+    assert_eq!(trace.correction_step, None);
+    assert_eq!(trace.step_outcome, None);
 }
 
 #[test]
@@ -332,4 +374,96 @@ fn a_correction_step_trace_carries_its_track_speeds() {
     let trace = trace_of(step);
     assert_eq!(trace.left, Some(60));
     assert_eq!(trace.right, Some(-60));
+    assert_eq!(trace.handoff_state, Some(HandoffState::FineCorrection));
+    assert_eq!(trace.correction_step, Some(0));
+    assert_eq!(trace.step_outcome, Some(StepOutcome::Running));
+    assert_eq!(trace.yaw_rate_deg_per_ms, Some(0.0));
+    assert!((trace.predicted_rest_yaw_deg.expect("a Predicted Rest") + 80.0).abs() < 1e-3);
+}
+
+/// A table feed sampled at the 20 ms IMU cadence.
+fn sampled(entries: &[(u64, f32)]) -> impl FnMut(u64) -> Option<YawSample> + '_ {
+    let mut next_sample_ms = 0_u64;
+    move |now_ms| {
+        if now_ms < next_sample_ms {
+            return None;
+        }
+        let (_, yaw_deg) = entries.iter().take_while(|(entry_ms, _)| *entry_ms <= now_ms).last()?;
+        next_sample_ms = now_ms.saturating_add(20);
+        Some(YawSample {
+            yaw_deg: *yaw_deg,
+            timestamp_ms: now_ms,
+        })
+    }
+}
+
+/// Run until `Finished`, collecting each action with its trace.
+fn trace_run(
+    intent: &mut Intent,
+    start_ms: u64,
+    mut sample_at: impl FnMut(u64) -> Option<YawSample>,
+) -> (Vec<(IntentAction, Trace)>, u64) {
+    let mut now_ms = start_ms;
+    let mut steps = Vec::new();
+    loop {
+        let step = intent.step(&observation(now_ms, sample_at(now_ms)));
+        let trace = trace_of(step);
+        steps.push((step.action, trace));
+        match step.action {
+            IntentAction::WaitUntil { deadline_ms } => now_ms = deadline_ms,
+            IntentAction::Finished => return (steps, now_ms),
+            _ => {}
+        }
+        assert!(steps.len() < 5_000, "intent did not reach Finished");
+    }
+}
+
+#[test]
+fn a_fine_correction_trace_carries_step_outcomes_and_resting_state() {
+    let samples = &[
+        (1_020, 0.0),
+        (1_040, -2.0),
+        (1_060, -8.0),
+        (1_260, -8.42),
+        (1_280, -8.84),
+        (1_320, -10.0),
+    ];
+    let mut intent = Intent::new(
+        IntentParams::RotateExact {
+            degrees: 10.0,
+            direction: RotationDirection::Clockwise,
+            motion: RotationMotion::Stationary { speed: 60 },
+            directional_distance_scale: DirectionalDistanceScale::nominal(),
+        },
+        1_000,
+    );
+    let (steps, finished_at) = trace_run(&mut intent, 1_000, sampled(samples));
+    assert_eq!(finished_at, 1_480);
+
+    let running = steps
+        .iter()
+        .find(|(action, _)| matches!(action, IntentAction::CorrectionStep { .. }))
+        .expect("a Correction Step is issued");
+    assert_eq!(running.1.handoff_state, Some(HandoffState::FineCorrection));
+    assert_eq!(running.1.correction_step, Some(0));
+    assert_eq!(running.1.step_outcome, Some(StepOutcome::Running));
+    assert_eq!(running.1.left, Some(60));
+    assert_eq!(running.1.right, Some(-60));
+
+    let step_brake = steps
+        .iter()
+        .find(|(action, trace)| {
+            *action == IntentAction::BrakeAll && trace.step_outcome == Some(StepOutcome::PredictedRestReached)
+        })
+        .expect("the step ends on Predicted Rest");
+    assert_eq!(step_brake.1.handoff_state, Some(HandoffState::FineCorrection));
+    assert_eq!(step_brake.1.correction_step, Some(0));
+    assert!((step_brake.1.yaw_rate_deg_per_ms.expect("a rate") + 0.021).abs() < 1e-4);
+    assert!((step_brake.1.predicted_rest_yaw_deg.expect("a Predicted Rest") + 10.31).abs() < 1e-3);
+
+    let (last_action, last_trace) = steps.last().expect("a terminal step");
+    assert_eq!(*last_action, IntentAction::Finished);
+    assert_eq!(last_trace.step_outcome, Some(StepOutcome::Converged));
+    assert_eq!(last_trace.yaw_rate_deg_per_ms, Some(0.0));
+    assert!((last_trace.predicted_rest_yaw_deg.expect("a Predicted Rest") + 10.0).abs() < 1e-3);
 }

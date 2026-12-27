@@ -23,6 +23,7 @@ mod correction;
 mod distance;
 mod idle;
 mod rotation;
+mod yaw_rate;
 
 // ── Drive vocabulary ──────────────────────────────────────────────────────────
 
@@ -32,6 +33,7 @@ mod rotation;
 /// selects the travel direction's scale, so the model never reads calibration
 /// state.
 pub use motor_cal::{DirectionalDistanceScale, DistanceScale};
+pub use yaw_rate::{StopModel, YawRateEstimator, rate_toward_target};
 
 /// Drive direction for distance-based commands.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -327,6 +329,34 @@ pub enum IntentParams {
     },
 }
 
+/// Where a stationary `RotateExact` is between its two control layers.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum HandoffState {
+    /// The coarse main phase before the Undershoot Handoff.
+    Main,
+    /// Fine Correction after the Undershoot Handoff.
+    FineCorrection,
+}
+
+/// The outcome or current detail of a Fine Correction step.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum StepOutcome {
+    /// A Correction Step is running.
+    Running,
+    /// The step ended because Predicted Rest reached the step's heading target.
+    PredictedRestReached,
+    /// The step ended after crossing the target (an overshoot).
+    Overshoot,
+    /// The step ended on its per-step timeout.
+    Timeout,
+    /// Braked Rest confirmed convergence inside the tolerance.
+    Converged,
+    /// Braked Rest left a remaining error or the correction failed.
+    Unconverged,
+    /// The correction used its whole iteration budget.
+    Exhausted,
+}
+
 /// A minimal, feature-gated snapshot of the decision behind one [`Step`].
 ///
 /// The model never logs: when the `trace` feature is on it fills this in and the
@@ -356,6 +386,16 @@ pub struct Trace {
     pub right: Option<i8>,
     /// Absolute deadline when the action is `WaitUntil`.
     pub deadline_ms: Option<u64>,
+    /// Filtered absolute yaw rate in degrees per millisecond, when available.
+    pub yaw_rate_deg_per_ms: Option<f32>,
+    /// Absolute yaw the robot is predicted to rest at if it brakes now.
+    pub predicted_rest_yaw_deg: Option<f32>,
+    /// Stationary rotation phase: main or Fine Correction; `None` otherwise.
+    pub handoff_state: Option<HandoffState>,
+    /// Zero-based index of the current or latest Correction Step.
+    pub correction_step: Option<u8>,
+    /// The current or latest Correction Step outcome/detail.
+    pub step_outcome: Option<StepOutcome>,
 }
 
 /// The result of one [`Intent::step`] call.

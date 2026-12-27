@@ -756,6 +756,11 @@ impl DistanceState {
             left,
             right,
             deadline_ms,
+            yaw_rate_deg_per_ms: None,
+            predicted_rest_yaw_deg: None,
+            handoff_state: None,
+            correction_step: None,
+            step_outcome: None,
         }
     }
 }

@@ -1,19 +1,17 @@
-//! Host-side tests for the provisional post-stop rotation correction phase.
+//! Host-side tests for Fine Correction and the stationary Undershoot Handoff.
 //!
 //! Every assertion goes through the public `Intent` surface: the action
 //! sequence, the terminal outcome and the telemetry. The expected actions are
-//! literal worked examples (the turn, the braked rest polls and the
-//! torque-ladder pulses), never a re-run of the model's arithmetic.
+//! literal worked examples (the main-phase ramp and handoff, the braked rest
+//! polls, the Correction Steps and the resting convergence), never a re-run of
+//! the model's arithmetic.
 //!
-//! The `samples_at` feed reports samples only at the exact timestamps listed in
-//! a scenario (every other observation carries no yaw); [`holding`] reports a
-//! fresh sample every observation using the last listed yaw. That keeps both the
-//! sparse-sample and continuous-sample timing explicit:
-//!
-//! - a pulse starts at `S`, polls every 5 ms, and times out strictly after
-//!   `S + 400`;
-//! - a braked rest check starts at the stop, polls every 50 ms, confirms rest
-//!   after 150 ms inside 0.2°, and times out at `+500` ms.
+//! The synthetic yaw feed samples at a 20 ms cadence and holds the last table
+//! value with a fresh sample timestamp every 20 ms. Correction steps poll every
+//! 5 ms, so a fresh sample arrives every 20 ms while the rest window advances in
+//! 50 ms polls. A braked rest check starts at the brake, confirms rest after
+//! 150 ms inside 0.2°, and times out at +500 ms; a step runs until Predicted
+//! Rest reaches the target, crosses it, or times out strictly after `S + 400`.
 //!
 //! The tests drive the model the way the drive task does: execute a
 //! non-blocking action and step again immediately, and sleep to the absolute
@@ -28,10 +26,12 @@ use drive_core::{
 const CW: RotationDirection = RotationDirection::Clockwise;
 /// A stationary turn at 60 % rotation speed.
 const SPEED: RotationMotion = RotationMotion::Stationary { speed: 60 };
-/// A turn while moving forward at 50 %; it never enters the correction phase.
+/// A turn while moving forward at 50 %; it never enters Fine Correction.
 const FORWARD: RotationMotion = RotationMotion::WhileMoving(50);
 /// The turn starts at this instant in every scenario.
 const START_MS: u64 = 1_000;
+/// Synthetic IMU sample cadence (ms).
+const SAMPLE_INTERVAL_MS: u64 = 20;
 
 /// An observation carrying only the clock and an optional yaw sample.
 const fn observation(now_ms: u64, yaw: Option<YawSample>) -> Observation {
@@ -62,18 +62,24 @@ fn samples_at(entries: &[(u64, f32)]) -> impl FnMut(u64) -> Option<YawSample> + 
     }
 }
 
-/// A continuous feed: the yaw holds at the last entry at or before `now_ms`,
-/// stamped at `now_ms`, so every poll sees a fresh sample.
-fn holding(entries: &[(u64, f32)]) -> impl FnMut(u64) -> Option<YawSample> + '_ {
+/// A table feed sampled at the 20 ms IMU cadence.
+///
+/// The feed emits at most one fresh sample per 20 ms, stamped at the observation
+/// time, holding the newest table value. Rapid step polls between samples see
+/// `None`; rest polls spaced 50 ms always see fresh samples, so the 150 ms rest
+/// window closes after three polls.
+fn sampled(entries: &[(u64, f32)]) -> impl FnMut(u64) -> Option<YawSample> + '_ {
+    let mut next_sample_ms = 0_u64;
     move |now_ms| {
-        entries
-            .iter()
-            .take_while(|(start_ms, _)| *start_ms <= now_ms)
-            .last()
-            .map(|&(_, yaw_deg)| YawSample {
-                yaw_deg,
-                timestamp_ms: now_ms,
-            })
+        if now_ms < next_sample_ms {
+            return None;
+        }
+        let (_, yaw_deg) = entries.iter().take_while(|(entry_ms, _)| *entry_ms <= now_ms).last()?;
+        next_sample_ms = now_ms.saturating_add(SAMPLE_INTERVAL_MS);
+        Some(YawSample {
+            yaw_deg: *yaw_deg,
+            timestamp_ms: now_ms,
+        })
     }
 }
 
@@ -181,8 +187,8 @@ fn assert_failed(
     }
 }
 
-/// The non-zero track commands: the turn ramps (`SetTracks`) and the correction
-/// steps (`CorrectionStep`).
+/// The non-zero track commands: the turn ramps (`SetTracks`) and the Correction
+/// Steps (`CorrectionStep`).
 fn pulses(actions: &[IntentAction]) -> Vec<(i8, i8)> {
     actions
         .iter()
@@ -192,6 +198,17 @@ fn pulses(actions: &[IntentAction]) -> Vec<(i8, i8)> {
             {
                 Some((*left, *right))
             }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The Correction Steps in emission order.
+fn correction_steps(actions: &[IntentAction]) -> Vec<(i8, i8)> {
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            IntentAction::CorrectionStep { left, right } => Some((*left, *right)),
             _ => None,
         })
         .collect()
@@ -244,275 +261,213 @@ fn rest_timeout_waits(brake_ms: u64) -> [IntentAction; 10] {
     ]
 }
 
-// ── Convergence ───────────────────────────────────────────────────────────────
+// ── Convergence at Braked Rest ────────────────────────────────────────────────
 
 #[test]
-fn convergence_at_entry_finishes_without_a_pulse() {
-    // The turn stops at 1 040 (yaw −90) and brakes. The rest check confirms
-    // rest at 1 240, and the loop-entry check finishes before any pulse.
-    let samples = &[(1_020, 0.0), (1_040, -90.0)];
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
-    let (actions, finished_at) = run(&mut intent, START_MS, holding(samples));
+fn convergence_at_braked_rest_finishes_without_a_step() {
+    // The 10° CW turn ramps once, hands off at −2° (8° short), and brakes at
+    // 1 040. The stop rests at −9.8°, inside the 0.5° tolerance, so the braked
+    // rest check finishes at 1 240 without a Correction Step.
+    let samples = &[(1_020, 0.0), (1_040, -2.0), (1_060, -9.8)];
+    let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
 
-    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(60, -60), wait(1_040), BRAKE];
+    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(47, -47), wait(1_040), BRAKE];
     expected.extend(rest_waits(1_040));
     expected.push(FINISHED);
     assert_eq!(actions, expected);
     assert_eq!(finished_at, 1_240);
-    // Correction-inclusive telemetry: the resting final yaw, zero error, the
-    // duration through the rest check.
-    assert_completed(&intent, Some(0.0), -90.0, 0.0, 240);
+    assert_completed(&intent, Some(0.0), -9.8, -0.2, 240);
 }
 
 #[test]
-fn a_move_during_the_rest_window_restarts_the_settle() {
-    // The rest anchor starts at 1 090 (−90.0°), but the 1 140 sample moves to
-    // −90.4° and restarts the window. Only 1 290 confirms 150 ms at that yaw,
+fn a_move_during_the_braked_rest_window_restarts_the_settle() {
+    // The rest anchor starts at −9.5° at 1 080, but the 1 180 sample moves to
+    // −9.8° and restarts the window. Only 1 340 confirms 150 ms at that yaw,
     // where the intent finishes at the resting yaw.
-    let samples = &[(1_020, 0.0), (1_040, -90.0), (1_090, -90.0), (1_140, -90.4)];
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
-    let (actions, finished_at) = run(&mut intent, START_MS, holding(samples));
+    let samples = &[(1_020, 0.0), (1_040, -2.0), (1_060, -9.5), (1_180, -9.8)];
+    let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
 
-    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(60, -60), wait(1_040), BRAKE];
-    expected.extend([wait(1_090), wait(1_140), wait(1_190), wait(1_240), wait(1_290)]);
+    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(47, -47), wait(1_040), BRAKE];
+    expected.extend([
+        wait(1_090),
+        wait(1_140),
+        wait(1_190),
+        wait(1_240),
+        wait(1_290),
+        wait(1_340),
+    ]);
     expected.push(FINISHED);
     assert_eq!(actions, expected);
-    assert_eq!(finished_at, 1_290);
-    assert_completed(&intent, Some(0.0), -90.4, 0.4, 290);
-}
-
-#[test]
-fn convergence_mid_pulse_stops_settles_and_finishes() {
-    // The initial rest check at 1 240 rests 10° short. The first pulse runs;
-    // the sample at 1 260 lands inside tolerance (−90.1°), so the pulse brakes
-    // and the robot rests at −90.3°. The intent finishes at that resting yaw,
-    // not the while-moving sample.
-    let samples = &[
-        (1_020, 0.0),
-        (1_040, -90.0),
-        (1_090, -80.0),
-        (1_260, -90.1),
-        (1_310, -90.3),
-    ];
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
-    let (actions, finished_at) = run(&mut intent, START_MS, holding(samples));
-
-    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(60, -60), wait(1_040), BRAKE];
-    expected.extend(rest_waits(1_040));
-    // 10° of error: round(10 × 6) = 60, clamped to the 60 start speed.
-    expected.extend([
-        correction_step(60, -60),
-        wait(1_245),
-        wait(1_250),
-        wait(1_255),
-        wait(1_260),
-        BRAKE,
-    ]);
-    expected.extend(rest_waits(1_260));
-    expected.push(FINISHED);
-    assert_eq!(actions, expected);
-    assert_eq!(finished_at, 1_460);
-    assert_completed(&intent, Some(0.0), -90.3, 0.3, 460);
-}
-
-#[test]
-fn mid_pulse_convergence_that_leaves_tolerance_continues_correction() {
-    // Reproduces the observed failure pattern: the first pulse converges while
-    // moving at 1 260 (−90.2°), brakes, and the rest check at 1 460 finds a 1°
-    // overshoot (−91.0°). The correction increments its iteration, reverses at
-    // the 50 speed floor and re-pulses;
-    // that pulse converges while moving at 1 480 and rests at 1 680, where the
-    // intent finishes with the resting yaw −90.1°.
-    let samples = &[
-        (1_020, 0.0),
-        (1_040, -90.0),
-        (1_090, -80.0),
-        (1_260, -90.2),
-        (1_310, -91.0),
-        (1_480, -90.1),
-    ];
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
-    let (actions, finished_at) = run(&mut intent, START_MS, holding(samples));
-
-    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(60, -60), wait(1_040), BRAKE];
-    expected.extend(rest_waits(1_040));
-    expected.extend([
-        correction_step(60, -60),
-        wait(1_245),
-        wait(1_250),
-        wait(1_255),
-        wait(1_260),
-        BRAKE,
-    ]);
-    expected.extend(rest_waits(1_260));
-    // 1° reversal at iteration 1: 60 − 2 = 58 from the ladder, clamped to the
-    // 50 floor, and the error sign flips the direction.
-    expected.extend([
-        correction_step(-50, 50),
-        wait(1_465),
-        wait(1_470),
-        wait(1_475),
-        wait(1_480),
-        BRAKE,
-    ]);
-    expected.extend(rest_waits(1_480));
-    expected.push(FINISHED);
-    assert_eq!(actions, expected);
-    assert_eq!(finished_at, 1_680);
-    assert_completed(&intent, Some(0.0), -90.1, 0.1, 680);
-}
-
-#[test]
-fn convergence_after_the_post_pulse_rest_check_finishes_without_another_brake() {
-    // The pulse overshoots at 1 250 (−90.6°), so it brakes. The rest checks
-    // settle at −90.2° inside tolerance, so the correction finishes at 1 450
-    // without a second brake command.
-    let samples = &[
-        (1_020, 0.0),
-        (1_040, -90.0),
-        (1_090, -80.0),
-        (1_250, -90.6),
-        (1_300, -90.2),
-    ];
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
-    let (actions, finished_at) = run(&mut intent, START_MS, holding(samples));
-
-    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(60, -60), wait(1_040), BRAKE];
-    expected.extend(rest_waits(1_040));
-    expected.extend([
-        correction_step(60, -60),
-        wait(1_245),
-        // −90.6° is a sign flip: the overshoot brakes the pulse.
-        wait(1_250),
-        BRAKE,
-    ]);
-    expected.extend(rest_waits(1_250));
-    expected.push(FINISHED);
-    assert_eq!(actions, expected);
-    assert_eq!(finished_at, 1_450);
-    assert_completed(&intent, Some(0.0), -90.2, 0.2, 450);
+    assert_eq!(finished_at, 1_340);
+    assert_completed(&intent, Some(0.0), -9.8, -0.2, 340);
 }
 
 #[test]
 fn a_missing_rest_sample_fails_with_correction_timeout() {
-    // No fresh sample arrives after the brake. Rest cannot be confirmed, so the
-    // bounded rest check fails at 1 540 instead of completing on the stop yaw.
-    let samples = &[(1_020, 0.0), (1_040, -90.0)];
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
+    // No fresh sample arrives after the handoff brake. Rest cannot be confirmed,
+    // so the bounded rest check fails at 1 540 instead of completing on the
+    // stop yaw.
+    let samples = &[(1_020, 0.0), (1_040, -2.0)];
+    let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
     let (actions, finished_at) = run(&mut intent, START_MS, samples_at(samples));
 
-    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(60, -60), wait(1_040), BRAKE];
+    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(47, -47), wait(1_040), BRAKE];
     expected.extend(rest_timeout_waits(1_040));
     expected.push(FINISHED);
     assert_eq!(actions, expected);
     assert_eq!(finished_at, 1_540);
-    assert_failed(&intent, DriveFault::CorrectionTimeout, Some(0.0), -90.0, 0.0, 540);
+    assert_failed(&intent, DriveFault::CorrectionTimeout, Some(0.0), -2.0, -8.0, 540);
 }
 
-// ── Torque ladder, timeout and overshoot ──────────────────────────────────────
+// ── Correction Step termination and observed stop behaviour ────────────────────
+
+#[test]
+fn a_correction_step_ends_on_predicted_rest_using_the_observed_stop() {
+    // The handoff brakes at −2° and rests at −8°, so the observed stop is
+    // 60 ms and the blended stop model is 70 ms (the default is 80 ms).
+    // The step's −8.42° sample would satisfy Predicted Rest with the 80 ms
+    // default but not with the observed 70 ms model, so the step keeps running
+    // and ends on the next −8.84° sample at 1 280. The post-step rest at −10°
+    // then converges.
+    let samples = &[
+        (1_020, 0.0),
+        (1_040, -2.0),
+        (1_060, -8.0),
+        (1_260, -8.42),
+        (1_280, -8.84),
+        (1_320, -10.0),
+    ];
+    let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
+
+    let mut expected = vec![
+        tracks(0, 0),
+        wait(1_020),
+        tracks(47, -47),
+        wait(1_040),
+        BRAKE,
+        wait(1_090),
+        wait(1_140),
+        wait(1_190),
+        wait(1_240),
+        correction_step(60, -60),
+        wait(1_245),
+        wait(1_250),
+        wait(1_255),
+        wait(1_260),
+        wait(1_265),
+        wait(1_270),
+        wait(1_275),
+        wait(1_280),
+        BRAKE,
+        wait(1_330),
+        wait(1_380),
+        wait(1_430),
+        wait(1_480),
+    ];
+    expected.push(FINISHED);
+    assert_eq!(actions, expected);
+    assert_eq!(finished_at, 1_480);
+    assert_completed(&intent, Some(0.0), -10.0, 0.0, 480);
+}
 
 #[test]
 fn fine_correction_emits_correction_steps_not_set_tracks() {
-    // The turn itself uses ordinary SetTracks commands; the correction pulse is
+    // The turn itself uses ordinary SetTracks commands; the correction step is
     // the dedicated CorrectionStep action.
-    let samples = &[(1_020, 0.0), (1_040, -90.0), (1_090, -80.0), (1_260, -90.1)];
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
-    let (actions, _finished_at) = run(&mut intent, START_MS, holding(samples));
-
-    let correction_actions: Vec<IntentAction> = actions
-        .iter()
-        .copied()
-        .filter(|action| matches!(action, IntentAction::CorrectionStep { .. }))
-        .collect();
-    assert_eq!(correction_actions, vec![correction_step(60, -60)]);
-    assert!(actions.contains(&tracks(60, -60)));
-}
-
-#[test]
-fn the_torque_ladder_steps_down_each_iteration() {
-    // Ten degrees of error: the 60 start speed steps down by two per iteration.
-    // Each pulse times out at `S + 405`, its braked rest confirms at `S + 605`,
-    // so the next iteration starts there. The fourth pulse converges at 3 060
-    // and rests at 3 260.
-    let samples = &[(1_020, 0.0), (1_040, -90.0), (1_090, -80.0), (3_060, -90.0)];
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
-    let (actions, finished_at) = run(&mut intent, START_MS, holding(samples));
-
-    assert_eq!(
-        pulses(&actions),
-        vec![(60, -60), (60, -60), (58, -58), (56, -56), (54, -54)]
-    );
-    // The turn ramp is the first pulse; the correction ladder follows it.
-    assert_eq!(
-        &actions[actions.len() - 6..],
-        &[BRAKE, wait(3_110), wait(3_160), wait(3_210), wait(3_260), FINISHED]
-    );
-    assert_eq!(finished_at, 3_260);
-    assert_completed(&intent, Some(0.0), -90.0, 0.0, 2_260);
-}
-
-#[test]
-fn a_sign_flip_after_the_rest_check_reverses_the_next_pulse() {
-    // The first pulse is an undershoot (+10°). Its per-iteration timeout brakes
-    // it, and the rest check at 1 845 has flipped to −5°: the second pulse
-    // reverses direction and sits at the 50 floor. It converges while moving at
-    // 1 850 and finishes after resting at 2 050.
     let samples = &[
         (1_020, 0.0),
-        (1_040, -90.0),
-        (1_090, -80.0),
-        (1_695, -95.0),
-        (1_850, -90.0),
+        (1_040, -2.0),
+        (1_060, -8.0),
+        (1_260, -8.42),
+        (1_280, -8.84),
+        (1_320, -10.0),
     ];
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
-    let (actions, finished_at) = run(&mut intent, START_MS, holding(samples));
+    let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
+    let (actions, _finished_at) = run(&mut intent, START_MS, sampled(samples));
 
-    assert_eq!(pulses(&actions), vec![(60, -60), (60, -60), (-50, 50)]);
-    assert_eq!(finished_at, 2_050);
-    assert_completed(&intent, Some(0.0), -90.0, 0.0, 1_050);
+    assert_eq!(correction_steps(&actions), vec![(60, -60)]);
+    assert!(actions.contains(&tracks(47, -47)));
 }
 
 #[test]
-fn the_correction_exhausts_after_fifteen_pulses() {
-    // The error never returns to tolerance. Every pulse times out at `S + 405`
-    // and its braked rest confirms at `S + 605`; the fifteenth rest exhausts it.
-    let samples = &[(1_020, 0.0), (1_040, -90.0), (1_090, -80.0)];
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
-    let (actions, finished_at) = run(&mut intent, START_MS, holding(samples));
+fn a_sign_flip_after_rest_reverses_the_next_correction_step() {
+    // The handoff rests at −11°, a 1° overshoot of the −10° target. The next
+    // Correction Step reverses direction (CCW, −60 / +60) and Predicted Rest
+    // reaches the target at 1 260; the post-step rest at −10.1° converges.
+    let samples = &[
+        (1_020, 0.0),
+        (1_040, -2.0),
+        (1_060, -11.0),
+        (1_260, -10.5),
+        (1_300, -10.1),
+    ];
+    let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
 
-    // Pulses land at 1 240, 1 845, 2 450, … and step down to the 50 floor.
-    assert_eq!(
-        pulses(&actions),
-        vec![
-            (60, -60),
-            (60, -60),
-            (58, -58),
-            (56, -56),
-            (54, -54),
-            (52, -52),
-            (50, -50),
-            (50, -50),
-            (50, -50),
-            (50, -50),
-            (50, -50),
-            (50, -50),
-            (50, -50),
-            (50, -50),
-            (50, -50),
-            (50, -50),
-        ]
-    );
-    // 1 240 + 14 × 605 + 405 + 200 = 10 315.
+    assert_eq!(correction_steps(&actions), vec![(-60, 60)]);
+    assert_eq!(finished_at, 1_460);
+    assert_completed(&intent, Some(0.0), -10.1, 0.1, 460);
+}
+
+#[test]
+fn motion_onset_is_the_minimum_trigger_for_a_step() {
+    // After the handoff rests at −9° (1° short), the step sees a −9.3° sample
+    // at 1 260 (rate 0.015°/ms) and a −9.55° sample at 1 280 (inside tolerance).
+    // Predicted Rest would already cross the target, but motion onset is below
+    // the 0.02°/ms threshold, so the step must not end on Predicted Rest alone;
+    // it runs to its 1 640 deadline and brakes at 1 645. The resting sample at
+    // −9.8° then converges at 1 845.
+    let samples = &[
+        (1_020, 0.0),
+        (1_040, -2.0),
+        (1_060, -9.0),
+        (1_260, -9.3),
+        (1_280, -9.55),
+        (1_660, -9.8),
+    ];
+    let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
+
+    let step_index = actions
+        .iter()
+        .position(|action| *action == correction_step(60, -60))
+        .expect("a Correction Step is issued");
+    let next_brake_offset = actions[step_index + 1..]
+        .iter()
+        .position(|action| *action == BRAKE)
+        .expect("the step ends with a brake");
+    // 81 5 ms polls from 1 245 through 1 645, then the timeout brake.
+    assert_eq!(next_brake_offset + 1, 82);
+    assert_eq!(correction_steps(&actions), vec![(60, -60)]);
+    assert_eq!(finished_at, 1_845);
+    assert_completed(&intent, Some(0.0), -9.8, -0.2, 845);
+}
+
+// ── Fixed effort, exhaustion and while-moving separation ──────────────────────
+
+#[test]
+fn the_correction_exhausts_after_fifteen_fixed_effort_steps() {
+    // The handoff brakes at −90° and the rest is −80° (10° short). Every step
+    // sees no motion and times out at `S + 405`; its braked rest confirms at
+    // `S + 605`. The fifteenth rest exhausts the correction at 10 315.
+    let samples = &[(1_020, 0.0), (1_040, -90.0), (1_060, -80.0)];
+    let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
+
+    // The turn ramp plus fifteen fixed 60 % Correction Steps.
+    let expected_pulses = vec![(60, -60); 16];
+    assert_eq!(pulses(&actions), expected_pulses);
     assert_eq!(finished_at, 10_315);
     assert_failed(&intent, DriveFault::CorrectionExhausted, Some(0.0), -80.0, -10.0, 9_315);
 }
 
-// ── No correction for a while-moving turn ─────────────────────────────────────
-
 #[test]
 fn a_while_moving_turn_never_enters_the_correction_phase() {
-    // Same completion sample as the stationary turn, but the while-moving path
-    // stops and finishes at once: no settle, no pulse.
+    // Same completion sample as a stationary turn, but the while-moving path
+    // stops and finishes at once: no rest check, no Correction Step.
     let samples = &[
         (1_020, 0.0),
         (1_040, -30.0),

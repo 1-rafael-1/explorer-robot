@@ -5,6 +5,11 @@
 //! literal worked examples (start yaw, sample yaw and the resulting track
 //! speeds), never a re-run of the model's arithmetic.
 //!
+//! Stationary turns never complete on a moving sample and never reverse at
+//! speed: they ramp down, brake early with an Undershoot Handoff, and finish
+//! through Fine Correction at Braked Rest. While-moving turns keep their
+//! original moving-sample completion and overshoot reversal.
+//!
 //! The tests drive the model the way the drive task does: execute a
 //! non-blocking action and step again immediately, and sleep to the absolute
 //! deadline of a `WaitUntil` before the next observation.
@@ -240,52 +245,146 @@ fn a_missing_sample_waits_the_sample_bound_then_keeps_the_previous_command() {
 }
 
 #[test]
-fn clockwise_stationary_turn_uses_the_ramp_law() {
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), 1_000);
+fn clockwise_stationary_turn_ramps_down_and_hands_off_short() {
+    // A 30° CW turn at 2°/20 ms. The ramp starts from 52 %, and the handoff
+    // triggers at −20°: 10° remain, Predicted Rest is 8° (rate 0.1°/ms × 80 ms),
+    // so the predicted rest leaves 2° short of the −30° target, inside the 3°
+    // margin. The scripted stop rests at −29.8°, inside tolerance, and finishes
+    // at Braked Rest.
+    let mut intent = Intent::new(rotate(30.0, CW, SPEED), 1_000);
     start(&mut intent, 1_000);
 
-    // First sample anchors the target at −90° and leaves 90° to go.
     assert_eq!(
         tick(&mut intent, 1_020, 0.0),
-        IntentAction::SetTracks { left: 60, right: -60 }
+        IntentAction::SetTracks { left: 52, right: -52 }
     );
-    // 60° remaining sits on the ramp threshold, so the requested speed holds.
     assert_eq!(
-        tick(&mut intent, 1_040, -30.0),
-        IntentAction::SetTracks { left: 60, right: -60 }
+        tick(&mut intent, 1_040, -2.0),
+        IntentAction::SetTracks { left: 52, right: -52 }
     );
-    // 45° remaining ramps to 45 + 15 × 45/60 = 56.25, truncated to 56.
     assert_eq!(
-        tick(&mut intent, 1_060, -45.0),
-        IntentAction::SetTracks { left: 56, right: -56 }
+        tick(&mut intent, 1_060, -4.0),
+        IntentAction::SetTracks { left: 51, right: -51 }
     );
-    // 15° remaining ramps to 45 + 15 × 15/60 = 48.75, truncated to 48.
     assert_eq!(
-        tick(&mut intent, 1_080, -75.0),
+        tick(&mut intent, 1_080, -6.0),
+        IntentAction::SetTracks { left: 51, right: -51 }
+    );
+    assert_eq!(
+        tick(&mut intent, 1_100, -8.0),
+        IntentAction::SetTracks { left: 50, right: -50 }
+    );
+    assert_eq!(
+        tick(&mut intent, 1_120, -10.0),
+        IntentAction::SetTracks { left: 50, right: -50 }
+    );
+    assert_eq!(
+        tick(&mut intent, 1_140, -12.0),
+        IntentAction::SetTracks { left: 49, right: -49 }
+    );
+    assert_eq!(
+        tick(&mut intent, 1_160, -14.0),
+        IntentAction::SetTracks { left: 49, right: -49 }
+    );
+    assert_eq!(
+        tick(&mut intent, 1_180, -16.0),
         IntentAction::SetTracks { left: 48, right: -48 }
     );
+    assert_eq!(
+        tick(&mut intent, 1_200, -18.0),
+        IntentAction::SetTracks { left: 48, right: -48 }
+    );
+    assert_eq!(tick(&mut intent, 1_220, -20.0), IntentAction::BrakeAll);
+
+    // The handoff brake rests at −29.8°: the rest window confirms at 1 420.
+    assert_eq!(
+        intent.step(&observation(1_220, None)).action,
+        IntentAction::WaitUntil { deadline_ms: 1_270 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_270, yaw(-29.8, 1_270))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_320 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_320, yaw(-29.8, 1_320))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_370 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_370, yaw(-29.8, 1_370))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_420 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_420, yaw(-29.8, 1_420))).action,
+        IntentAction::Finished
+    );
+    assert_completed(&intent, Some(0.0), -29.8, -0.2, 420);
 }
 
 #[test]
-fn counter_clockwise_stationary_turn_mirrors_the_speeds() {
-    let mut intent = Intent::new(rotate(90.0, CCW, SPEED), 1_000);
+fn counter_clockwise_stationary_turn_mirrors_the_handoff() {
+    // The 10° CCW mirror: one ramp at 47 % and a handoff at +2° (8° short).
+    let mut intent = Intent::new(rotate(10.0, CCW, SPEED), 1_000);
     start(&mut intent, 1_000);
 
     assert_eq!(
         tick(&mut intent, 1_020, 0.0),
-        IntentAction::SetTracks { left: -60, right: 60 }
+        IntentAction::SetTracks { left: -47, right: 47 }
+    );
+    assert_eq!(tick(&mut intent, 1_040, 2.0), IntentAction::BrakeAll);
+    assert_eq!(
+        intent.step(&observation(1_040, None)).action,
+        IntentAction::WaitUntil { deadline_ms: 1_090 }
     );
     assert_eq!(
-        tick(&mut intent, 1_040, 30.0),
-        IntentAction::SetTracks { left: -60, right: 60 }
+        intent.step(&observation(1_090, yaw(9.8, 1_090))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_140 }
     );
     assert_eq!(
-        tick(&mut intent, 1_060, 45.0),
-        IntentAction::SetTracks { left: -56, right: 56 }
+        intent.step(&observation(1_140, yaw(9.8, 1_140))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_190 }
     );
     assert_eq!(
-        tick(&mut intent, 1_080, 75.0),
-        IntentAction::SetTracks { left: -48, right: 48 }
+        intent.step(&observation(1_190, yaw(9.8, 1_190))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_240 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_240, yaw(9.8, 1_240))).action,
+        IntentAction::Finished
+    );
+    assert_completed(&intent, Some(0.0), 9.8, -0.2, 240);
+}
+
+#[test]
+fn a_faster_filtered_rate_hands_off_earlier() {
+    // Same 30° CW target and handoff margin. The fast 5°/20 ms feed
+    // (0.25°/ms) hands off at −10° (20° remaining) on the third tick; the slow
+    // 2°/20 ms feed (0.1°/ms) is still ramping at 1 060 because its Predicted
+    // Rest is only 8° instead of 20°.
+    let mut fast = Intent::new(rotate(30.0, CW, SPEED), 1_000);
+    start(&mut fast, 1_000);
+    assert_eq!(
+        tick(&mut fast, 1_020, 0.0),
+        IntentAction::SetTracks { left: 52, right: -52 }
+    );
+    assert_eq!(
+        tick(&mut fast, 1_040, -5.0),
+        IntentAction::SetTracks { left: 51, right: -51 }
+    );
+    assert_eq!(tick(&mut fast, 1_060, -10.0), IntentAction::BrakeAll);
+
+    let mut slow = Intent::new(rotate(30.0, CW, SPEED), 1_000);
+    start(&mut slow, 1_000);
+    assert_eq!(
+        tick(&mut slow, 1_020, 0.0),
+        IntentAction::SetTracks { left: 52, right: -52 }
+    );
+    assert_eq!(
+        tick(&mut slow, 1_040, -2.0),
+        IntentAction::SetTracks { left: 52, right: -52 }
+    );
+    assert_eq!(
+        tick(&mut slow, 1_060, -4.0),
+        IntentAction::SetTracks { left: 51, right: -51 }
     );
 }
 
@@ -344,43 +443,52 @@ fn while_moving_reverse_turns_on_the_inner_track() {
 
 #[test]
 fn the_first_sample_anchors_the_absolute_target() {
-    // Clockwise 20° from a yaw of 170°: target yaw 150°, not 20° off zero.
+    // Clockwise 20° from 170°: target 150°, not 20° off zero. At 2°/20 ms the
+    // slow ramped approach hands off at 160° (10° remaining) and rests at 150°.
     let mut cw = Intent::new(rotate(20.0, CW, SPEED), 1_000);
     start(&mut cw, 1_000);
-    // 20° remaining ramps to 45 + 15 × 20/60 = 50.
     assert_eq!(
         tick(&mut cw, 1_020, 170.0),
         IntentAction::SetTracks { left: 50, right: -50 }
     );
-    // 10° remaining ramps to 45 + 15 × 10/60 = 47.5, truncated to 47.
     assert_eq!(
-        tick(&mut cw, 1_040, 160.0),
-        IntentAction::SetTracks { left: 47, right: -47 }
-    );
-    // Reaching 150° completes the turn; the stationary turn brakes and confirms
-    // rest at 1 260 before the correction phase finishes.
-    assert_eq!(tick(&mut cw, 1_060, 150.0), IntentAction::BrakeAll);
-    assert_eq!(
-        cw.step(&observation(1_060, None)).action,
-        IntentAction::WaitUntil { deadline_ms: 1_110 }
+        tick(&mut cw, 1_040, 168.0),
+        IntentAction::SetTracks { left: 49, right: -49 }
     );
     assert_eq!(
-        cw.step(&observation(1_110, yaw(150.0, 1_110))).action,
-        IntentAction::WaitUntil { deadline_ms: 1_160 }
+        tick(&mut cw, 1_060, 166.0),
+        IntentAction::SetTracks { left: 49, right: -49 }
     );
     assert_eq!(
-        cw.step(&observation(1_160, yaw(150.0, 1_160))).action,
-        IntentAction::WaitUntil { deadline_ms: 1_210 }
+        tick(&mut cw, 1_080, 164.0),
+        IntentAction::SetTracks { left: 48, right: -48 }
     );
     assert_eq!(
-        cw.step(&observation(1_210, yaw(150.0, 1_210))).action,
-        IntentAction::WaitUntil { deadline_ms: 1_260 }
+        tick(&mut cw, 1_100, 162.0),
+        IntentAction::SetTracks { left: 48, right: -48 }
+    );
+    assert_eq!(tick(&mut cw, 1_120, 160.0), IntentAction::BrakeAll);
+    assert_eq!(
+        cw.step(&observation(1_120, None)).action,
+        IntentAction::WaitUntil { deadline_ms: 1_170 }
     );
     assert_eq!(
-        cw.step(&observation(1_260, yaw(150.0, 1_260))).action,
+        cw.step(&observation(1_170, yaw(150.0, 1_170))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_220 }
+    );
+    assert_eq!(
+        cw.step(&observation(1_220, yaw(150.0, 1_220))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_270 }
+    );
+    assert_eq!(
+        cw.step(&observation(1_270, yaw(150.0, 1_270))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_320 }
+    );
+    assert_eq!(
+        cw.step(&observation(1_320, yaw(150.0, 1_320))).action,
         IntentAction::Finished
     );
-    assert_completed(&cw, Some(170.0), 150.0, 0.0, 260);
+    assert_completed(&cw, Some(170.0), 150.0, 0.0, 320);
 
     // Counter-clockwise 20° from 170°: target yaw wraps to −170°.
     let mut ccw = Intent::new(rotate(20.0, CCW, SPEED), 1_000);
@@ -390,36 +498,50 @@ fn the_first_sample_anchors_the_absolute_target() {
         IntentAction::SetTracks { left: -50, right: 50 }
     );
     assert_eq!(
-        tick(&mut ccw, 1_040, 180.0),
-        IntentAction::SetTracks { left: -47, right: 47 }
-    );
-    assert_eq!(tick(&mut ccw, 1_060, -170.0), IntentAction::BrakeAll);
-    assert_eq!(
-        ccw.step(&observation(1_060, None)).action,
-        IntentAction::WaitUntil { deadline_ms: 1_110 }
+        tick(&mut ccw, 1_040, 172.0),
+        IntentAction::SetTracks { left: -49, right: 49 }
     );
     assert_eq!(
-        ccw.step(&observation(1_110, yaw(-170.0, 1_110))).action,
-        IntentAction::WaitUntil { deadline_ms: 1_160 }
+        tick(&mut ccw, 1_060, 174.0),
+        IntentAction::SetTracks { left: -49, right: 49 }
     );
     assert_eq!(
-        ccw.step(&observation(1_160, yaw(-170.0, 1_160))).action,
-        IntentAction::WaitUntil { deadline_ms: 1_210 }
+        tick(&mut ccw, 1_080, 176.0),
+        IntentAction::SetTracks { left: -48, right: 48 }
     );
     assert_eq!(
-        ccw.step(&observation(1_210, yaw(-170.0, 1_210))).action,
-        IntentAction::WaitUntil { deadline_ms: 1_260 }
+        tick(&mut ccw, 1_100, 178.0),
+        IntentAction::SetTracks { left: -48, right: 48 }
+    );
+    assert_eq!(tick(&mut ccw, 1_120, 180.0), IntentAction::BrakeAll);
+    assert_eq!(
+        ccw.step(&observation(1_120, None)).action,
+        IntentAction::WaitUntil { deadline_ms: 1_170 }
     );
     assert_eq!(
-        ccw.step(&observation(1_260, yaw(-170.0, 1_260))).action,
+        ccw.step(&observation(1_170, yaw(-170.0, 1_170))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_220 }
+    );
+    assert_eq!(
+        ccw.step(&observation(1_220, yaw(-170.0, 1_220))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_270 }
+    );
+    assert_eq!(
+        ccw.step(&observation(1_270, yaw(-170.0, 1_270))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_320 }
+    );
+    assert_eq!(
+        ccw.step(&observation(1_320, yaw(-170.0, 1_320))).action,
         IntentAction::Finished
     );
-    assert_completed(&ccw, Some(170.0), -170.0, 0.0, 260);
+    assert_completed(&ccw, Some(170.0), -170.0, 0.0, 320);
 }
 
 #[test]
 fn the_error_wraps_across_the_plus_minus_180_seam() {
-    // Clockwise 20° from −170° wraps the target to +170°.
+    // Clockwise 20° from −170° wraps the target to +170°. The samples step
+    // through −172, −174, … and the handoff brakes at −180° (10° remaining);
+    // the robot then rests at +170°, which is the same heading beyond the seam.
     let mut intent = Intent::new(rotate(20.0, CW, SPEED), 1_000);
     start(&mut intent, 1_000);
 
@@ -427,122 +549,159 @@ fn the_error_wraps_across_the_plus_minus_180_seam() {
         tick(&mut intent, 1_020, -170.0),
         IntentAction::SetTracks { left: 50, right: -50 }
     );
-    // A sample at −180° is 10° short of +170°, so the error is +10, not +350.
     assert_eq!(
-        tick(&mut intent, 1_040, -180.0),
-        IntentAction::SetTracks { left: 47, right: -47 }
+        tick(&mut intent, 1_040, -172.0),
+        IntentAction::SetTracks { left: 49, right: -49 }
     );
+    assert_eq!(
+        tick(&mut intent, 1_060, -174.0),
+        IntentAction::SetTracks { left: 49, right: -49 }
+    );
+    assert_eq!(
+        tick(&mut intent, 1_080, -176.0),
+        IntentAction::SetTracks { left: 48, right: -48 }
+    );
+    assert_eq!(
+        tick(&mut intent, 1_100, -178.0),
+        IntentAction::SetTracks { left: 48, right: -48 }
+    );
+    assert_eq!(tick(&mut intent, 1_120, -180.0), IntentAction::BrakeAll);
+    assert_eq!(
+        intent.step(&observation(1_120, None)).action,
+        IntentAction::WaitUntil { deadline_ms: 1_170 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_170, yaw(170.0, 1_170))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_220 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_220, yaw(170.0, 1_220))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_270 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_270, yaw(170.0, 1_270))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_320 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_320, yaw(170.0, 1_320))).action,
+        IntentAction::Finished
+    );
+    assert_completed(&intent, Some(-170.0), 170.0, 0.0, 320);
 }
 
 #[test]
 fn ramp_down_above_at_and_below_the_threshold() {
+    // The 70 % ramp is literal: up to 60° remaining it holds 70 %, exactly at
+    // 60° it has not started, and below it ramps 67, 65, 63, 61, 59, 57, 55.
+    // At −70° (20° remaining) the predicted rest is 0°, inside the 3° margin,
+    // so the main phase brakes at 1 300 instead of reversing or completing.
     let mut intent = Intent::new(rotate(90.0, CW, SPEED_70), 1_000);
     start(&mut intent, 1_000);
 
-    // 90° remaining: the full requested 70 %.
-    assert_eq!(
-        tick(&mut intent, 1_020, 0.0),
-        IntentAction::SetTracks { left: 70, right: -70 }
-    );
-    // 61° remaining, just above the ramp threshold: still 70 %.
-    assert_eq!(
-        tick(&mut intent, 1_040, -29.0),
-        IntentAction::SetTracks { left: 70, right: -70 }
-    );
-    // 60° remaining, exactly on the threshold: the ramp has not started.
-    assert_eq!(
-        tick(&mut intent, 1_060, -30.0),
-        IntentAction::SetTracks { left: 70, right: -70 }
-    );
-    // 45° remaining: 45 + (70 − 45) × 45/60 = 63.75, truncated to 63.
-    assert_eq!(
-        tick(&mut intent, 1_080, -45.0),
-        IntentAction::SetTracks { left: 63, right: -63 }
-    );
-    // 30° remaining: 45 + 25 × 30/60 = 57.5, truncated to 57.
-    assert_eq!(
-        tick(&mut intent, 1_100, -60.0),
-        IntentAction::SetTracks { left: 57, right: -57 }
-    );
-    // 5° remaining: 45 + 25 × 5/60 = 47.08, truncated to 47.
-    assert_eq!(
-        tick(&mut intent, 1_120, -85.0),
-        IntentAction::SetTracks { left: 47, right: -47 }
-    );
+    let ticks = [
+        (1_020, 0.0, IntentAction::SetTracks { left: 70, right: -70 }),
+        (1_040, -5.0, IntentAction::SetTracks { left: 70, right: -70 }),
+        (1_060, -10.0, IntentAction::SetTracks { left: 70, right: -70 }),
+        (1_080, -15.0, IntentAction::SetTracks { left: 70, right: -70 }),
+        (1_100, -20.0, IntentAction::SetTracks { left: 70, right: -70 }),
+        (1_120, -25.0, IntentAction::SetTracks { left: 70, right: -70 }),
+        (1_140, -30.0, IntentAction::SetTracks { left: 70, right: -70 }),
+        (1_160, -35.0, IntentAction::SetTracks { left: 67, right: -67 }),
+        (1_180, -40.0, IntentAction::SetTracks { left: 65, right: -65 }),
+        (1_200, -45.0, IntentAction::SetTracks { left: 63, right: -63 }),
+        (1_220, -50.0, IntentAction::SetTracks { left: 61, right: -61 }),
+        (1_240, -55.0, IntentAction::SetTracks { left: 59, right: -59 }),
+        (1_260, -60.0, IntentAction::SetTracks { left: 57, right: -57 }),
+        (1_280, -65.0, IntentAction::SetTracks { left: 55, right: -55 }),
+        (1_300, -70.0, IntentAction::BrakeAll),
+    ];
+    for (now_ms, yaw_deg, expected) in ticks {
+        assert_eq!(tick(&mut intent, now_ms, yaw_deg), expected);
+    }
 }
 
 #[test]
-fn a_sample_within_tolerance_completes_the_turn() {
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), 1_000);
+fn a_moving_sample_inside_tolerance_does_not_complete_until_braked_rest() {
+    // −9.9° is 0.1° inside the 10° tolerance while moving. The stationary turn
+    // brakes at 1 040 and only finishes after the rest window confirms −9.9° at
+    // 1 240.
+    let mut intent = Intent::new(rotate(10.0, CW, SPEED), 1_000);
     start(&mut intent, 1_000);
     assert_eq!(
         tick(&mut intent, 1_020, 0.0),
-        IntentAction::SetTracks { left: 60, right: -60 }
+        IntentAction::SetTracks { left: 47, right: -47 }
     );
+    assert_eq!(tick(&mut intent, 1_040, -9.9), IntentAction::BrakeAll);
+    assert!(intent.outcome().is_none(), "a moving sample never completes the turn");
 
-    // −0.5° error is exactly inside the tolerance.
-    assert_eq!(tick(&mut intent, 1_040, -90.5), IntentAction::BrakeAll);
-    assert!(
-        intent.outcome().is_none(),
-        "the outcome is published only with Finished"
-    );
-
-    // The stationary turn now runs the correction phase's braked rest check:
-    // four fresh polls confirm rest at 1 240, then the turn finishes there.
     assert_eq!(
         intent.step(&observation(1_040, None)).action,
         IntentAction::WaitUntil { deadline_ms: 1_090 }
     );
     assert_eq!(
-        intent.step(&observation(1_090, yaw(-90.5, 1_090))).action,
+        intent.step(&observation(1_090, yaw(-9.9, 1_090))).action,
         IntentAction::WaitUntil { deadline_ms: 1_140 }
     );
     assert_eq!(
-        intent.step(&observation(1_140, yaw(-90.5, 1_140))).action,
+        intent.step(&observation(1_140, yaw(-9.9, 1_140))).action,
         IntentAction::WaitUntil { deadline_ms: 1_190 }
     );
     assert_eq!(
-        intent.step(&observation(1_190, yaw(-90.5, 1_190))).action,
+        intent.step(&observation(1_190, yaw(-9.9, 1_190))).action,
         IntentAction::WaitUntil { deadline_ms: 1_240 }
     );
     assert_eq!(
-        intent.step(&observation(1_240, yaw(-90.5, 1_240))).action,
+        intent.step(&observation(1_240, yaw(-9.9, 1_240))).action,
         IntentAction::Finished
     );
-    // final yaw −90.5, error 0.5, duration 240 ms.
-    assert_completed(&intent, Some(0.0), -90.5, 0.5, 240);
-    assert_eq!(
-        intent.step(&observation(1_999, None)).action,
-        IntentAction::Finished,
-        "Finished is idempotent"
-    );
+    assert_completed(&intent, Some(0.0), -9.9, -0.1, 240);
 }
 
 #[test]
-fn an_overshoot_reverses_the_turn() {
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), 1_000);
+fn an_overshoot_in_the_main_phase_brakes_without_reversing() {
+    // The sample jumps 5° past the 10° target. The main phase never commands a
+    // reverse speed: it brakes and leaves the landing to Fine Correction.
+    let mut intent = Intent::new(rotate(10.0, CW, SPEED), 1_000);
     start(&mut intent, 1_000);
     assert_eq!(
         tick(&mut intent, 1_020, 0.0),
-        IntentAction::SetTracks { left: 60, right: -60 }
+        IntentAction::SetTracks { left: 47, right: -47 }
     );
+    assert_eq!(tick(&mut intent, 1_040, -15.0), IntentAction::BrakeAll);
 
-    // −5° remaining is a 5° overshoot: the effective direction flips to CCW
-    // and the ramp gives 45 + 15 × 5/60 = 46.25, truncated to 46.
+    // The scripted braked rest settles at −10.2°, inside tolerance.
     assert_eq!(
-        tick(&mut intent, 1_040, -95.0),
-        IntentAction::SetTracks { left: -46, right: 46 }
+        intent.step(&observation(1_040, None)).action,
+        IntentAction::WaitUntil { deadline_ms: 1_090 }
     );
+    assert_eq!(
+        intent.step(&observation(1_090, yaw(-10.2, 1_090))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_140 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_140, yaw(-10.2, 1_140))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_190 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_190, yaw(-10.2, 1_190))).action,
+        IntentAction::WaitUntil { deadline_ms: 1_240 }
+    );
+    assert_eq!(
+        intent.step(&observation(1_240, yaw(-10.2, 1_240))).action,
+        IntentAction::Finished
+    );
+    assert_completed(&intent, Some(0.0), -10.2, 0.2, 240);
 }
 
 #[test]
 fn the_turn_fails_after_the_flip_limit() {
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), 1_000);
+    // While-moving reversal still counts flips and fails at the twelfth with its
+    // zero-speed stop contract.
+    let mut intent = Intent::new(rotate(90.0, CW, FORWARD), 1_000);
     start(&mut intent, 1_000);
-    // Anchor on the positive side, so every following sign change is a flip.
     assert_eq!(
         tick(&mut intent, 1_020, 0.0),
-        IntentAction::SetTracks { left: 60, right: -60 }
+        IntentAction::SetTracks { left: 50, right: 20 }
     );
 
     let mut now = 1_020;
@@ -553,9 +712,9 @@ fn the_turn_fails_after_the_flip_limit() {
         last = tick(&mut intent, now, sample);
     }
 
-    // The twelfth flip fails the turn with an active brake.
+    // The twelfth flip fails the turn with the moving stop command.
     assert_eq!(now, 1_260);
-    assert_eq!(last, IntentAction::BrakeAll);
+    assert_eq!(last, IntentAction::SetTracks { left: 0, right: 0 });
     assert_eq!(intent.step(&observation(now, None)).action, IntentAction::Finished);
     // Start yaw 0°, final yaw 0°, error −90°, duration 260 ms.
     assert_failed(&intent, DriveFault::CorrectionLimit, Some(0.0), 0.0, -90.0, 260);
@@ -563,16 +722,17 @@ fn the_turn_fails_after_the_flip_limit() {
 
 #[test]
 fn the_turn_fails_when_the_overshoot_correction_runs_too_long() {
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), 1_000);
+    // While-moving reversal keeps its 4 000 ms overshoot-correction bound.
+    let mut intent = Intent::new(rotate(90.0, CW, FORWARD), 1_000);
     start(&mut intent, 1_000);
     assert_eq!(
         tick(&mut intent, 1_020, 0.0),
-        IntentAction::SetTracks { left: 60, right: -60 }
+        IntentAction::SetTracks { left: 50, right: 20 }
     );
     // First flip starts the 4 000 ms correction clock at t = 1 040.
     assert_eq!(
         tick(&mut intent, 1_040, -95.0),
-        IntentAction::SetTracks { left: -46, right: 46 }
+        IntentAction::SetTracks { left: 20, right: 50 }
     );
 
     let mut now = 1_040;
@@ -584,7 +744,7 @@ fn the_turn_fails_when_the_overshoot_correction_runs_too_long() {
 
     // 1 040 + 4 020 ms: the first tick strictly past the 4 000 ms bound.
     assert_eq!(now, 5_060);
-    assert_eq!(last, IntentAction::BrakeAll);
+    assert_eq!(last, IntentAction::SetTracks { left: 0, right: 0 });
     assert_eq!(intent.step(&observation(now, None)).action, IntentAction::Finished);
     // Start yaw 0°, final yaw −95°, error +5°, duration 4 060 ms.
     assert_failed(&intent, DriveFault::CorrectionTimeout, Some(0.0), -95.0, 5.0, 4_060);
@@ -759,8 +919,8 @@ fn a_turn_without_encoder_samples_reports_unknown_travel() {
 }
 
 #[test]
-fn an_overshoot_reversal_reverses_the_encoder_sign() {
-    let mut intent = Intent::new(rotate(90.0, CW, SPEED), 1_000);
+fn a_correction_step_reversal_reverses_the_encoder_sign() {
+    let mut intent = Intent::new(rotate(10.0, CW, SPEED), 1_000);
     start(&mut intent, 1_000);
 
     let _ = intent.step(&observation_with_encoder(
@@ -772,6 +932,7 @@ fn an_overshoot_reversal_reverses_the_encoder_sign() {
         }),
         yaw(0.0, 1_020),
     ));
+    // The handoff brakes at −2°; the encoder counts the first two track moves.
     let _ = intent.step(&observation_with_encoder(
         1_040,
         Some(EncoderSample {
@@ -779,23 +940,35 @@ fn an_overshoot_reversal_reverses_the_encoder_sign() {
             right: 60,
             timestamp_ms: 1_040,
         }),
-        yaw(-30.0, 1_040),
+        yaw(-2.0, 1_040),
     ));
+    // The braked rest overshoots at −11° and confirms at 1 240.
+    for (now_ms, action) in [
+        (1_040, IntentAction::WaitUntil { deadline_ms: 1_090 }),
+        (1_090, IntentAction::WaitUntil { deadline_ms: 1_140 }),
+        (1_140, IntentAction::WaitUntil { deadline_ms: 1_190 }),
+        (1_190, IntentAction::WaitUntil { deadline_ms: 1_240 }),
+    ] {
+        let sample = if now_ms >= 1_090 { yaw(-11.0, now_ms) } else { None };
+        let step = intent.step(&observation(now_ms, sample));
+        assert_eq!(step.action, action);
+    }
+    // The next step reverses direction and updates the track signs.
     assert_eq!(
-        tick(&mut intent, 1_060, -95.0),
-        IntentAction::SetTracks { left: -46, right: 46 }
+        intent.step(&observation(1_240, yaw(-11.0, 1_240))).action,
+        IntentAction::CorrectionStep { left: -60, right: 60 }
     );
     let _ = intent.step(&observation_with_encoder(
-        1_080,
+        1_260,
         Some(EncoderSample {
             left: 80,
             right: 90,
-            timestamp_ms: 1_080,
+            timestamp_ms: 1_260,
         }),
-        yaw(-95.0, 1_080),
+        yaw(-10.5, 1_260),
     ));
 
-    match intent.cancellation_telemetry(1_120) {
+    match intent.cancellation_telemetry(1_280) {
         CompletionTelemetry::RotateExact {
             achieved_left_counts,
             achieved_right_counts,
@@ -814,7 +987,8 @@ fn cancellation_telemetry_reports_the_state_at_the_interrupt() {
     let intent = Intent::new(rotate(90.0, CW, SPEED), 1_000);
     assert_rotate_telemetry(intent.cancellation_telemetry(1_500), None, 0.0, -90.0, 500);
 
-    // After two samples the last yaw and the live remaining error are reported.
+    // After two slow samples the last yaw and the live remaining error are
+    // reported.
     let mut intent = Intent::new(rotate(90.0, CW, SPEED), 1_000);
     start(&mut intent, 1_000);
     assert_eq!(
@@ -822,8 +996,8 @@ fn cancellation_telemetry_reports_the_state_at_the_interrupt() {
         IntentAction::SetTracks { left: 60, right: -60 }
     );
     assert_eq!(
-        tick(&mut intent, 1_040, -30.0),
+        tick(&mut intent, 1_040, -5.0),
         IntentAction::SetTracks { left: 60, right: -60 }
     );
-    assert_rotate_telemetry(intent.cancellation_telemetry(1_120), Some(0.0), -30.0, -60.0, 120);
+    assert_rotate_telemetry(intent.cancellation_telemetry(1_120), Some(0.0), -5.0, -85.0, 120);
 }

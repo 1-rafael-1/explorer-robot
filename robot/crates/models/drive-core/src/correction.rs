@@ -1,118 +1,149 @@
-//! The provisional post-stop rotation correction policy.
+//! Fine Correction: the stationary rotation's Correction Step layer.
 //!
-//! An explicit phase machine: a braked rest check after the stationary turn
-//! brakes, a torque-ladder pulse, a braked post-pulse rest check, then the next
-//! iteration or a terminal result. It runs only for a stationary turn that
-//! reached the target tolerance; a while-moving turn never enters it.
+//! An explicit phase machine runs after the **Undershoot Handoff** brakes the
+//! stationary turn: a braked rest check, a **Correction Step** from rest toward
+//! the target, a post-step braked rest check, then the next step or a terminal
+//! result. It runs only for a stationary turn; a while-moving turn never enters
+//! it.
 //!
 //! The module is pure. It reads only [`Observation::now_ms`] and
 //! [`Observation::yaw`], never reads a clock, starts a sensor, commands a motor
 //! or allocates, and it returns [`IntentAction`]s for the adapter to execute. A
 //! sleep becomes [`IntentAction::WaitUntil`].
 //!
-//! The policy is provisional and isolated: the physical result is recorded on
-//! the bench, not gated. The transitions, the torque ladder, the overshoot
-//! accounting, the rest window, the per-iteration timeout and the exhaustion
-//! path are pinned by host tests.
-//!
 //! # Policy
 //!
 //! Every stop is an active [`IntentAction::BrakeAll`] (the adapter's Latched
-//! Stop), never a zero `SetTracks` coast; a later pulse [`IntentAction::CorrectionStep`]
-//! clears the brake latch and bypasses the **Motor Inrush Guard**. The 50 %
-//! breakaway floor is kept because the assembled robot needs it to move
-//! reliably, and braking removes the freewheel coast that otherwise carried a
-//! pulse past the target.
+//! Stop), never a zero `SetTracks` coast; a later correction step
+//! [`IntentAction::CorrectionStep`] clears the brake latch and bypasses the
+//! **Motor Inrush Guard** (ADR-0067).
 //!
-//! 1. **Braked rest check** — after the stationary turn brakes (and after every
-//!    pulse stops), poll fresh yaw samples every [`REST_POLL_MS`]. The robot is
-//!    at rest once the yaw stays within [`REST_DELTA_DEG`] of a window anchor
-//!    for [`REST_WINDOW_MS`]; a larger move restarts the window. The wait is
-//!    bounded by [`REST_TIMEOUT_MS`] and fails with `CorrectionTimeout` if rest
-//!    is not confirmed. No convergence or telemetry is accepted from a moving
-//!    sample.
+//! 1. **Braked Rest** — after the handoff brake (and after every step), poll
+//!    fresh yaw samples every [`REST_POLL_MS`]. The robot is at rest once the
+//!    yaw stays within [`REST_DELTA_DEG`] of a window anchor for
+//!    [`REST_WINDOW_MS`]; a larger move restarts the window. The wait is bounded
+//!    by [`REST_TIMEOUT_MS`] and fails with `CorrectionTimeout` if rest is not
+//!    confirmed. On confirmation the observed stop updates the stop model used
+//!    by **Predicted Rest**, and the estimator's motion state resets. No
+//!    convergence or telemetry is accepted from a moving sample.
 //! 2. **Iteration entry** — converge at the resting yaw if
-//!    `|error| <= TOLERANCE_DEG`. Otherwise count an overshoot when the error
-//!    sign flipped since the previous iteration, and emit the next pulse.
-//! 3. **Pulse** — a pulse at the torque-ladder speed whose sign follows the
-//!    error. While it runs, a fresh sample either converges, flips the error
-//!    sign (an overshoot) or neither. A converged, flipped or timed-out pulse
-//!    brakes immediately and hands over to the post-pulse rest check; a
-//!    while-moving sample is never the terminal yaw.
-//! 4. **Post-pulse rest check** — evaluate at the resting yaw. Convergence
+//!    `|error| <= TOLERANCE_DEG`. Otherwise emit the next **Correction Step**
+//!    from rest at the fixed [`STEP_SPEED`] breakaway effort, toward the error's
+//!    direction; a reversal happens only when the resting error has crossed the
+//!    target.
+//! 3. **Correction Step** — while the step runs, feed fresh samples to the
+//!    yaw-rate estimator. The step ends when **Predicted Rest** reaches the
+//!    target, provided **motion onset** has been seen (the minimum trigger), or
+//!    when the heading crosses the target (overshoot), or at the per-step
+//!    timeout. Any end brakes immediately and hands over to the post-step rest
+//!    check; a while-moving sample is never the terminal yaw.
+//! 4. **Post-step Braked Rest** — evaluate at the resting yaw. Convergence
 //!    finishes at that resting yaw; otherwise increment the iteration and
-//!    continue. After [`MAX_ITERATIONS`] pulses without convergence the
+//!    continue. After [`MAX_ITERATIONS`] steps without convergence the
 //!    correction is exhausted.
 
-use libm::roundf;
-
 use crate::{
-    CompletionTelemetry, DriveFault, DriveOutcome, IntentAction, Observation, RotationDirection, YawSample,
+    CompletionTelemetry, DriveFault, DriveOutcome, IntentAction, Observation, RotationDirection, StepOutcome,
+    YawRateEstimator, YawSample,
     rotation::normalize_angle,
+    yaw_rate::{StopModel, rate_toward_target},
 };
 
-// ── Correction policy constants ──────────────────────────────────────────────
+// ── Fine Correction constants ────────────────────────────────────────────────
 
 /// Acceptable angle error in degrees.
 const TOLERANCE_DEG: f32 = 0.5;
-/// Maximum correction iterations (pulses) after the initial turn stops.
+/// Maximum Correction Steps after the initial rest.
 const MAX_ITERATIONS: u8 = 15;
 /// Maximum time to wait for the braked robot to rest at each stop (ms).
 const REST_TIMEOUT_MS: u64 = 500;
-/// Poll interval for fresh yaw samples while waiting for braked rest (ms).
+/// Poll interval for fresh yaw samples while waiting for Braked Rest (ms).
 const REST_POLL_MS: u64 = 50;
 /// Maximum yaw movement allowed across the rest window (degrees).
 const REST_DELTA_DEG: f32 = 0.2;
 /// Time the yaw must stay inside [`REST_DELTA_DEG`] to confirm rest (ms).
 const REST_WINDOW_MS: u64 = 150;
-/// Starting speed for the first pulse (0-100 %).
+/// Fixed breakaway effort for every basic Correction Step (0-100 %).
 ///
-/// The assembled robot needs at least 50 % to break away reliably; earlier
-/// 25–35 % pulses clicked without moving and exhausted the correction. Each
-/// pulse is a **Correction Step** that bypasses the Motor Inrush Guard through
-/// its dedicated action (ADR-0067). This speed and `ITER_TIMEOUT_MS` are retuned
-/// only if the iteration count or a pulse timeout degrades as a result.
-const SPEED_START: u8 = 60;
-/// Speed reduction per iteration.
-const SPEED_STEP: u8 = 2;
-/// Minimum speed floor for a pulse (0-100 %).
-const SPEED_MIN: u8 = 50;
-/// Maximum time a single pulse may run before it stops and moves on (ms).
-const ITER_TIMEOUT_MS: u64 = 400;
-/// Poll interval while a pulse runs and no fresh sample is available (ms).
+/// The assembled robot needs at least 50 % to break away reliably; 60 % sits in
+/// the existing 50–60 % breakaway band. Step sizing and effort adaptation are the
+/// next ticket; this layer uses one conservative fixed effort.
+const STEP_SPEED: u8 = 60;
+/// Maximum time a single Correction Step may run before it brakes (ms).
+const STEP_TIMEOUT_MS: u64 = 400;
+/// Poll interval while a Correction Step runs and no fresh sample is available
+/// (ms).
 const POLL_INTERVAL_MS: u64 = 5;
-/// Proportional gain from degrees of error to speed units.
-const SPEED_PER_DEG: f32 = 6.0;
+/// Minimum filtered yaw-rate magnitude that counts as motion onset (deg/ms).
+///
+/// A step cannot end on Predicted Rest alone before this trigger is seen, so a
+/// predicted step that is too small cannot stall the controller; the per-step
+/// timeout remains the escape hatch.
+const MOTION_ONSET_RATE_DEG_PER_MS: f32 = 0.02;
 
 // ── Phase machine ─────────────────────────────────────────────────────────────
 
-/// Where the correction phase is between adapter actions.
+/// Where the Fine Correction phase is between adapter actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
-    /// Brake is latched; waiting for fresh yaw samples to confirm rest until
-    /// `deadline_ms`.
+    /// Brake is latched; waiting for fresh yaw samples to confirm Braked Rest
+    /// until `deadline_ms`.
     Rest {
         /// Absolute time at which the braked rest check times out.
         deadline_ms: u64,
-        /// Whether this rest check follows a pulse, and so increments the
-        /// iteration and checks the exhaustion limit when it ends.
-        after_pulse: bool,
+        /// Whether this rest check follows a Correction Step, and so increments
+        /// the iteration and checks the exhaustion limit when it ends.
+        after_step: bool,
     },
-    /// Check convergence, then emit a pulse or finish.
+    /// Check convergence, then emit a Correction Step or finish.
     IterationEntry,
-    /// A pulse runs until `deadline_ms`; a fresh sample may converge, overshoot
-    /// or be ignored.
-    Pulse {
-        /// Absolute per-iteration timeout.
+    /// A Correction Step runs until `deadline_ms`; a fresh sample may end it
+    /// once motion onset has occurred and Predicted Rest reaches the target.
+    Step {
+        /// Absolute per-step timeout.
         deadline_ms: u64,
-        /// Error sign the pulse started with, for overshoot detection.
+        /// Error sign the step started with, for overshoot detection.
         sign: i8,
+        /// Whether motion onset has been seen in this step.
+        motion_onset: bool,
     },
     /// `Finished` has been emitted.
     Finished,
 }
 
-/// The correction phase's state, seeded by the turn that just stopped.
+/// The brake-time yaw and rate of a stop that is waiting for rest.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StopObservation {
+    /// Yaw at the brake command, in degrees.
+    yaw_deg: f32,
+    /// Filtered absolute yaw rate at the brake command, in deg/ms.
+    rate_deg_per_ms: Option<f32>,
+}
+
+/// The main-phase state handed to Fine Correction at the Undershoot Handoff.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Handoff {
+    /// Absolute target yaw in degrees, anchored by the turn on its first sample.
+    pub target_yaw: f32,
+    /// Anchored yaw at the start of the turn (degrees), if a sample anchored it.
+    pub start_yaw: Option<f32>,
+    /// Direction of the original turn.
+    pub direction: RotationDirection,
+    /// Yaw at the handoff brake in degrees.
+    pub anchor_yaw: f32,
+    /// Timestamp of the handoff sample in milliseconds.
+    pub anchor_sample_ms: u64,
+    /// Absolute turn start time in milliseconds.
+    pub started_at_ms: u64,
+    /// Absolute handoff time in milliseconds.
+    pub now_ms: u64,
+    /// Filtered yaw-rate estimator carried over from the main phase.
+    pub estimator: YawRateEstimator,
+    /// Observed stop model carried over from the main phase.
+    pub stop_model: StopModel,
+}
+
+/// The Fine Correction state, seeded by the Undershoot Handoff.
 pub struct Correction {
     /// Absolute target yaw in degrees, anchored by the turn on its first sample.
     target_yaw: f32,
@@ -126,35 +157,44 @@ pub struct Correction {
     last_sample_ms: u64,
     /// Absolute turn start time, for the correction-inclusive duration telemetry.
     started_at_ms: u64,
-    /// Index of the current pulse, from zero.
+    /// Zero-based index of the current or latest Correction Step.
     iteration: u8,
-    /// Overshoots counted during the correction.
-    overshoot_count: u8,
-    /// Error sign at the previous iteration entry, for inter-iteration overshoots.
-    last_error_sign: i8,
     /// Yaw and sample time that anchored the current braked-rest window.
     rest_anchor: Option<(f32, u64)>,
     /// The terminal outcome, present once the correction has finished.
     outcome: Option<DriveOutcome>,
     /// Where the phase machine is between adapter actions.
     phase: Phase,
+    /// Filtered yaw-rate estimator carried over from the turn.
+    estimator: YawRateEstimator,
+    /// Observed stop behaviour used for Predicted Rest.
+    stop_model: StopModel,
+    /// The stop whose rest yaw has not been observed yet.
+    pending_stop: Option<StopObservation>,
+    /// Current or latest Correction Step outcome/detail.
+    step_outcome: Option<StepOutcome>,
 }
 
 impl Correction {
-    /// Seed the correction from the stopped turn.
+    /// Seed Fine Correction from the Undershoot Handoff.
     ///
-    /// `anchor_yaw` and `anchor_sample_ms` are the turn's final sample; they seed
-    /// the phase's angle state and stale-sample check, so the correction continues
-    /// from the turn's last measurement.
-    pub const fn new(
-        target_yaw: f32,
-        start_yaw: Option<f32>,
-        direction: RotationDirection,
-        anchor_yaw: f32,
-        anchor_sample_ms: u64,
-        started_at_ms: u64,
-        now_ms: u64,
-    ) -> Self {
+    /// The handoff sample seeds the phase's angle state and stale-sample check;
+    /// the estimator and stop model carry over from the main phase, and the
+    /// handoff brake becomes the first observed stop once Braked Rest is
+    /// confirmed.
+    #[must_use]
+    pub const fn new(handoff: Handoff) -> Self {
+        let Handoff {
+            target_yaw,
+            start_yaw,
+            direction,
+            anchor_yaw,
+            anchor_sample_ms,
+            started_at_ms,
+            now_ms,
+            estimator,
+            stop_model,
+        } = handoff;
         Self {
             target_yaw,
             start_yaw,
@@ -163,18 +203,23 @@ impl Correction {
             last_sample_ms: anchor_sample_ms,
             started_at_ms,
             iteration: 0,
-            overshoot_count: 0,
-            last_error_sign: 0,
             rest_anchor: None,
             outcome: None,
             phase: Phase::Rest {
                 deadline_ms: now_ms.saturating_add(REST_TIMEOUT_MS),
-                after_pulse: false,
+                after_step: false,
             },
+            estimator,
+            stop_model,
+            pending_stop: Some(StopObservation {
+                yaw_deg: anchor_yaw,
+                rate_deg_per_ms: estimator.rate_deg_per_ms(),
+            }),
+            step_outcome: None,
         }
     }
 
-    /// Advance the correction by one action.
+    /// Advance Fine Correction by one action.
     ///
     /// Pure: every time and sample comes from `obs`. Decision-only phases
     /// (rest expiry, iteration entry) are resolved inside this call, so every
@@ -184,45 +229,11 @@ impl Correction {
             match self.phase {
                 Phase::Rest {
                     deadline_ms,
-                    after_pulse,
+                    after_step,
                 } => {
-                    if let Some(sample) = self.absorb(obs) {
-                        match self.rest_anchor {
-                            Some((anchor_yaw, anchor_ms)) => {
-                                if normalize_angle(sample.yaw_deg - anchor_yaw).abs() > REST_DELTA_DEG {
-                                    self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
-                                } else if sample.timestamp_ms.saturating_sub(anchor_ms) >= REST_WINDOW_MS {
-                                    self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
-                                    if after_pulse {
-                                        if self.converged() {
-                                            self.complete(obs.now_ms);
-                                            return IntentAction::Finished;
-                                        }
-                                        self.iteration = self.iteration.saturating_add(1);
-                                        if self.iteration >= MAX_ITERATIONS {
-                                            self.exhaust(obs.now_ms);
-                                            return IntentAction::Finished;
-                                        }
-                                    }
-                                    self.phase = Phase::IterationEntry;
-                                    continue;
-                                }
-                            }
-                            None => {
-                                self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
-                            }
-                        }
+                    if let Some(action) = self.rest_action(obs, deadline_ms, after_step) {
+                        return action;
                     }
-
-                    if obs.now_ms >= deadline_ms {
-                        self.fail(DriveFault::CorrectionTimeout, obs.now_ms);
-                        return IntentAction::Finished;
-                    }
-
-                    let next_deadline = obs.now_ms.saturating_add(REST_POLL_MS).min(deadline_ms);
-                    return IntentAction::WaitUntil {
-                        deadline_ms: next_deadline,
-                    };
                 }
                 Phase::IterationEntry => {
                     if self.converged() {
@@ -231,38 +242,56 @@ impl Correction {
                     }
 
                     let sign = self.error_sign();
-                    if self.last_error_sign != 0 && sign != self.last_error_sign {
-                        self.overshoot_count = self.overshoot_count.saturating_add(1);
-                    }
-                    self.last_error_sign = sign;
-
-                    let (left, right) = self.pulse_speeds();
-                    self.phase = Phase::Pulse {
-                        deadline_ms: obs.now_ms.saturating_add(ITER_TIMEOUT_MS),
+                    let (left, right) = self.step_speeds(sign);
+                    self.step_outcome = Some(StepOutcome::Running);
+                    self.phase = Phase::Step {
+                        deadline_ms: obs.now_ms.saturating_add(STEP_TIMEOUT_MS),
                         sign,
+                        motion_onset: false,
                     };
                     return IntentAction::CorrectionStep { left, right };
                 }
-                Phase::Pulse { deadline_ms, sign } => {
+                Phase::Step {
+                    deadline_ms,
+                    sign,
+                    motion_onset,
+                } => {
                     if obs.now_ms > deadline_ms {
                         // Consume any sample already in this observation so the
                         // rest window starts from samples after the brake.
                         self.absorb(obs);
-                        self.start_rest(obs.now_ms, true);
+                        self.begin_stop(obs.now_ms, StepOutcome::Timeout);
                         return IntentAction::BrakeAll;
                     }
 
                     if self.absorb(obs).is_some() {
-                        if self.converged() {
-                            // A moving sample is not the resting yaw: brake and
-                            // let the post-pulse rest check re-evaluate the error.
-                            self.start_rest(obs.now_ms, true);
+                        let rate = self.estimator.rate_deg_per_ms();
+                        let onset = rate.is_some_and(|rate| rate.abs() >= MOTION_ONSET_RATE_DEG_PER_MS);
+                        let motion_onset = motion_onset || onset;
+                        self.phase = Phase::Step {
+                            deadline_ms,
+                            sign,
+                            motion_onset,
+                        };
+
+                        if self.error_sign() != sign {
+                            self.begin_stop(obs.now_ms, StepOutcome::Overshoot);
                             return IntentAction::BrakeAll;
                         }
-                        if self.error_sign() != sign {
-                            self.overshoot_count = self.overshoot_count.saturating_add(1);
-                            self.start_rest(obs.now_ms, true);
-                            return IntentAction::BrakeAll;
+
+                        if motion_onset {
+                            let rate_toward = rate.map_or(0.0, |rate| rate_toward_target(rate, self.direction));
+                            let predicted_remaining =
+                                self.remaining_deg() - rate_toward * self.stop_model.stop_time_ms();
+                            let reached = if sign > 0 {
+                                predicted_remaining <= 0.0
+                            } else {
+                                predicted_remaining >= 0.0
+                            };
+                            if reached {
+                                self.begin_stop(obs.now_ms, StepOutcome::PredictedRestReached);
+                                return IntentAction::BrakeAll;
+                            }
                         }
                     }
 
@@ -275,6 +304,7 @@ impl Correction {
     }
 
     /// The newest yaw the correction has seen, in degrees.
+    #[must_use]
     pub const fn last_yaw(&self) -> f32 {
         self.last_yaw
     }
@@ -283,12 +313,42 @@ impl Correction {
     ///
     /// Positive means the turn still needs to move in the commanded direction;
     /// negative means it has gone past the target.
+    #[must_use]
     pub fn remaining_deg(&self) -> f32 {
         let diff = normalize_angle(self.last_yaw - self.target_yaw);
         match self.direction {
             RotationDirection::Clockwise => diff,
             RotationDirection::CounterClockwise => -diff,
         }
+    }
+
+    /// The filtered absolute yaw rate in degrees per millisecond, if available.
+    #[cfg(feature = "trace")]
+    #[must_use]
+    pub const fn yaw_rate_deg_per_ms(&self) -> Option<f32> {
+        self.estimator.rate_deg_per_ms()
+    }
+
+    /// The absolute yaw the robot is predicted to rest at if it brakes now.
+    #[cfg(feature = "trace")]
+    #[must_use]
+    pub fn predicted_rest_yaw_deg(&self) -> f32 {
+        self.stop_model
+            .predicted_rest_yaw(self.last_yaw, self.estimator.rate_deg_per_ms())
+    }
+
+    /// Zero-based index of the current or latest Correction Step.
+    #[cfg(feature = "trace")]
+    #[must_use]
+    pub const fn step_index(&self) -> u8 {
+        self.iteration
+    }
+
+    /// The current or latest Correction Step outcome/detail.
+    #[cfg(feature = "trace")]
+    #[must_use]
+    pub const fn step_outcome(&self) -> Option<StepOutcome> {
+        self.step_outcome
     }
 
     /// Take the terminal outcome once the correction has finished.
@@ -299,23 +359,87 @@ impl Correction {
     /// Consume a fresh yaw sample from `obs`, if there is one.
     ///
     /// Returns the consumed sample when it is newer than the last one.
-    const fn absorb(&mut self, obs: &Observation) -> Option<YawSample> {
+    fn absorb(&mut self, obs: &Observation) -> Option<YawSample> {
         match obs.yaw {
             Some(sample) if sample.timestamp_ms > self.last_sample_ms => {
                 self.last_yaw = sample.yaw_deg;
                 self.last_sample_ms = sample.timestamp_ms;
+                self.estimator.update(sample);
                 Some(sample)
             }
             _ => None,
         }
     }
 
+    /// Advance the braked rest check, returning the adapter action or `None`
+    /// when rest is confirmed and the iteration entry should run.
+    fn rest_action(&mut self, obs: &Observation, deadline_ms: u64, after_step: bool) -> Option<IntentAction> {
+        if let Some(sample) = self.absorb(obs) {
+            match self.rest_anchor {
+                Some((anchor_yaw, anchor_ms)) => {
+                    if normalize_angle(sample.yaw_deg - anchor_yaw).abs() > REST_DELTA_DEG {
+                        self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
+                    } else if sample.timestamp_ms.saturating_sub(anchor_ms) >= REST_WINDOW_MS {
+                        self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
+                        self.confirm_rest(sample.yaw_deg);
+                        if after_step {
+                            if self.converged() {
+                                self.complete(obs.now_ms);
+                                return Some(IntentAction::Finished);
+                            }
+                            self.iteration = self.iteration.saturating_add(1);
+                            if self.iteration >= MAX_ITERATIONS {
+                                self.exhaust(obs.now_ms);
+                                return Some(IntentAction::Finished);
+                            }
+                        }
+                        self.phase = Phase::IterationEntry;
+                        return None;
+                    }
+                }
+                None => {
+                    self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
+                }
+            }
+        }
+
+        if obs.now_ms >= deadline_ms {
+            self.fail(DriveFault::CorrectionTimeout, obs.now_ms);
+            return Some(IntentAction::Finished);
+        }
+
+        let next_deadline = obs.now_ms.saturating_add(REST_POLL_MS).min(deadline_ms);
+        Some(IntentAction::WaitUntil {
+            deadline_ms: next_deadline,
+        })
+    }
+
+    /// Observe the stop that just reached rest and reset the estimator's motion
+    /// state for the next step.
+    fn confirm_rest(&mut self, rest_yaw: f32) {
+        if let Some(stop) = self.pending_stop.take() {
+            self.stop_model
+                .observe_stop(stop.yaw_deg, stop.rate_deg_per_ms, rest_yaw);
+        }
+        self.estimator.reset_motion();
+    }
+
+    /// Begin the braked rest check after a step ends at `now_ms`.
+    const fn begin_stop(&mut self, now_ms: u64, outcome: StepOutcome) {
+        self.step_outcome = Some(outcome);
+        self.pending_stop = Some(StopObservation {
+            yaw_deg: self.last_yaw,
+            rate_deg_per_ms: self.estimator.rate_deg_per_ms(),
+        });
+        self.start_rest(now_ms, true);
+    }
+
     /// Enter a braked rest check at `now_ms`.
-    const fn start_rest(&mut self, now_ms: u64, after_pulse: bool) {
+    const fn start_rest(&mut self, now_ms: u64, after_step: bool) {
         self.rest_anchor = None;
         self.phase = Phase::Rest {
             deadline_ms: now_ms.saturating_add(REST_TIMEOUT_MS),
-            after_pulse,
+            after_step,
         };
     }
 
@@ -331,29 +455,17 @@ impl Correction {
         if self.remaining_deg() > 0.0 { 1 } else { -1 }
     }
 
-    /// The track speeds for this iteration's pulse, using the torque ladder.
+    /// The track speeds for one Correction Step at the fixed breakaway effort.
     ///
-    /// The base speed scales with error magnitude (~6 speed units per degree),
-    /// clamps between [`SPEED_MIN`] and [`SPEED_START`], then steps down by
-    /// [`SPEED_STEP`] per iteration. A positive error keeps the commanded
-    /// direction; a non-positive one reverses it.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn pulse_speeds(&self) -> (i8, i8) {
-        let error_deg = self.remaining_deg();
-
-        let proportional =
-            (roundf(error_deg.abs() * SPEED_PER_DEG).clamp(0.0, 255.0) as u8).clamp(SPEED_MIN, SPEED_START);
-        let speed = proportional
-            .saturating_sub(self.iteration.saturating_mul(SPEED_STEP))
-            .max(SPEED_MIN);
-
-        let effective_direction = if error_deg > 0.0 {
+    /// A positive error keeps the commanded direction; a non-positive one
+    /// reverses it.
+    fn step_speeds(&self, sign: i8) -> (i8, i8) {
+        let speed = i8::try_from(STEP_SPEED).unwrap_or(i8::MAX);
+        let effective_direction = if sign > 0 {
             self.direction
         } else {
             opposite(self.direction)
         };
-
-        let speed = i8::try_from(speed).unwrap_or(i8::MAX);
         match effective_direction {
             RotationDirection::Clockwise => (speed, -speed),
             RotationDirection::CounterClockwise => (-speed, speed),
@@ -362,6 +474,7 @@ impl Correction {
 
     /// Record a successful convergence that needs no further motor command.
     fn complete(&mut self, now_ms: u64) {
+        self.step_outcome = Some(StepOutcome::Converged);
         self.outcome = Some(DriveOutcome::Completed {
             telemetry: self.telemetry(now_ms),
         });
@@ -370,11 +483,15 @@ impl Correction {
 
     /// Record the exhaustion failure after the last iteration.
     fn exhaust(&mut self, now_ms: u64) {
+        self.step_outcome = Some(StepOutcome::Exhausted);
         self.fail(DriveFault::CorrectionExhausted, now_ms);
     }
 
     /// Record a terminal correction failure at `now_ms`.
     fn fail(&mut self, fault: DriveFault, now_ms: u64) {
+        if self.step_outcome != Some(StepOutcome::Exhausted) {
+            self.step_outcome = Some(StepOutcome::Unconverged);
+        }
         self.outcome = Some(DriveOutcome::Failed {
             fault,
             telemetry: self.telemetry(now_ms),

@@ -2,12 +2,14 @@
 //!
 //! This module owns the `RotateExact` intent: first-sample yaw anchoring, the
 //! absolute target, the remaining-sign handling, ±180° normalisation, the
-//! stationary and while-moving speed laws, ramp-down near the threshold,
-//! tolerance completion, overshoot reversal, the flip limit, the overall
-//! timeout and the turn's completion telemetry. A stationary turn that reaches
-//! tolerance brakes and hands over to the provisional post-stop correction phase
-//! in [`crate::correction`], which owns the braked rest checks, remaining policy
-//! and telemetry. A while-moving turn keeps its zero-speed stop contract.
+//! stationary and while-moving speed laws, ramp-down near the threshold, the
+//! while-moving tolerance completion and overshoot reversal, the overall timeout
+//! and the turn's completion telemetry. A stationary turn never completes on a
+//! moving sample and never reverses at speed: its main phase brakes early with an
+//! **Undershoot Handoff** using remaining heading, the filtered yaw rate, the
+//! observed stop model and a margin, then hands over to **Fine Correction** in
+//! [`crate::correction`], which owns Braked Rest, Correction Steps and the
+//! terminal telemetry. A while-moving turn keeps its zero-speed stop contract.
 //!
 //! It is a pure step machine. It never reads a clock, starts a sensor,
 //! commands a motor or allocates: every timestamp comes from the
@@ -18,10 +20,14 @@ use drive_geometry::SPROCKET_CIRCUMFERENCE_CM;
 use motor_cal::{Direction, DirectionalDistanceScale};
 
 #[cfg(feature = "trace")]
+use crate::HandoffState;
+#[cfg(feature = "trace")]
 use crate::Trace;
 use crate::{
     CompletionTelemetry, DriveFault, DriveOutcome, EncoderSample, IntentAction, Observation, RotationDirection,
-    RotationMotion, Step, YawSample, correction::Correction,
+    RotationMotion, Step, YawRateEstimator, YawSample,
+    correction::{Correction, Handoff},
+    yaw_rate::{StopModel, rate_toward_target},
 };
 
 // ── Rotation control constants ───────────────────────────────────────────────
@@ -32,13 +38,13 @@ const SPEED_MAX: u8 = 100;
 const SPEED_MIN: u8 = 45;
 /// Acceptable angle error in degrees.
 const TOLERANCE_DEG: f32 = 0.5;
-/// Overshoot deadband before applying corrective reverse (degrees).
+/// While-moving overshoot deadband before reversing (degrees).
 const CORRECTION_DEADBAND_DEG: f32 = 0.5;
-/// Maximum time allowed for overshoot correction before bailing (milliseconds).
+/// Maximum while-moving overshoot-correction time before failing (milliseconds).
 const CORRECTION_TIMEOUT_MS: u64 = 4_000;
 /// Rotation ramp-down begins when remaining degrees drop below this value.
 const RAMP_DOWN_START_DEG: f32 = 60.0;
-/// Maximum number of corrective direction flips allowed during rotation.
+/// Maximum number of while-moving corrective direction flips allowed.
 const CORRECTION_MAX_FLIPS: u8 = 12;
 /// Safety timeout for `RotateExact` (milliseconds).
 const TIMEOUT_MS: u64 = 8_000;
@@ -48,6 +54,13 @@ const IMU_WAIT_TIMEOUT_MS: u64 = 20;
 const ROTATION_CONTROL_INTERVAL_MS: u64 = 20;
 /// Maximum speed differential during combined motion.
 const SPEED_DIFF_MAX: i8 = 30;
+/// Margin by which the Undershoot Handoff leaves the robot short of the target
+/// (degrees).
+///
+/// Provisional: tuned with the measured rotation plant. The handoff triggers when
+/// Predicted Rest remaining minus the margin is at or below the margin, so the
+/// handoff rests on the short side of the target.
+const HANDOFF_MARGIN_DEG: f32 = 3.0;
 
 // ── Pure state / maths ────────────────────────────────────────────────────────
 
@@ -148,14 +161,18 @@ pub struct RotationState {
     motion: RotationMotion,
     /// Base forward/reverse speed when rotating while moving.
     base_speed: i8,
-    /// Count of corrective direction flips detected.
+    /// Count of while-moving corrective direction flips detected.
     correction_flips: u8,
-    /// Timestamp when overshoot correction started (ms since boot).
+    /// Timestamp when while-moving overshoot correction started (ms since boot).
     correction_started_at_ms: Option<u64>,
-    /// Last signed error direction for flip detection.
+    /// Last signed error direction for while-moving flip detection.
     last_error_sign: i8,
     /// Absolute time the intent started, from `Intent::new`.
     started_at_ms: u64,
+    /// Filtered yaw-rate estimator for the stationary turn.
+    estimator: YawRateEstimator,
+    /// Observed stop behaviour used for Predicted Rest.
+    stop_model: StopModel,
     /// Where the step machine is between adapter actions.
     phase: Phase,
     /// The provisional post-stop correction, present once a stationary turn
@@ -218,6 +235,8 @@ impl RotationState {
             correction_started_at_ms: None,
             last_error_sign: 0,
             started_at_ms,
+            estimator: YawRateEstimator::new(),
+            stop_model: StopModel::new(),
             phase: Phase::Start,
             correction: None,
             pending_outcome: None,
@@ -404,10 +423,31 @@ impl RotationState {
     }
 
     /// Process one control sample at `now_ms`; `tick_started_ms` is the tick's
-    /// start, which the flip-limit and correction-timeout checks measure from.
+    /// start, which the while-moving flip-limit and correction-timeout checks
+    /// measure from.
     fn process(&mut self, sample: YawSample, tick_started_ms: u64, now_ms: u64) -> Step {
         let done = self.update(&sample);
 
+        if matches!(self.motion, RotationMotion::WhileMoving(_)) {
+            return self.process_while_moving(sample, done, tick_started_ms, now_ms);
+        }
+
+        // Stationary main phase: feed the estimator, then hand off short instead
+        // of completing on a moving sample or reversing at speed.
+        self.estimator.update(sample);
+        if self.should_handoff() {
+            return self.handoff(&sample, now_ms);
+        }
+
+        let (left, right) = self.calculate_motor_speeds();
+        self.phase = Phase::Waiting {
+            deadline_ms: now_ms.saturating_add(ROTATION_CONTROL_INTERVAL_MS),
+        };
+        self.make_step(IntentAction::SetTracks { left, right })
+    }
+
+    /// Process a while-moving sample with the unchanged moving-turn law.
+    fn process_while_moving(&mut self, sample: YawSample, done: bool, tick_started_ms: u64, now_ms: u64) -> Step {
         if done {
             return self.complete(&sample, now_ms);
         }
@@ -429,26 +469,45 @@ impl RotationState {
         self.make_step(IntentAction::SetTracks { left, right })
     }
 
-    /// Record a successful turn and emit the stop command.
+    /// Whether the stationary main phase should hand off to Fine Correction.
     ///
-    /// A while-moving turn publishes its outcome and finishes with a zero-speed
-    /// stop. A stationary turn brakes and hands over to the correction phase,
-    /// which owns the braked rest checks and terminal telemetry from here on.
-    fn complete(&mut self, sample: &YawSample, now_ms: u64) -> Step {
-        if matches!(self.motion, RotationMotion::Stationary { .. }) {
-            self.correction = Some(Correction::new(
-                self.target_yaw.unwrap_or(sample.yaw_deg),
-                self.start_yaw,
-                self.direction,
-                sample.yaw_deg,
-                sample.timestamp_ms,
-                self.started_at_ms,
-                now_ms,
-            ));
-            self.phase = Phase::Correction;
-            return self.make_step(IntentAction::BrakeAll);
+    /// The handoff triggers once Predicted Rest's remaining error is within
+    /// [`HANDOFF_MARGIN_DEG`] of the target, so the robot rests short on the
+    /// safe side. It also triggers when the current remaining error is already
+    /// inside the margin.
+    fn should_handoff(&self) -> bool {
+        let remaining = self.remaining();
+        if remaining <= HANDOFF_MARGIN_DEG {
+            return true;
         }
+        let rate_toward = self
+            .estimator
+            .rate_deg_per_ms()
+            .map_or(0.0, |rate| rate_toward_target(rate, self.direction));
+        let predicted_remaining = remaining - rate_toward * self.stop_model.stop_time_ms();
+        predicted_remaining <= HANDOFF_MARGIN_DEG
+    }
 
+    /// Brake for the Undershoot Handoff and seed Fine Correction.
+    fn handoff(&mut self, sample: &YawSample, now_ms: u64) -> Step {
+        let brake_yaw = self.last_yaw.unwrap_or(sample.yaw_deg);
+        self.correction = Some(Correction::new(Handoff {
+            target_yaw: self.target_yaw.unwrap_or(brake_yaw),
+            start_yaw: self.start_yaw,
+            direction: self.direction,
+            anchor_yaw: brake_yaw,
+            anchor_sample_ms: sample.timestamp_ms,
+            started_at_ms: self.started_at_ms,
+            now_ms,
+            estimator: self.estimator,
+            stop_model: self.stop_model,
+        }));
+        self.phase = Phase::Correction;
+        self.make_step(IntentAction::BrakeAll)
+    }
+
+    /// Record a successful while-moving turn and emit the zero-speed stop.
+    fn complete(&mut self, sample: &YawSample, now_ms: u64) -> Step {
         self.pending_outcome = Some(DriveOutcome::Completed {
             telemetry: self.rotated_telemetry(
                 self.start_yaw,
@@ -555,6 +614,28 @@ impl RotationState {
             _ => None,
         };
 
+        let (yaw_rate_deg_per_ms, predicted_rest_yaw_deg, handoff_state, correction_step, step_outcome) =
+            self.correction.as_ref().map_or_else(
+                || {
+                    if matches!(self.motion, RotationMotion::Stationary { .. }) {
+                        let rate = self.estimator.rate_deg_per_ms();
+                        let predicted = self.last_yaw.map(|yaw| self.stop_model.predicted_rest_yaw(yaw, rate));
+                        (rate, predicted, Some(HandoffState::Main), None, None)
+                    } else {
+                        (None, None, None, None, None)
+                    }
+                },
+                |correction| {
+                    (
+                        correction.yaw_rate_deg_per_ms(),
+                        Some(correction.predicted_rest_yaw_deg()),
+                        Some(HandoffState::FineCorrection),
+                        Some(correction.step_index()),
+                        correction.step_outcome(),
+                    )
+                },
+            );
+
         Trace {
             yaw_deg: self.current_yaw(),
             target_yaw_deg: self.target_yaw,
@@ -566,6 +647,11 @@ impl RotationState {
             left,
             right,
             deadline_ms,
+            yaw_rate_deg_per_ms,
+            predicted_rest_yaw_deg,
+            handoff_state,
+            correction_step,
+            step_outcome,
         }
     }
 
@@ -602,7 +688,7 @@ impl RotationState {
 
         let remaining = self.remaining();
         let error_sign: i8 = if remaining >= 0.0 { 1 } else { -1 };
-        if remaining.abs() > CORRECTION_DEADBAND_DEG {
+        if matches!(self.motion, RotationMotion::WhileMoving(_)) && remaining.abs() > CORRECTION_DEADBAND_DEG {
             if self.last_error_sign != 0 && error_sign != self.last_error_sign {
                 self.correction_flips = self.correction_flips.saturating_add(1);
                 if self.correction_started_at_ms.is_none() {
@@ -642,14 +728,14 @@ impl RotationState {
         let error_deg = self.remaining();
         let remaining_degrees = error_deg.abs();
 
-        // If we overshot beyond the deadband, reverse effective direction to hunt back toward the setpoint.
-        let effective_direction = if error_deg < -CORRECTION_DEADBAND_DEG {
-            match self.direction {
+        // While-moving overshoot reversal is unchanged. A stationary main phase
+        // never reverses at speed; Fine Correction handles the landing.
+        let effective_direction = match self.motion {
+            RotationMotion::WhileMoving(_) if error_deg < -CORRECTION_DEADBAND_DEG => match self.direction {
                 RotationDirection::Clockwise => RotationDirection::CounterClockwise,
                 RotationDirection::CounterClockwise => RotationDirection::Clockwise,
-            }
-        } else {
-            self.direction
+            },
+            RotationMotion::Stationary { .. } | RotationMotion::WhileMoving(_) => self.direction,
         };
 
         let rotation_speed = match self.motion {

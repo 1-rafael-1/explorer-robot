@@ -134,7 +134,7 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
             if is_command || interval_due {
                 last_trace_logged_ms = Some(observation.now_ms);
                 defmt::info!(
-                    "rotate_exact trace: yaw={=?} target={=?} remaining={=f32} left_revs={=f32} right_revs={=f32} l={=?} r={=?} deadline={=?}",
+                    "rotate_exact trace: yaw={=?} target={=?} remaining={=f32} left_revs={=f32} right_revs={=f32} l={=?} r={=?} deadline={=?} rate={=?} predicted_rest={=?} handoff={=str} step={=?} outcome={=str}",
                     trace.yaw_deg,
                     trace.target_yaw_deg,
                     trace.remaining_deg,
@@ -143,6 +143,11 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
                     trace.left,
                     trace.right,
                     trace.deadline_ms,
+                    trace.yaw_rate_deg_per_ms,
+                    trace.predicted_rest_yaw_deg,
+                    handoff_state_label(trace.handoff_state),
+                    trace.correction_step,
+                    step_outcome_label(trace.step_outcome),
                 );
             }
         }
@@ -194,6 +199,31 @@ async fn build_observation(started_at_ms: u64) -> Observation {
             yaw_deg: measurement.orientation.yaw,
             timestamp_ms: measurement.timestamp_ms,
         }),
+    }
+}
+
+/// The `telemetry_logs` label for the stationary rotation's handoff state.
+#[cfg(feature = "telemetry_logs")]
+const fn handoff_state_label(state: Option<drive_core::HandoffState>) -> &'static str {
+    match state {
+        Some(drive_core::HandoffState::Main) => "main",
+        Some(drive_core::HandoffState::FineCorrection) => "fine_correction",
+        None => "-",
+    }
+}
+
+/// The `telemetry_logs` label for a Correction Step outcome.
+#[cfg(feature = "telemetry_logs")]
+const fn step_outcome_label(outcome: Option<drive_core::StepOutcome>) -> &'static str {
+    match outcome {
+        Some(drive_core::StepOutcome::Running) => "running",
+        Some(drive_core::StepOutcome::PredictedRestReached) => "predicted_rest",
+        Some(drive_core::StepOutcome::Overshoot) => "overshoot",
+        Some(drive_core::StepOutcome::Timeout) => "timeout",
+        Some(drive_core::StepOutcome::Converged) => "converged",
+        Some(drive_core::StepOutcome::Unconverged) => "unconverged",
+        Some(drive_core::StepOutcome::Exhausted) => "exhausted",
+        None => "-",
     }
 }
 
