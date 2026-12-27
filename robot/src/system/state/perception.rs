@@ -19,10 +19,11 @@
 //! 6) `IMU_TEST_STATE` — independent leaf; never taken while another state mutex is held
 //! 7) `RANGEFINDER_STATE` / `RANGEFINDER_TEST_STATE` — independent leaves; never taken while another state mutex is held
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
 use lidar_cloud::Cloud;
+use rangefinder::{FloorDropStatus, FloorState, PairState};
 
 // ── LiDAR point cloud ────────────────────────────────────────────────────────
 //
@@ -41,6 +42,10 @@ static FLOOR_DROP: AtomicBool = AtomicBool::new(false);
 static FLOOR_DROP_FRONT: AtomicBool = AtomicBool::new(false);
 /// Rear rangefinder floor-drop flag — written by the rangefinder task.
 static FLOOR_DROP_REAR: AtomicBool = AtomicBool::new(false);
+/// Coherent per-sensor reported floor states and pair state — packed into one
+/// cell so lock-free readers never see a torn sensor/pair combination.
+static FLOOR_DROP_STATUS: AtomicU8 =
+    AtomicU8::new(FloorDropStatus::new(FloorState::Unknown, FloorState::Unknown, PairState::Off).encode());
 
 /// The per-sensor floor-drop decisions and their aggregate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,11 +107,16 @@ pub fn set_lidar_obstacle(detected: bool) -> ChangeDetected {
     change_detected(old, detected)
 }
 
-/// Set the per-sensor floor-drop flags and their aggregate.
+/// Set the per-sensor floor-drop flags and their aggregate, together with the
+/// coherent per-sensor floor state and pair snapshot.
 ///
 /// Returns whether the aggregate changed. The rangefinder task is the sole
-/// writer; the floor-drop behaviour handler only reads the live value.
-pub fn set_floor_drop(drops: FloorDrops) -> ChangeDetected {
+/// writer; the floor-drop behaviour handler only reads the live value. The
+/// status snapshot is stored on every call, even when the aggregate flag does
+/// not change, so `Floor`/`Drop`/`Unknown` transitions during an invalid hold
+/// or recovery stay visible to the drive loop.
+pub fn set_floor_drop(drops: FloorDrops, status: FloorDropStatus) -> ChangeDetected {
+    FLOOR_DROP_STATUS.store(status.encode(), Ordering::Relaxed);
     FLOOR_DROP_FRONT.store(drops.front, Ordering::Relaxed);
     FLOOR_DROP_REAR.store(drops.rear, Ordering::Relaxed);
     let detected = drops.any();
@@ -134,6 +144,16 @@ pub fn floor_drops() -> FloorDrops {
         FLOOR_DROP_FRONT.load(Ordering::Relaxed),
         FLOOR_DROP_REAR.load(Ordering::Relaxed),
     )
+}
+
+/// Returns each sensor's reported floor state and the pair's Floor-Drop
+/// Protection state as one coherent lock-free snapshot.
+///
+/// Lock-free — safe to call from any context. The drive path will consume this
+/// once the escape behaviour lands.
+#[allow(dead_code)]
+pub fn floor_drop_status() -> FloorDropStatus {
+    FloorDropStatus::decode(FLOOR_DROP_STATUS.load(Ordering::Relaxed))
 }
 
 // ── Public accessors (async — touch the mutex) ────────────────────────────────

@@ -29,8 +29,8 @@ use embassy_rp::{
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 use embassy_time::{Delay, Duration, Instant, Ticker, Timer};
 use rangefinder::{
-    FRONT_DROP_THRESHOLD_MM, GATE_TIMEOUT_MS, GateRefusal, PairState, RANGING_PERIOD_MS, REAR_DROP_THRESHOLD_MM,
-    Rangefinder, RangefinderReading, SensorLifecycle, SensorState, gate, pair_state,
+    FRONT_DROP_THRESHOLD_MM, FloorDropStatus, FloorState, GATE_TIMEOUT_MS, GateRefusal, PairState, RANGING_PERIOD_MS,
+    REAR_DROP_THRESHOLD_MM, Rangefinder, RangefinderReading, SensorLifecycle, SensorState, gate, pair_state,
 };
 
 use crate::{
@@ -290,8 +290,11 @@ async fn serve_enabled(
     let now = now_ms();
     front_runtime.reset_for_enable(now);
     rear_runtime.reset_for_enable(now);
+    let drops = runtime_drops(front_runtime, rear_runtime);
+    let status = runtime_status(front_runtime, rear_runtime, PairState::Arming);
     set_pair_state(PairState::Arming);
     publish(front_runtime, rear_runtime, PairState::Arming, false).await;
+    apply_floor_drops(drops, status).await;
 
     let front_ok = init_sensor(front, front_runtime, delay).await;
     let rear_ok = init_sensor(rear, rear_runtime, delay).await;
@@ -306,19 +309,22 @@ async fn serve_enabled(
     }
 
     if !front_ok && !rear_ok {
+        let drops = runtime_drops(front_runtime, rear_runtime);
+        let status = runtime_status(front_runtime, rear_runtime, PairState::Failed);
         set_pair_state(PairState::Failed);
         publish(front_runtime, rear_runtime, PairState::Failed, false).await;
+        apply_floor_drops(drops, status).await;
         power_down(front, rear).await;
         return EnabledEnd::Failed;
     }
 
     let initial = pair_state(true, front_runtime.lifecycle.state(), rear_runtime.lifecycle.state());
-    let initial_drops =
-        perception::FloorDrops::new(front_runtime.lifecycle.is_drop(), rear_runtime.lifecycle.is_drop());
+    let initial_drops = runtime_drops(front_runtime, rear_runtime);
     let initial_drop = initial_drops.any();
+    let initial_status = runtime_status(front_runtime, rear_runtime, initial);
     set_pair_state(initial);
     publish(front_runtime, rear_runtime, initial, initial_drop).await;
-    apply_floor_drops(initial_drops).await;
+    apply_floor_drops(initial_drops, initial_status).await;
 
     let mut ticker = Ticker::every(Duration::from_millis(u64::from(RANGING_PERIOD_MS)));
 
@@ -373,10 +379,11 @@ async fn serve_enabled(
         }
 
         let pair = pair_state(true, front_runtime.lifecycle.state(), rear_runtime.lifecycle.state());
-        let drops = perception::FloorDrops::new(front_runtime.lifecycle.is_drop(), rear_runtime.lifecycle.is_drop());
+        let drops = runtime_drops(front_runtime, rear_runtime);
+        let status = runtime_status(front_runtime, rear_runtime, pair);
         set_pair_state(pair);
         publish(front_runtime, rear_runtime, pair, drops.any()).await;
-        apply_floor_drops(drops).await;
+        apply_floor_drops(drops, status).await;
     }
 }
 
@@ -530,8 +537,9 @@ async fn recover_sensor(
     set_pair_state(PairState::Degraded);
     let pair = pair_state(true, runtime.lifecycle.state(), other_runtime.lifecycle.state());
     let drops = side_drops(side, runtime, other_runtime);
+    let status = side_status(side, runtime, other_runtime, pair);
     publish_for(side, runtime, other_runtime, pair, drops.any()).await;
-    apply_floor_drops(drops).await;
+    apply_floor_drops(drops, status).await;
 
     while let Some(attempt) = runtime.lifecycle.begin_attempt() {
         let outcome = {
@@ -571,9 +579,10 @@ async fn recover_sensor(
 
                 let pair = pair_state(true, runtime.lifecycle.state(), other_runtime.lifecycle.state());
                 let drops = side_drops(side, runtime, other_runtime);
+                let status = side_status(side, runtime, other_runtime, pair);
                 set_pair_state(pair);
                 publish_for(side, runtime, other_runtime, pair, drops.any()).await;
-                apply_floor_drops(drops).await;
+                apply_floor_drops(drops, status).await;
             }
         };
 
@@ -620,9 +629,10 @@ where
 async fn disarm(front_runtime: &mut SensorRuntime, rear_runtime: &mut SensorRuntime) {
     front_runtime.reset();
     rear_runtime.reset();
+    let status = runtime_status(front_runtime, rear_runtime, PairState::Off);
     set_pair_state(PairState::Off);
     crate::system::state::rangefinder::clear().await;
-    apply_floor_drops(perception::FloorDrops::new(false, false)).await;
+    apply_floor_drops(perception::FloorDrops::new(false, false), status).await;
 }
 
 /// Hold a latched failure until an explicit disable releases it.
@@ -632,7 +642,11 @@ async fn hold_failed() {
             RangefinderCommand::Disable => {
                 set_pair_state(PairState::Off);
                 crate::system::state::rangefinder::clear().await;
-                apply_floor_drops(perception::FloorDrops::new(false, false)).await;
+                apply_floor_drops(
+                    perception::FloorDrops::new(false, false),
+                    FloorDropStatus::new(FloorState::Unknown, FloorState::Unknown, PairState::Off),
+                )
+                .await;
                 return;
             }
             RangefinderCommand::Enable(request) => {
@@ -674,6 +688,16 @@ async fn publish_for(
     }
 }
 
+/// The held safety decisions for both sensors, in front/rear order.
+const fn runtime_drops(front: &SensorRuntime, rear: &SensorRuntime) -> perception::FloorDrops {
+    perception::FloorDrops::new(front.lifecycle.is_drop(), rear.lifecycle.is_drop())
+}
+
+/// The reported floor states and pair state for both sensors, in front/rear order.
+const fn runtime_status(front: &SensorRuntime, rear: &SensorRuntime, pair: PairState) -> FloorDropStatus {
+    FloorDropStatus::new(front.lifecycle.floor(), rear.lifecycle.floor(), pair)
+}
+
 /// The per-sensor floor-drop decisions for a recovery pass, in front/rear order.
 const fn side_drops(side: SensorSide, runtime: &SensorRuntime, other: &SensorRuntime) -> perception::FloorDrops {
     match side {
@@ -682,9 +706,24 @@ const fn side_drops(side: SensorSide, runtime: &SensorRuntime, other: &SensorRun
     }
 }
 
-/// Write the per-sensor and aggregate floor-drop flags and raise the aggregate edge.
-async fn apply_floor_drops(drops: perception::FloorDrops) {
-    if perception::set_floor_drop(drops) != ChangeDetected::NoChange {
+/// The reported floor states and pair state for a recovery pass, in front/rear
+/// order.
+const fn side_status(
+    side: SensorSide,
+    runtime: &SensorRuntime,
+    other: &SensorRuntime,
+    pair: PairState,
+) -> FloorDropStatus {
+    match side {
+        SensorSide::Front => FloorDropStatus::new(runtime.lifecycle.floor(), other.lifecycle.floor(), pair),
+        SensorSide::Rear => FloorDropStatus::new(other.lifecycle.floor(), runtime.lifecycle.floor(), pair),
+    }
+}
+
+/// Write the per-sensor and aggregate floor-drop flags and the floor/pair
+/// snapshot, raising the aggregate edge when it changes.
+async fn apply_floor_drops(drops: perception::FloorDrops, status: FloorDropStatus) {
+    if perception::set_floor_drop(drops, status) != ChangeDetected::NoChange {
         raise_event(Events::FloorDropDetected { detected: drops.any() }).await;
     }
 }

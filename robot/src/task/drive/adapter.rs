@@ -116,8 +116,8 @@ pub(super) async fn execute_non_blocking(action: IntentAction, calibration: type
 
 /// Sleep to an absolute deadline with the drive interrupt selected.
 ///
-/// Returns the interrupt kind if `Stop` or `EmergencyBrake` preempted the wait, or
-/// `None` once the deadline passed.
+/// Returns the interrupt kind if `Stop`, `EmergencyBrake` or `FloorDropBrake`
+/// preempted the wait, or `None` once the deadline passed.
 pub(super) async fn wait_until(deadline_ms: u64) -> Option<types::InterruptKind> {
     let wait_ms = deadline_ms.saturating_sub(Instant::now().as_millis());
     match select(DRIVE_INTERRUPT.wait(), Timer::after(Duration::from_millis(wait_ms))).await {

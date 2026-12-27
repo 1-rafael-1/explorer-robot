@@ -27,6 +27,28 @@ pub enum FloorState {
     Drop,
 }
 
+impl FloorState {
+    /// The encoded value used by lock-free status cells.
+    #[must_use]
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            Self::Unknown => 0,
+            Self::Floor => 1,
+            Self::Drop => 2,
+        }
+    }
+
+    /// Decode a lock-free status cell value; unknown values mean `Unknown`.
+    #[must_use]
+    pub const fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Floor,
+            2 => Self::Drop,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// How the last reading was classified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadingHealth {

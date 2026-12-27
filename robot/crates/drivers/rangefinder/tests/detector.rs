@@ -230,3 +230,14 @@ fn update_refreshes_the_stale_watchdog() {
     assert!(!detector.is_stale(249));
     assert!(detector.is_stale(250));
 }
+
+#[test]
+fn floor_state_encodes_and_decodes_every_variant() {
+    for state in [FloorState::Unknown, FloorState::Floor, FloorState::Drop] {
+        assert_eq!(FloorState::from_u8(state.as_u8()), state);
+    }
+    assert_eq!(FloorState::Unknown.as_u8(), 0);
+    assert_eq!(FloorState::Floor.as_u8(), 1);
+    assert_eq!(FloorState::Drop.as_u8(), 2);
+    assert_eq!(FloorState::from_u8(3), FloorState::Unknown);
+}

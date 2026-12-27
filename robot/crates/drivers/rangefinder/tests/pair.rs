@@ -1,6 +1,6 @@
 //! Host-side tests for the pair state machine and the drive gate.
 
-use rangefinder::{GateRefusal, PairState, SensorState, gate, pair_state};
+use rangefinder::{FloorDropStatus, FloorState, GateRefusal, PairState, SensorState, gate, pair_state};
 
 #[test]
 fn disabled_pair_is_off_regardless_of_sensor_states() {
@@ -107,4 +107,55 @@ fn non_armed_states_are_refused_as_not_ready() {
 fn refusal_reasons_are_exact() {
     assert_eq!(GateRefusal::NotReady.reason(), "floor-drop sensors not ready");
     assert_eq!(GateRefusal::FloorDrop.reason(), "floor drop detected");
+}
+
+#[test]
+fn floor_drop_status_round_trips_every_combination() {
+    let floors = [FloorState::Unknown, FloorState::Floor, FloorState::Drop];
+    let pairs = [
+        PairState::Off,
+        PairState::Arming,
+        PairState::Armed,
+        PairState::Degraded,
+        PairState::Failed,
+    ];
+
+    for front in floors {
+        for rear in floors {
+            for pair in pairs {
+                let status = FloorDropStatus::new(front, rear, pair);
+                assert_eq!(
+                    FloorDropStatus::decode(status.encode()),
+                    status,
+                    "{front:?}/{rear:?}/{pair:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn floor_drop_status_reports_armed_only_when_the_pair_is_armed() {
+    for pair in [
+        PairState::Off,
+        PairState::Arming,
+        PairState::Armed,
+        PairState::Degraded,
+        PairState::Failed,
+    ] {
+        let status = FloorDropStatus::new(FloorState::Floor, FloorState::Floor, pair);
+        assert_eq!(status.armed(), pair == PairState::Armed, "{pair:?}");
+    }
+}
+
+#[test]
+fn floor_drop_status_decodes_unknown_bits_safely() {
+    assert_eq!(
+        FloorDropStatus::decode(0xFF),
+        FloorDropStatus::new(FloorState::Unknown, FloorState::Unknown, PairState::Off)
+    );
+    assert_eq!(
+        FloorDropStatus::new(FloorState::Unknown, FloorState::Unknown, PairState::Off).encode(),
+        0
+    );
 }

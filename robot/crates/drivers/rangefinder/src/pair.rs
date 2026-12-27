@@ -4,6 +4,8 @@
 //! them. The drive dispatch consults [`gate`] before sending a motor command:
 //! motion needs both sensors armed and a clear floor-drop flag.
 
+use crate::detector::FloorState;
+
 /// The state of one sensor within the pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SensorState {
@@ -69,6 +71,53 @@ pub const fn pair_state(enabled: bool, front: SensorState, rear: SensorState) ->
         (SensorState::Waiting | SensorState::Armed, SensorState::Waiting)
         | (SensorState::Waiting, SensorState::Armed) => PairState::Arming,
         _ => PairState::Degraded,
+    }
+}
+
+/// A coherent snapshot of both sensors' reported floor state and the pair's
+/// Floor-Drop Protection state for the drive path.
+///
+/// The per-sensor states are the detector's reported [`FloorState`] values, so
+/// an invalid hold that reports `Unknown` while retaining a held drop decision
+/// stays visible. The whole snapshot packs into one byte, letting a lock-free
+/// reader observe a consistent sensor/pair combination across updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FloorDropStatus {
+    /// The front sensor's reported floor state.
+    pub front: FloorState,
+    /// The rear sensor's reported floor state.
+    pub rear: FloorState,
+    /// The pair's Floor-Drop Protection state.
+    pub pair: PairState,
+}
+
+impl FloorDropStatus {
+    /// Build a snapshot from both sensors and the pair.
+    #[must_use]
+    pub const fn new(front: FloorState, rear: FloorState, pair: PairState) -> Self {
+        Self { front, rear, pair }
+    }
+
+    /// Whether the pair is currently armed.
+    #[must_use]
+    pub const fn armed(self) -> bool {
+        matches!(self.pair, PairState::Armed)
+    }
+
+    /// Pack the snapshot into one byte for a lock-free status cell.
+    #[must_use]
+    pub const fn encode(self) -> u8 {
+        self.front.as_u8() | (self.rear.as_u8() << 2) | (self.pair.as_u8() << 4)
+    }
+
+    /// Unpack a snapshot from a lock-free status cell value.
+    #[must_use]
+    pub const fn decode(bits: u8) -> Self {
+        Self {
+            front: FloorState::from_u8(bits & 0b11),
+            rear: FloorState::from_u8((bits >> 2) & 0b11),
+            pair: PairState::from_u8((bits >> 4) & 0b111),
+        }
     }
 }
 

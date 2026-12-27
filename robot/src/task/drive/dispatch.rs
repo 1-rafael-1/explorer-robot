@@ -278,7 +278,7 @@ impl DriveLoop {
     /// Handle an interrupt — cancel active intent, stop sensors, bump epoch, drain queue.
     pub(super) async fn handle_interrupt(&mut self, kind: types::InterruptKind) {
         match kind {
-            types::InterruptKind::EmergencyBrake => {
+            types::InterruptKind::EmergencyBrake | types::InterruptKind::FloorDropBrake => {
                 motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
             }
             types::InterruptKind::Stop | types::InterruptKind::CancelCurrent => {

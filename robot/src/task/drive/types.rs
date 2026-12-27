@@ -125,6 +125,11 @@ pub enum DriveAction {
 pub enum InterruptKind {
     /// Immediately brake all motors.
     EmergencyBrake,
+    /// Immediately brake all motors because a floor drop was detected.
+    ///
+    /// Distinct from [`EmergencyBrake`](Self::EmergencyBrake) so the drive can
+    /// tell a floor-drop-caused stop from an obstacle or other emergency brake.
+    FloorDropBrake,
     /// Stop motors without braking.
     Stop,
     /// Cancel the active intent without issuing a stop/brake.

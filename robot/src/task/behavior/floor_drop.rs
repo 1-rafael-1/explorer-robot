@@ -14,9 +14,9 @@ use crate::{
 ///
 /// The rangefinder task is the sole writer of the `FLOOR_DROP` flag, so this
 /// handler reads the live value rather than writing the event payload back. A
-/// set flag updates the indicator and sends an `EmergencyBrake` interrupt to the
-/// drive task — the same safety response as an obstacle, stopping the robot
-/// before it can drive off the edge. A floor drop brakes in every mode.
+/// set flag updates the indicator and sends a `FloorDropBrake` interrupt to the
+/// drive task — braking all motors and stopping the robot before it can drive off
+/// the edge. A floor drop brakes in every mode.
 pub fn handle_floor_drop_detected(_detected: bool) {
     let detected = perception::is_floor_drop_detected();
     let state_label = if detected { "DETECTED" } else { "CLEAR" };
@@ -25,6 +25,6 @@ pub fn handle_floor_drop_detected(_detected: bool) {
     update_floor_drop_indicator(detected);
 
     if detected {
-        send_drive_interrupt(InterruptKind::EmergencyBrake);
+        send_drive_interrupt(InterruptKind::FloorDropBrake);
     }
 }

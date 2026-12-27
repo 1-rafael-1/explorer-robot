@@ -31,5 +31,5 @@ pub use constants::{
 };
 pub use detector::{FloorDropDetector, FloorState, ReadingHealth};
 pub use lifecycle::{RecoveryCause, SensorLifecycle};
-pub use pair::{GateRefusal, PairState, SensorState, gate, pair_state};
+pub use pair::{FloorDropStatus, GateRefusal, PairState, SensorState, gate, pair_state};
 pub use vl53l1x::{Error, RangeDiagnostics, RangeStatus, Rangefinder, RangefinderReading, Reading};
