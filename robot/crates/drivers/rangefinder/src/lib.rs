@@ -14,6 +14,7 @@
 //!   a **Rangefinder Fault** status drives invalid-streak recovery.
 //! - [`pair_state`] and [`gate`], the pair lifecycle and drive-gate policy.
 //! - [`escape_direction`], the pure Floor-Drop Escape decision policy.
+//! - [`floor_drop_response`], the pure floor-drop event response policy.
 //!
 //! The crate is `#![no_std]`. Enable the `std` feature to build and run the
 //! host-side integration tests.
@@ -26,6 +27,7 @@ pub mod detector;
 pub mod escape;
 pub mod lifecycle;
 pub mod pair;
+pub mod response;
 
 pub use constants::{
     CLEAR_SAMPLES, FRONT_DROP_THRESHOLD_MM, FloorDropThresholds, GATE_TIMEOUT_MS, INVALID_HOLD_MS, RANGING_PERIOD_MS,
@@ -35,4 +37,5 @@ pub use detector::{FloorDropDetector, FloorState, ReadingHealth};
 pub use escape::{EscapeDirection, escape_direction, escape_interlock};
 pub use lifecycle::{RecoveryCause, SensorLifecycle};
 pub use pair::{FloorDropStatus, GateRefusal, PairState, SensorState, gate, pair_state};
+pub use response::{FloorDropResponse, floor_drop_response};
 pub use vl53l1x::{Error, RangeDiagnostics, RangeStatus, Rangefinder, RangefinderReading, Reading};

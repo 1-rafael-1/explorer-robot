@@ -111,8 +111,10 @@ pub enum Events {
     /// distance increase beyond range.
     ///
     /// A floor drop brakes in every mode. The rangefinder task is the sole
-    /// writer of the flag; the behaviour handler reads the live value rather
-    /// than writing the event payload back.
+    /// writer of the flag; the behaviour handler never writes the event payload
+    /// back. It brakes when either this queued edge or the live flag reports a
+    /// drop, and logs both so a transient edge whose flag already changed stays
+    /// diagnosable.
     FloorDropDetected {
         /// true: Floor drop detected (distance exceeds threshold).
         /// false: Floor is solid again.

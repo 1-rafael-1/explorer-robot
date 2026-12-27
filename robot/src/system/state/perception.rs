@@ -115,7 +115,8 @@ pub fn set_lidar_obstacle(detected: bool) -> ChangeDetected {
 /// coherent per-sensor floor state and pair snapshot.
 ///
 /// Returns whether the aggregate changed. The rangefinder task is the sole
-/// writer; the floor-drop behaviour handler only reads the live value. The
+/// writer; the floor-drop behaviour handler reads the live value for the
+/// indicator and combines it with the event edge for the brake decision. The
 /// status snapshot is stored on every call, even when the aggregate flag does
 /// not change, so `Floor`/`Drop`/`Unknown` transitions during an invalid hold
 /// or recovery stay visible to the drive loop.
