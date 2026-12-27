@@ -24,38 +24,25 @@
 //! completed turn logs an always-on INFO summary, the final outcome is logged,
 //! and test phase transitions stay behind `telemetry_logs`.
 //!
-//! Under `telemetry_logs`, the rotation IMU is held streaming across each turn
-//! into its Brake/Idle braked rest so the same DMP session observes the braked
-//! rest and resting yaw. The baseline stops the stream between turns so the normal
-//! stop/restart boundary remains observable; `telemetry_logs_dmp_continuous`
-//! keeps one DMP stream running across all turns, braked rests and the inter-block
-//! pause for the continuous-stream A/B arm. A mode/build metadata line and
-//! per-phase yaw samples separate the two arms. Default builds have no hold,
-//! sampling or new logs, and cold-start DMP Settling stays on the drive
-//! preflight.
-
-#[cfg(feature = "telemetry_logs")]
-use core::sync::atomic::Ordering;
+//! The telemetry A/B experiment lives behind the `turns_observer` seam, not in
+//! this procedure: default builds use a no-op observer, while `telemetry_logs`
+//! builds hold the rotation IMU across each turn and its braked rest and poll
+//! yaw for the DMP A/B arms. `telemetry_logs_dmp_continuous` keeps one DMP
+//! stream across all turns, braked rests and the inter-block pause; the plain
+//! `telemetry_logs` baseline stops between turns so the normal stop/restart
+//! boundary remains observable. Default builds have no hold, sampling or new
+//! logs, and cold-start DMP Settling stays on the drive preflight.
 
 use defmt::{error, info, warn};
 use embassy_executor::Spawner;
-#[cfg(feature = "telemetry_logs")]
-use embassy_futures::select::{Either, select};
-#[cfg(feature = "telemetry_logs")]
-use embassy_time::{Duration, Instant, Timer};
 use touch_ui::{
     TurnsTestPhase, TurnsTestReadout, TurnsTestStatus, TurnsTestStepResult, TurnsTestSummary,
     turns_test::TURNS_PER_BLOCK,
 };
 
-use super::{build_braked_rest, submit};
-#[cfg(feature = "telemetry_logs")]
-use crate::{
-    build_identity,
-    task::{
-        drive::hold_rotation_imu,
-        sensors::imu::{self, IMU_READY},
-    },
+use super::{
+    build_braked_rest, submit,
+    turns_observer::{Observer as _, TurnsObserver},
 };
 use crate::{
     system::{
@@ -93,21 +80,6 @@ const PAUSE_MS: u64 = 5_000;
 /// Final braked rest after the last turn, in milliseconds.
 const FINAL_BRAKED_REST_MS: u64 = 1_000;
 
-/// Interval between rest-yaw observation logs under `telemetry_logs`.
-#[cfg(feature = "telemetry_logs")]
-const YAW_LOG_INTERVAL_MS: u64 = 50;
-
-/// Maximum wait for the IMU task to acknowledge a telemetry stop.
-#[cfg(feature = "telemetry_logs")]
-const YAW_STOP_WAIT_TIMEOUT_MS: u64 = 100;
-
-/// DMP stream mode label for the A/B telemetry metadata.
-#[cfg(feature = "telemetry_logs_dmp_continuous")]
-const DMP_STREAM_MODE: &str = "continuous";
-/// Baseline per-turn stop/start mode label for the A/B telemetry metadata.
-#[cfg(all(feature = "telemetry_logs", not(feature = "telemetry_logs_dmp_continuous")))]
-const DMP_STREAM_MODE: &str = "per_turn";
-
 /// How the Turns Test run ended.
 enum TurnsTestOutcome {
     /// All eight turns, their braked rests, the pause and the final braked rest ran.
@@ -144,9 +116,9 @@ async fn turns_test_task(claim: Claim) {
     // A new run never shows the previous run's numbers.
     drive_test_readout::clear().await;
 
-    let outcome = run_turns_test(&claim).await;
-    #[cfg(feature = "telemetry_logs")]
-    stop_yaw_stream().await;
+    let mut observer = TurnsObserver;
+    let outcome = run_turns_test(&claim, &mut observer).await;
+    observer.finish().await;
 
     match outcome {
         TurnsTestOutcome::Complete(summary) => {
@@ -173,7 +145,7 @@ async fn turns_test_task(claim: Claim) {
 }
 
 /// Run the turns test, returning its outcome.
-async fn run_turns_test(claim: &Claim) -> TurnsTestOutcome {
+async fn run_turns_test(claim: &Claim, observer: &mut TurnsObserver) -> TurnsTestOutcome {
     if !calibration::is_initialized().await {
         raise_event(Events::Initialize).await;
     }
@@ -181,10 +153,9 @@ async fn run_turns_test(claim: &Claim) -> TurnsTestOutcome {
     // Force 6-axis fusion (gyro + accel) to avoid magnetometer yaw issues.
     info!("turns: setting IMU DMP fusion mode to Axis6");
     set_dmp_fusion_mode(DmpFusionMode::Axis6);
-    #[cfg(feature = "telemetry_logs")]
-    log_dmp_ab_metadata();
+    observer.begin();
 
-    enter_phase(claim, TurnsTestPhase::Countdown).await;
+    enter_phase(claim, observer, TurnsTestPhase::Countdown).await;
     if claim.wait_or_stop(COUNTDOWN_MS).await {
         return TurnsTestOutcome::Stopped;
     }
@@ -192,36 +163,32 @@ async fn run_turns_test(claim: &Claim) -> TurnsTestOutcome {
     let mut summary = TurnsTestSummary::empty();
     for index in 0..TURNS_PER_BLOCK {
         let step = index + 1;
-        let result = match run_turn(claim, RotationDirection::CounterClockwise, step).await {
+        let result = match run_turn(claim, observer, RotationDirection::CounterClockwise, step).await {
             Ok(result) => result,
             Err(outcome) => return outcome,
         };
         summary = summary.with_left_step(usize::from(index), result);
     }
 
-    enter_phase(claim, TurnsTestPhase::Pause).await;
-    #[cfg(feature = "telemetry_logs")]
-    let stopped = wait_with_yaw_log(claim, PAUSE_MS, "pause", "pause_end").await;
-    #[cfg(not(feature = "telemetry_logs"))]
-    let stopped = claim.wait_or_stop(PAUSE_MS).await;
+    enter_phase(claim, observer, TurnsTestPhase::Pause).await;
+    let stopped = observer.wait(claim, PAUSE_MS, "pause", "pause_end").await;
     if stopped {
         return TurnsTestOutcome::Stopped;
     }
 
     for index in 0..TURNS_PER_BLOCK {
         let step = TURNS_PER_BLOCK + index + 1;
-        let result = match run_turn(claim, RotationDirection::Clockwise, step).await {
+        let result = match run_turn(claim, observer, RotationDirection::Clockwise, step).await {
             Ok(result) => result,
             Err(outcome) => return outcome,
         };
         summary = summary.with_right_step(usize::from(index), result);
     }
 
-    enter_phase(claim, TurnsTestPhase::FinalBrakedRest).await;
-    #[cfg(feature = "telemetry_logs")]
-    let stopped = wait_with_yaw_log(claim, FINAL_BRAKED_REST_MS, "final_braked_rest", "final_resting").await;
-    #[cfg(not(feature = "telemetry_logs"))]
-    let stopped = claim.wait_or_stop(FINAL_BRAKED_REST_MS).await;
+    enter_phase(claim, observer, TurnsTestPhase::FinalBrakedRest).await;
+    let stopped = observer
+        .wait(claim, FINAL_BRAKED_REST_MS, "final_braked_rest", "final_resting")
+        .await;
     if stopped {
         return TurnsTestOutcome::Stopped;
     }
@@ -235,21 +202,21 @@ async fn run_turns_test(claim: &Claim) -> TurnsTestOutcome {
 /// completion returns the matching outcome instead of running the braked rest.
 async fn run_turn(
     claim: &Claim,
+    observer: &mut TurnsObserver,
     direction: RotationDirection,
     step: u8,
 ) -> Result<TurnsTestStepResult, TurnsTestOutcome> {
     if claim.is_stop_requested() {
         return Err(TurnsTestOutcome::Stopped);
     }
-    enter_phase(claim, TurnsTestPhase::turn(step)).await;
-    #[cfg(feature = "telemetry_logs")]
-    hold_rotation_imu(true);
+    enter_phase(claim, observer, TurnsTestPhase::turn(step)).await;
+    observer.turn_start();
 
     let completion = match submit(build_turn_queue(direction)).await {
         Ok(completion) => completion,
         Err(reason) => return Err(TurnsTestOutcome::Failed(reason)),
     };
-    let result = report_turn(step, &completion);
+    let result = report_turn(step, &completion, observer);
     match completion.status {
         CompletionStatus::Success => {}
         CompletionStatus::Cancelled => return Err(TurnsTestOutcome::Stopped),
@@ -259,8 +226,11 @@ async fn run_turn(
         return Err(TurnsTestOutcome::Stopped);
     }
 
-    enter_phase(claim, TurnsTestPhase::braked_rest(step)).await;
-    let braked_rest = match submit_braked_rest(step, build_braked_rest(BRAKED_REST_MS), result.final_yaw_deg).await {
+    enter_phase(claim, observer, TurnsTestPhase::braked_rest(step)).await;
+    let braked_rest = match observer
+        .braked_rest(step, build_braked_rest(BRAKED_REST_MS), result.final_yaw_deg)
+        .await
+    {
         Ok(completion) => completion,
         Err(reason) => return Err(TurnsTestOutcome::Failed(reason)),
     };
@@ -272,28 +242,16 @@ async fn run_turn(
     if claim.is_stop_requested() {
         return Err(TurnsTestOutcome::Stopped);
     }
-    // Baseline stops between turns so the next turn sees the normal DMP
-    // stop/restart boundary. The continuous A/B arm keeps one stream running
-    // through the pause and final braked rest; the final baseline turn does too.
-    #[cfg(all(feature = "telemetry_logs", not(feature = "telemetry_logs_dmp_continuous")))]
-    if step < TURNS_PER_BLOCK * 2 {
-        stop_yaw_stream().await;
-    }
+    observer.turn_finished(step).await;
 
     Ok(result)
 }
 
-/// Publish a phase to Activity, the live readout leaf and the optional telemetry
-/// log.
-async fn enter_phase(claim: &Claim, phase: TurnsTestPhase) {
+/// Publish a phase to Activity, the live readout leaf and the observer.
+async fn enter_phase(claim: &Claim, observer: &mut TurnsObserver, phase: TurnsTestPhase) {
     claim.phase(phase.label(), Some(phase.progress_percent())).await;
     drive_test_readout::publish_live(DriveTestReadout::TurnsTest(TurnsTestReadout::with_phase(phase))).await;
-    #[cfg(feature = "telemetry_logs")]
-    info!(
-        "turns: phase={=str} percent={=u8}",
-        phase.label(),
-        phase.progress_percent()
-    );
+    observer.phase(phase);
 }
 
 /// Build one turn's queue: the 90° rotation alone, so its telemetry is the
@@ -306,24 +264,6 @@ fn build_turn_queue(direction: RotationDirection) -> Result<DriveQueueBuilder, D
         motion: RotationMotion::Stationary { speed: TURN_SPEED },
     }))?;
     Ok(queue)
-}
-
-/// Submit the braked rest queue, logging braked rest and resting yaw under
-/// `telemetry_logs`.
-async fn submit_braked_rest(
-    step: u8,
-    queue: Result<DriveQueueBuilder, DriveQueueBuildError>,
-    final_yaw_deg: Option<f32>,
-) -> Result<DriveQueueCompletion, &'static str> {
-    #[cfg(feature = "telemetry_logs")]
-    {
-        submit_braked_rest_with_yaw_log(step, queue, final_yaw_deg).await
-    }
-    #[cfg(not(feature = "telemetry_logs"))]
-    {
-        let _ = (step, final_yaw_deg);
-        submit(queue).await
-    }
 }
 
 /// Map one turn's completion telemetry into the neutral panel step result.
@@ -364,7 +304,7 @@ const fn turn_step_result(completion: &DriveQueueCompletion) -> TurnsTestStepRes
 /// The summary carries target, achieved, signed error, duration and status in
 /// the neutral log line, plus the turn's anchored start and final yaw. The
 /// encoder travel and high-rate control detail stay behind `telemetry_logs`.
-fn report_turn(step_index: u8, completion: &DriveQueueCompletion) -> TurnsTestStepResult {
+fn report_turn(step_index: u8, completion: &DriveQueueCompletion, observer: &mut TurnsObserver) -> TurnsTestStepResult {
     let result = turn_step_result(completion);
     let summary = result.log_line();
     info!(
@@ -374,186 +314,13 @@ fn report_turn(step_index: u8, completion: &DriveQueueCompletion) -> TurnsTestSt
         result.final_yaw_deg,
         summary.as_str()
     );
-    #[cfg(feature = "telemetry_logs")]
-    {
-        let (left_counts, right_counts, left_revs, right_revs) =
-            completion
-                .last_step_completion
-                .as_ref()
-                .map_or((None, None, None, None), |step| {
-                    if let CompletionTelemetry::RotateExact {
-                        achieved_left_counts,
-                        achieved_right_counts,
-                        achieved_left_revs,
-                        achieved_right_revs,
-                        ..
-                    } = step.telemetry
-                    {
-                        (
-                            achieved_left_counts,
-                            achieved_right_counts,
-                            achieved_left_revs,
-                            achieved_right_revs,
-                        )
-                    } else {
-                        (None, None, None, None)
-                    }
-                });
-        info!(
-            "turns: step={=u8} left_counts={=?} right_counts={=?} left_revs={=?} right_revs={=?}",
-            step_index, left_counts, right_counts, left_revs, right_revs
-        );
-    }
+    observer.turn_reported(step_index, completion);
     if let Some(step_completion) = completion.last_step_completion.as_ref()
         && let CompletionStatus::Failed(reason) = step_completion.status
     {
         warn!("turns: step failed: {=str}", reason);
     }
     result
-}
-
-/// Submit the braked rest queue while observing the IMU yaw at a fixed cadence.
-#[cfg(feature = "telemetry_logs")]
-async fn submit_braked_rest_with_yaw_log(
-    step: u8,
-    queue: Result<DriveQueueBuilder, DriveQueueBuildError>,
-    final_yaw_deg: Option<f32>,
-) -> Result<DriveQueueCompletion, &'static str> {
-    log_turn_rest_yaw(step, "braked_rest", Instant::now().as_millis(), latest_yaw().await);
-    let mut braked_rest = core::pin::pin!(submit(queue));
-    loop {
-        match select(
-            braked_rest.as_mut(),
-            Timer::after(Duration::from_millis(YAW_LOG_INTERVAL_MS)),
-        )
-        .await
-        {
-            Either::First(result) => {
-                let yaw = latest_yaw().await;
-                log_turn_resting_yaw(step, Instant::now().as_millis(), yaw, final_yaw_deg);
-                return result;
-            }
-            Either::Second(()) => {
-                let yaw = latest_yaw().await;
-                log_turn_rest_yaw(step, "braked_rest", Instant::now().as_millis(), yaw);
-            }
-        }
-    }
-}
-
-/// Stop the telemetry yaw stream and wait for the IMU task to acknowledge.
-#[cfg(feature = "telemetry_logs")]
-async fn stop_yaw_stream() {
-    hold_rotation_imu(false);
-    imu::stop_imu_readings();
-    let deadline = Instant::now() + Duration::from_millis(YAW_STOP_WAIT_TIMEOUT_MS);
-    while IMU_READY.load(Ordering::Relaxed) && Instant::now() < deadline {
-        Timer::after(Duration::from_millis(1)).await;
-    }
-}
-
-/// The newest corrected orientation yaw and its acquisition time when the IMU
-/// stream is running.
-#[cfg(feature = "telemetry_logs")]
-async fn latest_yaw() -> Option<(f32, u64)> {
-    if !IMU_READY.load(Ordering::Relaxed) {
-        return None;
-    }
-    imu::get_latest_readings()
-        .await
-        .orientation
-        .map(|reading| (reading.value.yaw, reading.at_ms))
-}
-
-/// Split an optional yaw sample into defmt-friendly optional fields.
-#[cfg(feature = "telemetry_logs")]
-const fn yaw_fields(yaw: Option<(f32, u64)>) -> (Option<f32>, Option<u64>) {
-    match yaw {
-        Some((yaw_deg, sample_ms)) => (Some(yaw_deg), Some(sample_ms)),
-        None => (None, None),
-    }
-}
-
-/// Normalise a yaw delta to (−180, 180] degrees.
-#[cfg(feature = "telemetry_logs")]
-fn normalize_yaw_delta(deg: f32) -> f32 {
-    let d = deg % 360.0;
-    if d > 180.0 {
-        d - 360.0
-    } else if d < -180.0 {
-        d + 360.0
-    } else {
-        d
-    }
-}
-
-/// Log one per-turn rest yaw sample.
-#[cfg(feature = "telemetry_logs")]
-fn log_turn_rest_yaw(step: u8, phase: &'static str, now_ms: u64, yaw: Option<(f32, u64)>) {
-    let (yaw_deg, sample_ms) = yaw_fields(yaw);
-    info!(
-        "turns: rest_yaw step={=u8} phase={=str} now_ms={=u64} yaw={=?} sample_ms={=?}",
-        step, phase, now_ms, yaw_deg, sample_ms
-    );
-}
-
-/// Log the per-turn resting yaw and its delta from the turn's logged final yaw.
-#[cfg(feature = "telemetry_logs")]
-fn log_turn_resting_yaw(step: u8, now_ms: u64, yaw: Option<(f32, u64)>, final_yaw_deg: Option<f32>) {
-    let (yaw_deg, sample_ms) = yaw_fields(yaw);
-    let delta_deg = match (final_yaw_deg, yaw_deg) {
-        (Some(final_yaw), Some(resting_yaw)) => Some(normalize_yaw_delta(resting_yaw - final_yaw)),
-        _ => None,
-    };
-    info!(
-        "turns: rest_yaw step={=u8} phase=resting now_ms={=u64} yaw={=?} sample_ms={=?} final_yaw={=?} delta_deg={=?}",
-        step, now_ms, yaw_deg, sample_ms, final_yaw_deg, delta_deg
-    );
-}
-
-/// Log the DMP A/B mode, build identity and run metadata.
-#[cfg(feature = "telemetry_logs")]
-fn log_dmp_ab_metadata() {
-    info!(
-        "turns: dmp_ab mode={=str} version={=str} commit={=str} dirty={=bool} build_unix={=u32} started_ms={=u64} yaw_log_interval_ms={=u64}",
-        DMP_STREAM_MODE,
-        build_identity::VERSION,
-        build_identity::COMMIT_SHORT,
-        build_identity::dirty(),
-        build_identity::BUILD_UNIX,
-        Instant::now().as_millis(),
-        YAW_LOG_INTERVAL_MS,
-    );
-}
-
-/// Wait out a fixed phase while observing the IMU yaw at a fixed cadence.
-#[cfg(feature = "telemetry_logs")]
-async fn wait_with_yaw_log(claim: &Claim, duration_ms: u64, phase: &'static str, end_phase: &'static str) -> bool {
-    log_phase_yaw(phase, Instant::now().as_millis(), latest_yaw().await);
-    let mut wait = core::pin::pin!(claim.wait_or_stop(duration_ms));
-    loop {
-        match select(wait.as_mut(), Timer::after(Duration::from_millis(YAW_LOG_INTERVAL_MS))).await {
-            Either::First(stopped) => {
-                let yaw = latest_yaw().await;
-                log_phase_yaw(end_phase, Instant::now().as_millis(), yaw);
-                return stopped;
-            }
-            Either::Second(()) => {
-                let yaw = latest_yaw().await;
-                log_phase_yaw(phase, Instant::now().as_millis(), yaw);
-            }
-        }
-    }
-}
-
-/// Log one phase yaw sample.
-#[cfg(feature = "telemetry_logs")]
-fn log_phase_yaw(phase: &'static str, now_ms: u64, yaw: Option<(f32, u64)>) {
-    let (yaw_deg, sample_ms) = yaw_fields(yaw);
-    info!(
-        "turns: rest_yaw phase={=str} now_ms={=u64} yaw={=?} sample_ms={=?}",
-        phase, now_ms, yaw_deg, sample_ms
-    );
 }
 
 /// Log the final test outcome and the summary values on success.
