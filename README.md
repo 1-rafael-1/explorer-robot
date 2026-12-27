@@ -49,6 +49,15 @@ and room exploration.
 *Assembled robot: printed chassis and track pods, LiDAR, RGB LED, the touch
 panel running the Room Scan radar, and the hand-designed PCB v0.1 inside.*
 
+![Rear view: motor connectors and wiring, LiDAR mount and RGB LED](docs/images/assembled-robot-rear.jpg)
+
+*Rear view: the motor connectors and wiring, LiDAR mount and RGB LED.*
+
+![Touch panel showing the System Info menu](docs/images/assembled-robot-menu.jpg)
+
+*Touch panel: the System Info menu (Firmware, Power, Calibration, Runtime,
+Sensors).*
+
 ![CAD assembly of the tracked chassis with LiDAR and front panel](docs/images/assembly_view.png)
 
 *CAD assembly of the robot: tracked chassis, LiDAR and front panel. The assembled
