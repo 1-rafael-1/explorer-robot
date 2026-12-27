@@ -133,13 +133,17 @@ For the assembled robot, the operator path is
   `riscv32imc-unknown-none-elf` targets. There are no per-workspace toolchain
   files, so `rustup` applies the same pin inside `robot/`, `bridge/` and
   `remote/`.
-- **The robot follows Embassy master.** The root manifest's
-  `[patch.crates-io]` pins `embassy-rp` and its companion crates to one embassy
-  commit, updated as a set.
-- **The Bridge stays on the released `embassy-net` 0.9.1.** `esp-hal` 1.2.2,
-  `esp-radio` 1.0.0-beta.1 and `esp-rtos` 0.4.0 pin the released embassy crates,
-  whose `xarxa-driver` generation does not match embassy master's. The Bridge
-  moves once the Espressif crates ship the newer generation; the reasoning is in
+- **The robot follows a recent pinned Embassy commit.** The root manifest's
+  `[patch.crates-io]` points `embassy-rp` and its companion crates at one recent
+  embassy commit so the build is reproducible. I follow Embassy releases closely
+  and am watching for the next Espressif and Embassy releases; when they line up
+  I'll likely switch the robot back to released versions and move to the
+  then-current Rust toolchain.
+- **The Bridge is on released crates today.** `embassy-net` 0.9.1 (the
+  smoltcp-backed release), with `esp-hal` 1.2.2, `esp-radio` 1.0.0-beta.1 and
+  `esp-rtos` 0.4.0; nothing uses `xarxa` yet. I'm looking to migrate the Bridge
+  to the newer xarxa-based `embassy-net` once the matching Espressif release is
+  available; the reasoning is in
   [the Bridge dependency pin](docs/components/bridge.md#dependency-pin).
 - **No software is packaged.** There are no published binaries, OTA updates or
   installers; the repository's `0.1.0` release carries hardware design files only
@@ -188,12 +192,13 @@ What AI did **not** do:
 ## Author
 
 Built by Rafael Koch ([@1-rafael-1](https://github.com/1-rafael-1)) in spare
-time. By profession I work in ERP consulting and software development management
-(20+ years); my degree is in earth sciences. I'm an autodidact in electronics,
-embedded Rust and mechanical design, and use this project partly as a test bed
-for how I organise work professionally — the hobby feeds the job. I love this
-hobby because it has so many facets, and I rediscovered the joy of learning.
-Based in Germany. Contact: [rafael.koch@gmx.net](mailto:rafael.koch@gmx.net) or
+time. The project grew out of [simple-robot](https://github.com/1-rafael-1/simple-robot) —
+I got quite carried away, kept finding out more, and now even use it in part to test
+workflows and concepts for work: the hobby feeds the job. By profession I work
+in ERP consulting and software development management (20+ years); my degree is
+in earth sciences. I'm an autodidact in electronics, embedded Rust and mechanical
+design. I love this hobby because it has so many facets, and I rediscovered the
+joy of learning. Contact: [rafael.koch@gmx.net](mailto:rafael.koch@gmx.net) or
 GitHub issues.
 
 ## License
