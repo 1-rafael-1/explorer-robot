@@ -416,20 +416,20 @@ fn a_sign_flip_after_rest_reverses_the_next_correction_step() {
 
 #[test]
 fn motion_onset_is_the_minimum_trigger_for_a_step() {
-    // After the handoff rests at −9° (1° short), the step sees a −9.3° sample
-    // at 1 260 (rate 0.015°/ms) and a −9.55° sample at 1 280. Predicted Rest
-    // would already cross the target, but motion onset is below the 0.02°/ms
-    // threshold, so the step does not end on Predicted Rest; it stalls at its
-    // 1 390 stall deadline, brakes, and retries at 70 %. The retry sees a
-    // −9.97° sample at 1 610 (rate 0.021°/ms), reaches Predicted Rest, brakes,
-    // and rests at −10° to converge at 1 810.
+    // After the handoff rests at −9° (1° short), the step sees a −9.08° sample
+    // at 1 260 and a −9.16° sample at 1 280 (rate 0.004°/ms, below the
+    // 0.005°/ms threshold), so motion onset is not seen and the step does not
+    // end on Predicted Rest; it stalls at its 1 390 stall deadline, brakes, and
+    // retries at 70 %. The retry sees a −9.36° sample at 1 610 (rate
+    // 0.010°/ms, above the threshold), reaches Predicted Rest, brakes, and rests
+    // at −10° to converge at 1 810.
     let samples = &[
         (1_020, 0.0),
         (1_040, -2.0),
         (1_060, -9.0),
-        (1_260, -9.3),
-        (1_280, -9.55),
-        (1_600, -9.97),
+        (1_260, -9.08),
+        (1_280, -9.16),
+        (1_600, -9.36),
         (1_620, -10.0),
     ];
     let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);

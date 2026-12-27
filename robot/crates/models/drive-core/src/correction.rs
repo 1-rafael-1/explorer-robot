@@ -100,7 +100,9 @@ const POLL_INTERVAL_MS: u64 = 5;
 /// A step cannot end on Predicted Rest alone before this trigger is seen, so a
 /// predicted step that is too small cannot stall the controller; the per-step
 /// timeout remains the escape hatch.
-const MOTION_ONSET_RATE_DEG_PER_MS: f32 = 0.02;
+/// Tuning iteration from the observed short-step response (5 °/s); 20 °/s
+/// delayed onset during the motor's ~100 ms acceleration and overshot.
+const MOTION_ONSET_RATE_DEG_PER_MS: f32 = 0.005;
 /// Weight of a new observed response ratio in the adaptive response gain.
 const RESPONSE_GAIN_ALPHA: f32 = 0.5;
 /// Smallest adaptive response gain.

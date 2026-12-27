@@ -547,9 +547,9 @@ fn a_stalled_step_trace_carries_retry_effort_and_stall_state() {
         (1_020, 0.0),
         (1_040, -2.0),
         (1_060, -9.0),
-        (1_260, -9.3),
-        (1_280, -9.55),
-        (1_600, -9.97),
+        (1_260, -9.08),
+        (1_280, -9.16),
+        (1_600, -9.36),
         (1_620, -10.0),
     ];
     let mut intent = Intent::new(
@@ -595,8 +595,8 @@ fn a_stalled_step_trace_carries_retry_effort_and_stall_state() {
     assert_eq!(second.1.correction_effort, Some(70));
     assert_eq!(second.1.correction_retry, Some(1));
     assert_eq!(second.1.correction_stalled, Some(true));
-    // The low-rate samples moved the yaw 0.55° before the stall window braked.
-    assert_close(second.1.correction_rest_delta_deg.expect("a rest delta"), 0.55);
+    // The low-rate samples moved the yaw 0.16° before the stall window braked.
+    assert_close(second.1.correction_rest_delta_deg.expect("a rest delta"), 0.16);
 
     let reached = steps
         .iter()
@@ -611,5 +611,5 @@ fn a_stalled_step_trace_carries_retry_effort_and_stall_state() {
     let (last_action, last_trace) = steps.last().expect("a terminal step");
     assert_eq!(*last_action, IntentAction::Finished);
     assert_eq!(last_trace.step_outcome, Some(StepOutcome::Converged));
-    assert_close(last_trace.correction_rest_delta_deg.expect("a rest delta"), 0.45);
+    assert_close(last_trace.correction_rest_delta_deg.expect("a rest delta"), 0.84);
 }
