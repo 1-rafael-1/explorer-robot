@@ -1,5 +1,9 @@
 # explorer-robot
 
+![The assembled robot running Turns Test on the floor, then the Remote App showing the Room Scan LiDAR view](docs/images/hero.gif)
+
+*The assembled robot running **Turns Test** on the floor, then the Remote App showing the **Room Scan** LiDAR view.*
+
 A hand-built tracked robot: a 3D-printed chassis and track pods from my own CAD, a
 hand-designed RP2350B PCB (v0.1), Rust/Embassy firmware, an ESP32-C3 network bridge
 and a browser Remote App.
@@ -11,11 +15,6 @@ on hardwood, tiles and carpet. A 360° LiDAR, two VL53L1X rangefinders, an
 ICM-20948 IMU, an ST7789 touch panel and an RGB LED are mounted and working, and
 the network link works down to −79 dBm. The next milestone is collision control
 tuned for the LiDAR's position, then **Coast-and-Avoid**.
-
-![CAD assembly of the tracked chassis with LiDAR and front panel](docs/images/assembly_view.png)
-
-*CAD assembly of the robot: tracked chassis, LiDAR and front panel. The assembled
-robot follows this design.*
 
 ## Why this is different
 
@@ -43,7 +42,12 @@ robot follows this design.*
 **Coast-and-Avoid** running on the assembled robot; then **Attempt Straight Line**
 and room exploration.
 
-## PCB, bench and Remote App
+## Hardware, PCB and Remote App
+
+![CAD assembly of the tracked chassis with LiDAR and front panel](docs/images/assembly_view.png)
+
+*CAD assembly of the robot: tracked chassis, LiDAR and front panel. The assembled
+robot follows this design.*
 
 ![PCB v0.1 with connectors and wiring](docs/images/pcb-v0.1.jpg)
 
@@ -53,9 +57,10 @@ and room exploration.
 
 *Bench bring-up: PCB, panel, LiDAR, rangefinders, RGB LED and motors.*
 
-![Remote App showing a LiDAR room scan, robot pose and link status](docs/images/remote-app-room-scan.png)
+![Remote App showing the live Room Scan LiDAR view, robot pose and link status](docs/images/remote-app-room-scan.png)
 
-*Remote App showing a LiDAR room scan, robot pose and link status.*
+*Remote App showing the live LiDAR scan from **Room Scan**, robot pose and link
+status.*
 
 ## Run the assembled robot
 
