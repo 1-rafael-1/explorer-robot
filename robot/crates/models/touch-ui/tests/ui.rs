@@ -24,8 +24,8 @@ use touch_ui::{
     AllLegMax, AttitudeZeroSummary, BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, BuildIdentity,
     CalibrationSummary, CorrectedCheck, CorrectedMax, Correction, Direction, DirectionCalibrationSummary,
     DistanceCalibrationResult, DistanceCalibrationSummary, DmpBiasSummary, DmpCalibrationSnapshot, DmpCheckFail,
-    DmpCheckState, DmpHint, FloorState, HeaderStatus, Hit, InfoPage, InfoSection, Item, LinkAction,
-    MotorCalibrationSummary, Procedure, PromptAction, PromptView, ProtectionState, RangeStatusName,
+    DmpCheckState, DmpHint, FloorDropThresholds, FloorState, HeaderStatus, Hit, InfoPage, InfoSection, Item,
+    LinkAction, MotorCalibrationSummary, Procedure, PromptAction, PromptView, ProtectionState, RangeStatusName,
     RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, ResetCause, ResetFlags, ScreenEntry,
     SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS, TestLeg, Track,
     UNKNOWN, Ui,
@@ -3261,8 +3261,7 @@ const fn sample_rangefinder() -> RangefinderTestReadout {
         },
         pair: Some(ProtectionState::Degraded),
         floor_drop: Some(true),
-        front_threshold_mm: 70,
-        rear_threshold_mm: 45,
+        thresholds: FloorDropThresholds::new(70, 45),
     }
 }
 
@@ -3309,7 +3308,7 @@ fn the_rangefinder_readout_renders_both_sensor_columns_and_the_footer() {
 /// renders a clear `--` placeholder rather than a stale or zero value.
 #[test]
 fn a_missing_rangefinder_value_renders_a_placeholder() {
-    let waiting = RangefinderTestReadout::waiting(70, 45);
+    let waiting = RangefinderTestReadout::waiting(FloorDropThresholds::new(70, 45));
     let placeholders = ["St --", "Rng --", "Sts --", "Sig --", "Amb --", "Flr --", "Age --"];
 
     let cells = waiting.cells();
@@ -3327,7 +3326,7 @@ fn a_missing_rangefinder_value_renders_a_placeholder() {
             raw_status: Some(4),
             ..SensorReadout::empty()
         },
-        ..RangefinderTestReadout::waiting(70, 45)
+        ..RangefinderTestReadout::waiting(FloorDropThresholds::new(70, 45))
     };
     assert_eq!(partial.cells()[0][0].as_str(), "St --");
     assert_eq!(partial.cells()[0][1].as_str(), "Rng 300mm");
@@ -3339,7 +3338,7 @@ fn a_missing_rangefinder_value_renders_a_placeholder() {
             status: Some(RangeStatusName::NoWrapCheck),
             ..SensorReadout::empty()
         },
-        ..RangefinderTestReadout::waiting(70, 45)
+        ..RangefinderTestReadout::waiting(FloorDropThresholds::new(70, 45))
     };
     assert_eq!(no_raw.cells()[0][2].as_str(), "Sts --");
 }
@@ -3372,7 +3371,7 @@ fn the_range_status_names_match_the_vl53l1x_vocabulary() {
             raw_status: Some(7),
             ..SensorReadout::empty()
         },
-        ..RangefinderTestReadout::waiting(70, 45)
+        ..RangefinderTestReadout::waiting(FloorDropThresholds::new(70, 45))
     };
     assert_eq!(readout.cells()[0][2].as_str(), "Sts Sigma (7)");
 }
@@ -3411,7 +3410,7 @@ fn a_rangefinder_readout_redraws_only_when_a_displayed_value_changes() {
     assert!(!ui.set_status(changed_view));
 
     let retuned = RangefinderTestReadout {
-        rear_threshold_mm: 46,
+        thresholds: FloorDropThresholds::new(70, 46),
         ..sample
     };
     let retuned_view = view.with_readout(Readout::Rangefinder(retuned));

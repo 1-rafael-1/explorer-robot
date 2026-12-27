@@ -7,7 +7,10 @@
 
 use defmt::error;
 use embassy_executor::Spawner;
-use touch_ui::{FloorState as UiFloorState, ProtectionState, RangeStatusName, RangefinderTestReadout, SensorReadout};
+use touch_ui::{
+    FloorDropThresholds, FloorState as UiFloorState, ProtectionState, RangeStatusName, RangefinderTestReadout,
+    SensorReadout,
+};
 
 use crate::{
     system::state::{rangefinder as rangefinder_state, rangefinder_test},
@@ -46,12 +49,7 @@ async fn rangefinder_test_task(claim: Claim) {
 
     while !claim.wait_or_stop(PUBLISH_INTERVAL_MS).await {
         let readout = rangefinder_state::snapshot().await.map_or_else(
-            || {
-                RangefinderTestReadout::waiting(
-                    rangefinder::FRONT_DROP_THRESHOLD_MM,
-                    rangefinder::REAR_DROP_THRESHOLD_MM,
-                )
-            },
+            || RangefinderTestReadout::waiting(ui_thresholds(rangefinder::FloorDropThresholds::POLICY)),
             to_readout,
         );
         rangefinder_test::publish(readout).await;
@@ -69,9 +67,13 @@ const fn to_readout(snapshot: rangefinder_state::RangefinderTelemetry) -> Rangef
         rear: sensor_readout(snapshot.rear),
         pair: Some(pair_state(snapshot.pair)),
         floor_drop: Some(snapshot.floor_drop),
-        front_threshold_mm: snapshot.front_threshold_mm,
-        rear_threshold_mm: snapshot.rear_threshold_mm,
+        thresholds: ui_thresholds(snapshot.thresholds),
     }
+}
+
+/// Map the driver's per-sensor thresholds onto the panel's neutral pair.
+const fn ui_thresholds(thresholds: rangefinder::FloorDropThresholds) -> FloorDropThresholds {
+    FloorDropThresholds::new(thresholds.front_mm, thresholds.rear_mm)
 }
 
 /// Map one sensor's telemetry onto the panel's neutral per-sensor readout.

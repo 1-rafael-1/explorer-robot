@@ -153,6 +153,23 @@ enum Mode {
     Escape,
 }
 
+impl Mode {
+    /// Whether this drive has a distance target: a normal target or the escape.
+    const fn has_target(self) -> bool {
+        matches!(self, Self::Target | Self::Escape)
+    }
+
+    /// Whether this is a normal target-distance drive.
+    const fn is_target(self) -> bool {
+        matches!(self, Self::Target)
+    }
+
+    /// Whether this is the internal Floor-Drop Escape.
+    const fn is_escape(self) -> bool {
+        matches!(self, Self::Escape)
+    }
+}
+
 /// Where the step machine is between adapter actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -421,7 +438,7 @@ impl DistanceState {
     fn start(&mut self, obs: &Observation) -> Step {
         // Early exit for a target inside the completion tolerance: finish with
         // zero progress before any motor command.
-        if self.mode == Mode::Target && self.target_inner_revs <= TOLERANCE_REVS {
+        if self.mode.is_target() && self.target_inner_revs <= TOLERANCE_REVS {
             self.outcome = Some(DriveOutcome::Completed {
                 telemetry: CompletionTelemetry::DriveDistance {
                     achieved_left_revs: 0.0,
@@ -519,31 +536,30 @@ impl DistanceState {
 
         // Only a target drive and the escape can finish; only the target drive
         // ramps down near its target.
-        let base_speed = match self.mode {
-            Mode::Target | Mode::Escape => {
-                let remaining = (self.target_inner_revs - self.inner_progress()).max(0.0);
-                if remaining <= TOLERANCE_REVS {
-                    // The terminal observation's yaw is the controller's final
-                    // heading even though no further correction is commanded.
-                    self.drain_imu(obs.yaw);
-                    let telemetry = self.make_telemetry(now_ms);
-                    self.pending_outcome = Some(DriveOutcome::Completed { telemetry });
-                    self.phase = Phase::Stopping;
-                    let stop = if matches!(self.mode, Mode::Escape) {
-                        IntentAction::BrakeAll
-                    } else {
-                        IntentAction::SetTracks { left: 0, right: 0 }
-                    };
-                    return self.make_step(stop);
-                }
-                if matches!(self.mode, Mode::Escape) {
-                    self.base_speed.min(MAX_SPEED)
+        let base_speed = if self.mode.has_target() {
+            let remaining = (self.target_inner_revs - self.inner_progress()).max(0.0);
+            if remaining <= TOLERANCE_REVS {
+                // The terminal observation's yaw is the controller's final
+                // heading even though no further correction is commanded.
+                self.drain_imu(obs.yaw);
+                let telemetry = self.make_telemetry(now_ms);
+                self.pending_outcome = Some(DriveOutcome::Completed { telemetry });
+                self.phase = Phase::Stopping;
+                let stop = if self.mode.is_escape() {
+                    IntentAction::BrakeAll
                 } else {
-                    ramp_speed(self.base_speed, remaining)
-                }
+                    IntentAction::SetTracks { left: 0, right: 0 }
+                };
+                return self.make_step(stop);
             }
+            if self.mode.is_escape() {
+                self.base_speed.min(MAX_SPEED)
+            } else {
+                ramp_speed(self.base_speed, remaining)
+            }
+        } else {
             // No target: run at the commanded speed until an interrupt arrives.
-            Mode::Continuous => self.base_speed.min(MAX_SPEED),
+            self.base_speed.min(MAX_SPEED)
         };
 
         let latest_imu = self.drain_imu(obs.yaw);
@@ -687,8 +703,8 @@ impl DistanceState {
 
     /// Build the telemetry snapshot for a completion, failure or cancellation.
     const fn make_telemetry(&self, now_ms: u64) -> CompletionTelemetry {
-        match self.mode {
-            Mode::Target | Mode::Escape => CompletionTelemetry::DriveDistance {
+        if self.mode.has_target() {
+            CompletionTelemetry::DriveDistance {
                 achieved_left_revs: self.accumulated_left_revs,
                 achieved_right_revs: self.accumulated_right_revs,
                 achieved_left_counts: self.accumulated_left_counts,
@@ -698,8 +714,9 @@ impl DistanceState {
                 reference_yaw_deg: self.reference_yaw,
                 final_yaw_deg: self.last_yaw_deg,
                 duration_ms: now_ms.saturating_sub(self.started_at_ms),
-            },
-            Mode::Continuous => CompletionTelemetry::None,
+            }
+        } else {
+            CompletionTelemetry::None
         }
     }
 
@@ -725,7 +742,7 @@ impl DistanceState {
             fault,
             telemetry: self.make_telemetry(now_ms),
         };
-        if matches!(self.mode, Mode::Escape) {
+        if self.mode.is_escape() {
             self.pending_outcome = Some(outcome);
             self.phase = Phase::Stopping;
             return self.make_step(IntentAction::BrakeAll);
@@ -776,9 +793,10 @@ impl DistanceState {
                 DriveDistanceKind::CurveArc { .. } => None,
             },
             remaining_deg: 0.0,
-            remaining_revs: match self.mode {
-                Mode::Target | Mode::Escape => (self.target_inner_revs - self.inner_progress()).max(0.0),
-                Mode::Continuous => 0.0,
+            remaining_revs: if self.mode.has_target() {
+                (self.target_inner_revs - self.inner_progress()).max(0.0)
+            } else {
+                0.0
             },
             achieved_left_revs: self.accumulated_left_revs,
             achieved_right_revs: self.accumulated_right_revs,

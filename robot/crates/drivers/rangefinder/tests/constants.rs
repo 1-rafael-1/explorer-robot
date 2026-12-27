@@ -1,7 +1,7 @@
 //! Host-side tests that pin the documented constants.
 
 use rangefinder::{
-    CLEAR_SAMPLES, FRONT_DROP_THRESHOLD_MM, GATE_TIMEOUT_MS, INVALID_HOLD_MS, RANGING_PERIOD_MS,
+    CLEAR_SAMPLES, FRONT_DROP_THRESHOLD_MM, FloorDropThresholds, GATE_TIMEOUT_MS, INVALID_HOLD_MS, RANGING_PERIOD_MS,
     REAR_DROP_THRESHOLD_MM, RESET_ATTEMPTS, STALE_TIMEOUT_MS, TEST_PUBLISH_HZ, TIMING_BUDGET_US,
 };
 
@@ -17,4 +17,11 @@ fn constants_match_the_adr() {
     assert_eq!(RESET_ATTEMPTS, 3);
     assert_eq!(GATE_TIMEOUT_MS, 1_000);
     assert_eq!(TEST_PUBLISH_HZ, 10);
+}
+
+#[test]
+fn floor_drop_thresholds_policy_matches_the_adr() {
+    assert_eq!(FloorDropThresholds::POLICY, FloorDropThresholds::new(70, 45));
+    assert_eq!(FloorDropThresholds::POLICY.front_mm, FRONT_DROP_THRESHOLD_MM);
+    assert_eq!(FloorDropThresholds::POLICY.rear_mm, REAR_DROP_THRESHOLD_MM);
 }

@@ -226,3 +226,10 @@ pub(super) enum IntentTeardown {
     /// No teardown needed.
     None,
 }
+
+impl IntentTeardown {
+    /// Whether this is the Floor-Drop Escape braking teardown.
+    pub(super) const fn is_escape(self) -> bool {
+        matches!(self, Self::EscapeBrake)
+    }
+}

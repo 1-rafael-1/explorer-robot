@@ -184,6 +184,24 @@ impl SensorReadout {
     }
 }
 
+/// The per-sensor floor-drop thresholds shown in the readout footer, in
+/// millimetres.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FloorDropThresholds {
+    /// The front sensor's floor-drop threshold in millimetres.
+    pub front_mm: u16,
+    /// The rear sensor's floor-drop threshold in millimetres.
+    pub rear_mm: u16,
+}
+
+impl FloorDropThresholds {
+    /// Build a threshold pair from its front and rear values in millimetres.
+    #[must_use]
+    pub const fn new(front_mm: u16, rear_mm: u16) -> Self {
+        Self { front_mm, rear_mm }
+    }
+}
+
 /// The neutral Rangefinder Test Readout: both sensors, the pair state and the
 /// per-sensor thresholds the panel formats into columns.
 ///
@@ -201,24 +219,20 @@ pub struct RangefinderTestReadout {
     /// The aggregate floor state: `true` when either sensor sees a drop, or
     /// `None` before the first sample.
     pub floor_drop: Option<bool>,
-    /// The front floor-drop threshold in millimetres.
-    pub front_threshold_mm: u16,
-    /// The rear floor-drop threshold in millimetres.
-    pub rear_threshold_mm: u16,
+    /// The per-sensor floor-drop thresholds shown in the footer.
+    pub thresholds: FloorDropThresholds,
 }
 
 impl RangefinderTestReadout {
-    /// A readout with no samples yet and the given per-sensor floor-drop
-    /// thresholds.
+    /// A readout with no samples yet and the given floor-drop thresholds.
     #[must_use]
-    pub const fn waiting(front_threshold_mm: u16, rear_threshold_mm: u16) -> Self {
+    pub const fn waiting(thresholds: FloorDropThresholds) -> Self {
         Self {
             front: SensorReadout::empty(),
             rear: SensorReadout::empty(),
             pair: None,
             floor_drop: None,
-            front_threshold_mm,
-            rear_threshold_mm,
+            thresholds,
         }
     }
 
@@ -242,7 +256,7 @@ impl RangefinderTestReadout {
         let mut footer = TextBuf::new();
         footer.fill(format_args!(
             "Pair {pair}  Flr {floor}  TH F{} R{}",
-            self.front_threshold_mm, self.rear_threshold_mm
+            self.thresholds.front_mm, self.thresholds.rear_mm
         ));
         footer
     }

@@ -205,7 +205,7 @@ async fn abandon(end: SweepEnd, claim: &Claim) -> bool {
             claim.finish().await;
         }
         SweepEnd::Aborted(reason) => {
-            // The floor-drop EmergencyBrake (or the structural abort that took its
+            // The floor-drop `FloorDropBrake` (or the structural abort that took its
             // path) owns this stop: keep the brake latched and leave the drivers
             // enabled until the next activity manages them. The numbers go,
             // because the reason is the result.

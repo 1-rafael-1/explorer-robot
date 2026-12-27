@@ -485,7 +485,8 @@ The script builds with `--features bench_drive_sim`, flashes, resets, captures R
 `drive-sim:` lines and fails on the first `drive-sim: FAIL`.
 
 Each scenario is a worked example from the `drive-core` host tests: the same observation sequence,
-the same expected actions and the same terminal outcome. It covers the five intents, the fault paths
+the same expected actions and the same terminal outcome. It covers the five operator-facing
+intents (the internal Floor-Drop Escape is covered by `drive-core`'s host tests), the fault paths
 and the correction transitions. Each run logs one `drive-sim: <name> PASS` line per scenario; the
 final line is `drive-sim: PASS` or `drive-sim: FAIL scenario=<name>`.
 
@@ -633,8 +634,11 @@ recomputed with a different window or threshold if needed.
   motor driver disabled, encoder sampling stopped, no further pair step, and no
   `ProcedureFinished` event (no Result Report).
 - **Floor drop:** with the real gate armed, a drop aborts with
-  `detail=floor drop detected` and brakes. With covered sensors, a drop is an
-  environment issue; do not count it as a motor fault.
+  `detail=floor drop detected`, brakes with `FloorDropBrake`, and — while the
+  pair stays armed and the opposite sensor reads `Floor` — may follow with the
+  internal **Floor-Drop Escape**, one bounded 5 cm move away from the dropped
+  sensor. With covered sensors, a drop is an environment issue; do not count it
+  as a motor fault.
 - **Brake-after-fault:** the floor-drop path brakes and fails; verify on glass.
 
 ## 11. Cleanup checklist
@@ -670,7 +674,7 @@ stay. Before committing other changes:
   Missing in System Info, both measured after both runs, and Straight Drive's
   per-direction reported distance.
 - The live pair readout on glass.
-- The physical brake after a floor-drop.
+- The physical brake and bounded Floor-Drop Escape after a floor-drop.
 
 ## Known pitfalls from the 2026-11-21 pass
 

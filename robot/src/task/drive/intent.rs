@@ -89,7 +89,7 @@ pub(super) async fn apply_completion(
         });
 
     execute_intent_teardown(teardown).await;
-    if matches!(teardown, IntentTeardown::EscapeBrake) {
+    if teardown.is_escape() {
         crate::task::sensors::rangefinder::release_escape_hold();
     }
     send_completion(completion_requested, DriveCompletion { status, telemetry }).await;

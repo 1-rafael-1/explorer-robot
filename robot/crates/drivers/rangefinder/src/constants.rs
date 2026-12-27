@@ -3,13 +3,37 @@
 //! This is the floor-drop policy surface. The measurement-profile constants
 //! alias the `vl53l1x` driver so the sensor's inter-measurement period and the
 //! pair task's ticker cannot drift apart; the remaining values are the policy
-//! numbers recorded in ADR-0048.
+//! numbers recorded in ADR-0048 and ADR-0070.
 
 /// A valid front reading strictly above this distance means the floor is gone.
 pub const FRONT_DROP_THRESHOLD_MM: u16 = 70;
 
 /// A valid rear reading strictly above this distance means the floor is gone.
 pub const REAR_DROP_THRESHOLD_MM: u16 = 45;
+
+/// The per-sensor floor-drop thresholds in force.
+///
+/// The front and rear sensors have different mounting geometries, so each has
+/// its own threshold. [`Self::POLICY`] is the fixed 70 mm front / 45 mm rear
+/// policy from ADR-0070.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FloorDropThresholds {
+    /// Threshold for the front sensor, in millimetres.
+    pub front_mm: u16,
+    /// Threshold for the rear sensor, in millimetres.
+    pub rear_mm: u16,
+}
+
+impl FloorDropThresholds {
+    /// Build a threshold pair from its front and rear values in millimetres.
+    #[must_use]
+    pub const fn new(front_mm: u16, rear_mm: u16) -> Self {
+        Self { front_mm, rear_mm }
+    }
+
+    /// The fixed 70 mm front / 45 mm rear policy.
+    pub const POLICY: Self = Self::new(FRONT_DROP_THRESHOLD_MM, REAR_DROP_THRESHOLD_MM);
+}
 
 /// Inter-measurement period for continuous timed ranging.
 ///

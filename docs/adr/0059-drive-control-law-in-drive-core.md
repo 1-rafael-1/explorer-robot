@@ -1,5 +1,10 @@
 # The drive control law is a pure step model in `drive-core`
 
+> **Amended in part by [ADR-0070](0070-per-sensor-floor-drop-thresholds-readout-and-escape.md).**
+> The model now also owns a sixth, internal `FloorDropEscape` intent, not an
+> operator command and not queued. The "no ... floor-drop change" consequence
+> below was true when this decision landed; ADR-0070 later adds the escape.
+
 The drive intents' control law was only verifiable by driving the robot because it lived behind the
 async task, timers, sensor channels and motor commands. The decision is to move it into `drive-core`,
 a `no_std`, allocation-free, HAL-free model crate with one `Intent` type and one `step`, and to make
@@ -29,8 +34,9 @@ circumference. The pattern is ADR-0058's Bridge Radio Session.
 
 **Decision**
 
-`drive-core` owns the control law of all five intents behind one `step`; the drive task owns sensors,
-time, motor commands, queue, epoch, interrupts, completion, teardown and logging. `drive-geometry`
+`drive-core` owns the control law of all intents behind one `step` — the five operator-facing
+intents plus the internal `FloorDropEscape` (ADR-0070); the drive task owns sensors, time, motor
+commands, queue, epoch, interrupts, completion, teardown and logging. `drive-geometry`
 owns the two shared lengths. The model is the production path, not a shadow. The correction phase is
 isolated and provisional.
 
@@ -39,7 +45,8 @@ isolated and provisional.
 - The control law gains host tests; the drive task loses the law and keeps the wiring.
 - There is one implementation, not a model beside a firmware copy.
 - Track width and sprocket circumference have one home, shared with calibration and future odometry.
-- No wire, queue, epoch, sensor-lifecycle or floor-drop change.
+- No wire, queue, epoch, sensor-lifecycle or floor-drop change when this decision landed; ADR-0070
+  later adds the internal Floor-Drop Escape.
 - Real-motion parity is deferred to the assembled robot.
 
 The interface, parity ledger, test matrix, uncertainty ledger, landing steps and execution rule are

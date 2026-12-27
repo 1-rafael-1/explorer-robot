@@ -105,7 +105,9 @@ pub use embedded_graphics;
 pub use hit::{AttitudePromptAction, HeaderAction, Hit, LinkAction, PromptAction};
 pub use imu::{Euler, ImuHealth, ImuReadout, ImuReadoutKind, MagDiagnostics, Vector3};
 pub use info_page::{InfoPage, InfoRow, InfoRows, InfoSection, UNKNOWN};
-pub use rangefinder::{FloorState, ProtectionState, RangeStatusName, RangefinderTestReadout, SensorReadout};
+pub use rangefinder::{
+    FloorDropThresholds, FloorState, ProtectionState, RangeStatusName, RangefinderTestReadout, SensorReadout,
+};
 pub use screens::{
     AttitudePromptActions, Item, Procedure, PromptView, Readout, Screen, ScreenEntry, StatusView, Submenu, ValueFlow,
 };

@@ -126,11 +126,6 @@ impl ActiveIntent {
         }
     }
 
-    /// Returns true if this is the internal Floor-Drop Escape intent.
-    pub(super) const fn is_escape(&self) -> bool {
-        matches!(self, Self::FloorDropEscape { .. })
-    }
-
     /// Returns true if this intent requested a completion event.
     pub(super) const fn completion_requested(&self) -> bool {
         match self {

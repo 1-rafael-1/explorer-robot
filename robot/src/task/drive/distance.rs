@@ -158,6 +158,15 @@ pub(super) async fn init_escape(direction: EscapeDirection) -> ActiveIntent {
     ActiveIntent::FloorDropEscape { model, direction }
 }
 
+/// Parameters for the shared intent poll loop.
+struct PollParams {
+    /// Calibration path for the intent's track commands.
+    calibration: DriveCalibrationPath,
+    /// The Floor-Drop Escape direction whose ongoing interlock is rechecked;
+    /// `None` for a normal distance or continuous drive.
+    escape_direction: Option<EscapeDirection>,
+}
+
 /// Run an internal Floor-Drop Escape until it finishes, faults, loses its
 /// interlock or an interrupt preempts a wait.
 ///
@@ -167,34 +176,14 @@ pub(super) async fn init_escape(direction: EscapeDirection) -> ActiveIntent {
 /// calibration path and shares the distance controller's stall and
 /// encoder-timeout handling.
 pub(super) async fn run_escape_poll(model: &mut Intent, direction: EscapeDirection) -> IntentPoll {
-    let mut observation = build_observation().await;
-    let mut guard = ActionGuard::new();
-
-    loop {
-        if !escape_interlock(perception::floor_drop_status(), direction) {
-            return IntentPoll::Step(adapter::adapter_failure(model, ESCAPE_INTERLOCK_LABEL));
-        }
-
-        let step = model.step(&observation);
-        match step.action {
-            IntentAction::WaitUntil { deadline_ms } => {
-                guard.reset();
-                match adapter::wait_until(deadline_ms).await {
-                    Some(kind) => return IntentPoll::Interrupt(kind),
-                    None => observation = build_observation().await,
-                }
-            }
-            IntentAction::Finished => {
-                return IntentPoll::Step(adapter::terminal(model, OUTCOME_MISSING_LABEL));
-            }
-            action => {
-                adapter::execute_non_blocking(action, DriveCalibrationPath::Trimmed).await;
-                if !guard.record() {
-                    return IntentPoll::Step(adapter::adapter_failure(model, ACTION_LOOP_LABEL));
-                }
-            }
-        }
-    }
+    run_poll(
+        model,
+        PollParams {
+            calibration: DriveCalibrationPath::Trimmed,
+            escape_direction: Some(direction),
+        },
+    )
+    .await
 }
 
 /// Run the model until it finishes, fails or an interrupt preempts a wait.
@@ -202,6 +191,23 @@ pub(super) async fn run_escape_poll(model: &mut Intent, direction: EscapeDirecti
 /// `calibration` selects the calibration path for this intent's track commands;
 /// normal distance travel and continuous drive use `Trimmed`.
 pub(super) async fn run_distance_poll(model: &mut Intent, calibration: DriveCalibrationPath) -> IntentPoll {
+    run_poll(
+        model,
+        PollParams {
+            calibration,
+            escape_direction: None,
+        },
+    )
+    .await
+}
+
+/// Run the model until it finishes, faults, loses the escape interlock or an
+/// interrupt preempts a wait.
+///
+/// The escape rechecks its interlock before every step and does not emit the
+/// distance trace; a normal distance or continuous drive uses
+/// `params.calibration` and logs the distance trace.
+async fn run_poll(model: &mut Intent, params: PollParams) -> IntentPoll {
     // A distance drive starts from the first observation the sensors can give;
     // the model captures the heading reference or waits its 50 ms bound.
     let mut observation = build_observation().await;
@@ -210,10 +216,17 @@ pub(super) async fn run_distance_poll(model: &mut Intent, calibration: DriveCali
     let mut last_trace_logged_ms: Option<u64> = None;
 
     loop {
+        if let Some(direction) = params.escape_direction
+            && !escape_interlock(perception::floor_drop_status(), direction)
+        {
+            return IntentPoll::Step(adapter::adapter_failure(model, ESCAPE_INTERLOCK_LABEL));
+        }
+
         let step = model.step(&observation);
 
         #[cfg(feature = "telemetry_logs")]
-        if let Some(trace) = step.trace
+        if params.escape_direction.is_none()
+            && let Some(trace) = step.trace
             && last_trace_logged_ms.is_none_or(|last| observation.now_ms.saturating_sub(last) >= TRACE_LOG_INTERVAL_MS)
         {
             last_trace_logged_ms = Some(observation.now_ms);
@@ -243,7 +256,7 @@ pub(super) async fn run_distance_poll(model: &mut Intent, calibration: DriveCali
                 return IntentPoll::Step(adapter::terminal(model, OUTCOME_MISSING_LABEL));
             }
             action => {
-                adapter::execute_non_blocking(action, calibration).await;
+                adapter::execute_non_blocking(action, params.calibration).await;
                 if !guard.record() {
                     return IntentPoll::Step(adapter::adapter_failure(model, ACTION_LOOP_LABEL));
                 }

@@ -19,7 +19,8 @@
 //!
 //! Every leg is one closed-loop [`DriveQueueBuilder`] queue. The forward leg is a
 //! single [`DriveAction::DriveContinuous`] step that ends only on an interrupt: the
-//! obstacle and floor-drop behaviour handlers send `EmergencyBrake` on their edges.
+//! obstacle behaviour handler sends `EmergencyBrake` on its edge and the floor-drop
+//! handler sends `FloorDropBrake` on its edge.
 //! The avoidance manoeuvre is one queue of [`DriveAction::Brake`],
 //! [`DriveAction::DriveDistance`] and [`DriveAction::RotateExact`] steps, all
 //! abort-on-fail, so a failure on any step stops the rest.

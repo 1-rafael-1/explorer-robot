@@ -40,10 +40,10 @@ use embassy_time::{Duration, Instant, Ticker, Timer};
 use link_state::LinkPhase;
 use touch_ui::{
     AttitudeCalibrationSnapshot, AttitudePromptAction, BasicMotorReadout, BasicMotorSummary, DRAG_RENDER_MS,
-    DmpCalibrationSnapshot, Hit, ImuReadout, ImuReadoutKind, Item, Procedure, PromptAction, PromptView,
-    RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, Readout, ResetCause, ResetFlags, Screen,
-    ScreenEntry, SensorState, StatusView, StraightDriveReadout, StraightDriveSummary, SystemInfo, TICK_MS,
-    TurnsTestReadout, TurnsTestSummary, Ui, ValueFlow,
+    DmpCalibrationSnapshot, FloorDropThresholds, Hit, ImuReadout, ImuReadoutKind, Item, Procedure, PromptAction,
+    PromptView, RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, Readout, ResetCause,
+    ResetFlags, Screen, ScreenEntry, SensorState, StatusView, StraightDriveReadout, StraightDriveSummary, SystemInfo,
+    TICK_MS, TurnsTestReadout, TurnsTestSummary, Ui, ValueFlow,
 };
 
 use crate::{
@@ -848,12 +848,9 @@ fn status_view(snapshot: &Snapshot, readout: Option<Readout>) -> StatusView {
         |procedure| StatusView::for_procedure(procedure, body),
     );
     let view = match snapshot.procedure() {
-        Some(Procedure::RangefinderTest) => {
-            view.with_readout(readout.unwrap_or(Readout::Rangefinder(RangefinderTestReadout::waiting(
-                rangefinder::FRONT_DROP_THRESHOLD_MM,
-                rangefinder::REAR_DROP_THRESHOLD_MM,
-            ))))
-        }
+        Some(Procedure::RangefinderTest) => view.with_readout(readout.unwrap_or(Readout::Rangefinder(
+            RangefinderTestReadout::waiting(ui_floor_drop_thresholds()),
+        ))),
         Some(Procedure::BasicMotor) => match snapshot.stage {
             // A failed Basic Motor Test keeps its reason on the panel: a safety
             // stop is never hidden behind numbers.
@@ -915,6 +912,14 @@ fn status_view(snapshot: &Snapshot, readout: Option<Readout>) -> StatusView {
     } else {
         view
     }
+}
+
+/// The panel's neutral copy of the fixed floor-drop threshold policy.
+const fn ui_floor_drop_thresholds() -> FloorDropThresholds {
+    FloorDropThresholds::new(
+        rangefinder::FloorDropThresholds::POLICY.front_mm,
+        rangefinder::FloorDropThresholds::POLICY.rear_mm,
+    )
 }
 
 /// The body line a running screen shows for a snapshot.

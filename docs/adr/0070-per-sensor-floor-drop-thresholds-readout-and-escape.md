@@ -181,7 +181,8 @@ front/rear labelling are unchanged.
   to a standard stair riser, and retain more than 2× and 4× the flat-floor
   readings.
 - ADR-0048 and ADR-0049 carry superseded-in-part pointer notes to this ADR for
-  their shared-400 mm threshold statements.
+  their shared-400 mm threshold statements; ADR-0048's note also covers the
+  named readout, floor-drop brake cause and escape gate bypass.
 - The panel's **Rangefinder Test** names its columns `Front` and `Rear` and shows
   both thresholds in the footer, so the operator can tell which sensor is being
   read and what policy is in force. No Link Protocol, Remote App, Bridge or
@@ -196,14 +197,14 @@ front/rear labelling are unchanged.
   Protocol, Remote, Bridge or daemon version changes.
 - Manual stair verification uses `Straight Drive` forward and
   `Calibrate → Distance Rev` reverse with a catch: it checks that the
-  EmergencyBrake stops the robot, the **Floor-Drop Escape** moves it 5 cm away
+  `FloorDropBrake` stops the robot, the **Floor-Drop Escape** moves it 5 cm away
   from the dropped sensor, the panel shows the named columns and `TH F70 R45`,
   and no calibration is saved.
 
 **References**
 
 - [ADR-0026](0026-rangefinder-connectors-unswitched-3v3.md) — rangefinder connectors, power and GPIOs.
-- [ADR-0048](0048-vl53l0x-rangefinder-driver-and-lifecycle.md) — lifecycle, detector, gate and test mode (threshold superseded in part).
+- [ADR-0048](0048-vl53l0x-rangefinder-driver-and-lifecycle.md) — lifecycle, detector, gate and test mode (thresholds, brake cause, readout and escape gate bypass superseded in part).
 - [ADR-0049](0049-vl53l1x-async-driver.md) — VL53L1X driver (threshold values superseded in part).
 - [ADR-0051](0051-per-sensor-floor-drop-on-the-perception-stream.md) — per-sensor floor-drop bits on the Perception stream.
 - [ADR-0052](0052-scene-statuses-do-not-drive-recovery.md) — scene statuses do not drive recovery.

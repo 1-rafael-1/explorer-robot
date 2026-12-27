@@ -14,7 +14,7 @@
 //! state mutex is held.
 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
-use rangefinder::{FloorState, PairState, RangeDiagnostics, RangeStatus, SensorState};
+use rangefinder::{FloorDropThresholds, FloorState, PairState, RangeDiagnostics, RangeStatus, SensorState};
 
 /// One sensor's telemetry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,10 +49,8 @@ pub struct RangefinderTelemetry {
     pub pair: PairState,
     /// The aggregate floor-drop decision: the OR of the two sensor states.
     pub floor_drop: bool,
-    /// The distance above which a valid front reading means floor drop.
-    pub front_threshold_mm: u16,
-    /// The distance above which a valid rear reading means floor drop.
-    pub rear_threshold_mm: u16,
+    /// The per-sensor floor-drop thresholds in force.
+    pub thresholds: FloorDropThresholds,
 }
 
 /// The latest snapshot, or `None` before the first publish and after a clear.

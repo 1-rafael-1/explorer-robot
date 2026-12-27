@@ -1,5 +1,11 @@
 # Failsafe on link loss: a peer-silence deadman that stops only Remote-originated work
 
+> **Amended in part by [ADR-0070](0070-per-sensor-floor-drop-thresholds-readout-and-escape.md).**
+> The background sentence below records the original path where the obstacle and
+> floor-drop handlers both sent `EmergencyBrake`. The floor-drop handler now sends
+> `InterruptKind::FloorDropBrake`, distinct from `EmergencyBrake`; obstacle brakes
+> and the Deadman below remain `EmergencyBrake`. The deadman decision is unchanged.
+
 The Link Protocol (ADR-0030) gives the Remote a liveness lease but no authority, and ADR-0034 made
 authority exclusivity while deliberately leaving "what happens to motion when the link dies" open.
 Two situations now exist that did not before: work can be started from across the room, and the PC

@@ -351,10 +351,9 @@ impl DriveLoop {
             let completion_requested = intent.completion_requested();
             let teardown = intent.teardown();
             let telemetry = intent.cancellation_telemetry();
-            let was_escape = intent.is_escape();
 
             execute_intent_teardown(teardown).await;
-            if was_escape {
+            if teardown.is_escape() {
                 crate::task::sensors::rangefinder::release_escape_hold();
             }
             api::send_completion(
@@ -413,23 +412,21 @@ pub(super) async fn execute_intent_teardown(teardown: IntentTeardown) {
             #[cfg(not(feature = "telemetry_logs"))]
             lifecycle::stop_rotation_imu();
         }
-        IntentTeardown::DistanceImuAndMotors => {
+        IntentTeardown::DistanceImuAndMotors | IntentTeardown::EscapeBrake => {
             // Stop motors first (safety: covers failure paths where the controller
             // returned early without stopping motors, e.g. encoder timeout/stall).
-            motor_driver::send_motor_command(MotorCommand::SetTracks {
-                left_speed: 0,
-                right_speed: 0,
-                policy: TrackPolicy::TRIMMED,
-            })
-            .await;
-            motion::set_track_speeds(0, 0).await;
-            lifecycle::stop_encoder_sampling().await;
-            lifecycle::stop_distance_imu(&types::DriveDistanceKind::Straight { distance_cm: 0.0 });
-        }
-        IntentTeardown::EscapeBrake => {
-            // Short-brake first so the escape ends braked even when an operator
+            // The escape short-brakes so it ends braked even when an operator
             // Stop or Cancel interrupted it through the coast path.
-            motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
+            let stop_command = if teardown.is_escape() {
+                MotorCommand::BrakeAll
+            } else {
+                MotorCommand::SetTracks {
+                    left_speed: 0,
+                    right_speed: 0,
+                    policy: TrackPolicy::TRIMMED,
+                }
+            };
+            motor_driver::send_motor_command(stop_command).await;
             motion::set_track_speeds(0, 0).await;
             lifecycle::stop_encoder_sampling().await;
             lifecycle::stop_distance_imu(&types::DriveDistanceKind::Straight { distance_cm: 0.0 });

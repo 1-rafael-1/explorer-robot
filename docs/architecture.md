@@ -144,13 +144,16 @@ anyone may stop; there is no owner or takeover mode.
 `robot/src/task/drive/` owns motion. `send_drive_command` and `send_drive_interrupt` in `api.rs` are
 the two public entry points; `queue.rs` runs one drive queue at a time; `dispatch.rs` routes each
 command and constructs the active `drive-core` intent. `drive-core` is the `no_std`, HAL-free model
-that owns the control law of all five intents (rotation, distance, continuous, brake/coast and
-idle); the drive task is its adapter, supplying observations and executing its typed actions.
-`drive-geometry` owns the track width and sprocket circumference shared with calibration. An
-interrupt cancels the active intent, bumps the epoch and drains the queue, so stale queued commands
-cannot execute after it. The obstacle and floor-drop edges send `EmergencyBrake`, and the Deadman
-takes the same path for a Remote-originated claim ([ADR-0035](adr/0035-failsafe-deadman.md),
-[ADR-0059](adr/0059-drive-control-law-in-drive-core.md) /
+that owns the control law of every intent (rotation, distance, continuous, brake/coast, idle and
+the internal `FloorDropEscape`, which is not an operator command and not queued); the drive task is
+its adapter, supplying observations and executing its typed actions. `drive-geometry` owns the
+track width and sprocket circumference shared with calibration. An interrupt cancels the active
+intent, bumps the epoch and drains the queue, so stale queued commands cannot execute after it. The
+obstacle edge sends `EmergencyBrake`, the floor-drop edge sends `FloorDropBrake` (which can trigger
+the internal `FloorDropEscape`), and the Deadman takes the `EmergencyBrake` path for a
+Remote-originated claim ([ADR-0035](adr/0035-failsafe-deadman.md),
+[ADR-0059](adr/0059-drive-control-law-in-drive-core.md),
+[ADR-0070](adr/0070-per-sensor-floor-drop-thresholds-readout-and-escape.md) /
 [CONTEXT.md § Driving](../CONTEXT.md#driving)).
 
 ### Link side

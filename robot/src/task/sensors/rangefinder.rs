@@ -10,7 +10,8 @@
 //! or degraded pair refuses motion rather than driving blind.
 //!
 //! Disable on an explicit `Idle`/`Standby` or when an Activity ends. Do not
-//! disable on an `EmergencyBrake`: the pair stays armed and a drop stays visible.
+//! disable on an `EmergencyBrake` or `FloorDropBrake`: the pair stays armed and a
+//! drop stays visible.
 
 use core::{
     pin::pin,
@@ -29,8 +30,9 @@ use embassy_rp::{
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 use embassy_time::{Delay, Duration, Instant, Ticker, Timer};
 use rangefinder::{
-    FRONT_DROP_THRESHOLD_MM, FloorDropStatus, FloorState, GATE_TIMEOUT_MS, GateRefusal, PairState, RANGING_PERIOD_MS,
-    REAR_DROP_THRESHOLD_MM, Rangefinder, RangefinderReading, SensorLifecycle, SensorState, gate, pair_state,
+    FRONT_DROP_THRESHOLD_MM, FloorDropStatus, FloorDropThresholds, FloorState, GATE_TIMEOUT_MS, GateRefusal, PairState,
+    RANGING_PERIOD_MS, REAR_DROP_THRESHOLD_MM, Rangefinder, RangefinderReading, SensorLifecycle, SensorState, gate,
+    pair_state,
 };
 
 use crate::{
@@ -653,10 +655,9 @@ where
 async fn disarm(front_runtime: &mut SensorRuntime, rear_runtime: &mut SensorRuntime) {
     front_runtime.reset();
     rear_runtime.reset();
-    let status = runtime_status(front_runtime, rear_runtime, PairState::Off);
     set_pair_state(PairState::Off);
     crate::system::state::rangefinder::clear().await;
-    apply_floor_drops(perception::FloorDrops::new(false, false), status).await;
+    apply_floor_drops(perception::FloorDrops::new(false, false), disabled_status()).await;
 }
 
 /// Hold a latched failure until an explicit disable releases it.
@@ -666,11 +667,7 @@ async fn hold_failed() {
             RangefinderCommand::Disable => {
                 set_pair_state(PairState::Off);
                 crate::system::state::rangefinder::clear().await;
-                apply_floor_drops(
-                    perception::FloorDrops::new(false, false),
-                    FloorDropStatus::new(FloorState::Unknown, FloorState::Unknown, PairState::Off),
-                )
-                .await;
+                apply_floor_drops(perception::FloorDrops::new(false, false), disabled_status()).await;
                 return;
             }
             RangefinderCommand::Enable(request) => {
@@ -688,8 +685,7 @@ async fn publish(front: &SensorRuntime, rear: &SensorRuntime, pair: PairState, f
         rear: rear.telemetry(now),
         pair,
         floor_drop,
-        front_threshold_mm: FRONT_DROP_THRESHOLD_MM,
-        rear_threshold_mm: REAR_DROP_THRESHOLD_MM,
+        thresholds: FloorDropThresholds::POLICY,
     })
     .await;
 }
@@ -720,6 +716,11 @@ const fn runtime_drops(front: &SensorRuntime, rear: &SensorRuntime) -> perceptio
 /// The reported floor states and pair state for both sensors, in front/rear order.
 const fn runtime_status(front: &SensorRuntime, rear: &SensorRuntime, pair: PairState) -> FloorDropStatus {
     FloorDropStatus::new(front.lifecycle.floor(), rear.lifecycle.floor(), pair)
+}
+
+/// The floor-drop snapshot for a disabled pair with no active sensor decisions.
+const fn disabled_status() -> FloorDropStatus {
+    FloorDropStatus::new(FloorState::Unknown, FloorState::Unknown, PairState::Off)
 }
 
 /// The per-sensor floor-drop decisions for a recovery pass, in front/rear order.

@@ -1,5 +1,9 @@
 # Scene statuses do not drive rangefinder recovery
 
+> **Amended in part by [ADR-0070](0070-per-sensor-floor-drop-thresholds-readout-and-escape.md).**
+> The gate function is unchanged, but the internal Floor-Drop Escape bypasses the
+> drive pre-flight after its policy and opposite-sensor interlock pass.
+
 The VL53L1X reports why a measurement was not usable. ADR-0049 put `SigmaFail`,
 `WrapFail` and `XtalkFail` in the recovery set, so a sustained streak of any of
 them reset the sensor. A bench run showed the consequence: a `WrapFail` (raw 7,
