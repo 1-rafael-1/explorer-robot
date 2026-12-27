@@ -111,7 +111,7 @@ summary.
 The design files are under the repository's MIT licence
 ([ADR-0069](../docs/adr/0069-hardware-design-files-under-mit.md)); a release
 attaches the generated fabrication artifacts (gerbers and drill, BOM, print
-files, STEP) and no prebuilt firmware.
+files, STEP) and no prebuilt software binaries.
 
 ## Third-party material
 

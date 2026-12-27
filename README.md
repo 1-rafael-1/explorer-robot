@@ -15,7 +15,8 @@ precision over the 150 cm leg** and **under 0.5° turn precision**, measured by
 hand with tape and an external heading check on hardwood, tiles and carpet (the
 test procedure is in the [operator runbook](docs/operate.md)). A 360° COIN-D6
 LiDAR, two VL53L1X rangefinders, an ICM-20948 IMU, an ST7789 touch panel and an
-RGB LED are mounted and working, and the Wi-Fi link works down to −79 dBm. The
+RGB LED are mounted and working, and the Wi-Fi link was verified on two networks
+down to −79 dBm. The
 next milestone is collision control tuned for the LiDAR's position, then
 **Coast-and-Avoid** (drive forward until an obstacle is seen, back up and turn).
 
@@ -96,7 +97,8 @@ The hardware sources are in [`hardware/`](hardware/README.md): the SolidCraft CA
 the KiCad schematic and PCB, the `.3mf` print files under `hardware/cad/print files/`,
 the mechanical parts list and the [electronic BOM](hardware/eda/explorer-robot/production/bom.csv)
 (with LCSC part numbers). The `0.1.0` release gathers the generated fabrication
-files (gerbers and drill, BOM, print files, STEP).
+files (gerbers and drill, BOM/designator/position CSVs, board render, print
+files, STEP).
 
 The firmware is Rust only — there is no Arduino or MicroPython port — and the PCB
 is a hand-designed SMD board. The [hardware page](hardware/README.md) has the
@@ -164,15 +166,15 @@ For the assembled robot, the operator path is
   then-current Rust toolchain.
 - **The Bridge is on released crates today.** `embassy-net` 0.9.1 (the
   smoltcp-backed release), with `esp-hal` 1.2.2, `esp-radio` 1.0.0-beta.1 and
-  `esp-rtos` 0.4.0; nothing uses `xarxa` yet. I'm looking to migrate the Bridge
-  to the newer xarxa-based `embassy-net` once the matching Espressif release is
-  available; the reasoning is in
-  [the Bridge dependency pin](docs/components/bridge.md#dependency-pin).
-- **Firmware is source-only; hardware files are in the release.** There are no
-  published binaries, OTA updates or installers. Build from source: `probe-rs`
-  and SWD for the robot, `espflash` for the Bridge, `cargo` for the Remote. The
-  `0.1.0` release carries the hardware design files only
-  ([ADR-0069](docs/adr/0069-hardware-design-files-under-mit.md)).
+  `esp-rtos` 0.4.0. I'm looking to migrate the Bridge to the newer `embassy-net`
+  generation once the matching Espressif release is available; the reasoning is
+  in [the Bridge dependency pin](docs/components/bridge.md#dependency-pin).
+- **Firmware is source-only; the release has no prebuilt software binaries.**
+  There are no published binaries, OTA updates or installers. Build from source:
+  `probe-rs` and SWD for the robot, `espflash` for the Bridge, `cargo` for the
+  Remote. The `0.1.0` release attaches the hardware fabrication files
+  ([ADR-0069](docs/adr/0069-hardware-design-files-under-mit.md)); GitHub's source
+  archives cover the source.
 
 ## How this was built
 

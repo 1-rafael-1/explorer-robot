@@ -82,10 +82,11 @@ only. Working from the checkout instead:
 
 ## 4. Open the app and pair
 
-Open the printed URL. The app discovers the Bridge's **Discovery Beacon** on the
-LAN (UDP broadcast on port 9001) and connects over TCP port 9000 after the mutual
-HMAC-SHA256 preamble. The first connection asks for the **Pairing Token**: type
-the twelve characters from the panel's Link screen. The token is stored in the
+Open the printed URL. The Remote daemon discovers the Bridge's **Discovery
+Beacon** on the LAN (UDP broadcast on port 9001) and opens the TCP connection on
+port 9000 after the mutual HMAC-SHA256 preamble; the browser app connects to the
+daemon over `/ws`. The first connection asks for the **Pairing Token**: type the
+twelve characters from the panel's Link screen. The token is stored in the
 per-user config file and is never passed as a command-line flag; loopback needs
 no token. If no robot is found, check that the PC and the Bridge are on the same
 network and that the Bridge is not in AP-only Setup Mode; a manual `host:port`

@@ -14,7 +14,8 @@ is read-only telemetry; it is unacknowledged and does not renew the Session leas
 re-arm the Deadman (ADR-0042, ADR-0050).
 
 There is no packaged Bridge: no published binary, OTA update or installer; the
-repository's `0.1.0` release carries hardware design files only
+repository's `0.1.0` release attaches hardware fabrication files and has no
+prebuilt software binaries
 ([ADR-0069](../adr/0069-hardware-design-files-under-mit.md)). You build the image
 from source and write it over USB with `espflash`. The Wi-Fi credentials and
 Pairing Token are device state on the `bridge_data` partition, not repository
@@ -94,14 +95,13 @@ flash runner; the repository root does not.
 
 `esp-hal` 1.2.2, `esp-radio` 1.0.0-beta.1 and `esp-rtos` 0.4.0 are the released
 Espressif crates, and they pin the released embassy crates. That is deliberate:
-`embassy-net` stays on the released 0.9.1 (smoltcp-backed) version even though
-embassy master's `embassy-net` is xarxa-backed. `esp-radio` implements the
-crates.io `xarxa-driver` 0.1.0 API, while embassy master's `embassy-net` pins a
-git `xarxa-driver` with a different buffer-ownership and driver-trait API.
-Taking embassy master here would put two incompatible `xarxa-driver` crates in
-the graph, and the Wi-Fi `Interface` could not be handed to the stack. Revisit
-this once `esp-hal`/`esp-radio` ship the newer `xarxa-driver` generation; the
-robot workspace is already on embassy master.
+`embassy-net` stays on the released 0.9.1 (smoltcp-backed) version, while
+embassy master's `embassy-net` expects a newer networking-driver generation than
+the released `esp-radio` implements. Taking embassy master here would put two
+incompatible networking-driver versions in the graph, and the Wi-Fi `Interface`
+could not be handed to the stack. Revisit this once the Espressif crates ship
+the matching driver generation; the robot workspace is already on embassy
+master.
 
 ## Build and host tests
 
