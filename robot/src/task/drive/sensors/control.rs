@@ -20,6 +20,9 @@
 //! *receives* their output. Together they form the full sensor infrastructure
 //! used by the drive task.
 
+#[cfg(feature = "telemetry_logs")]
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::task::{
     drive::types,
     sensors::{
@@ -27,6 +30,27 @@ use crate::task::{
         imu::{self, DEFAULT_FUSION_MODE},
     },
 };
+
+/// Whether telemetry holds the rotation IMU stream across rotation teardown.
+///
+/// Default builds have no hold and always stop the rotation IMU on teardown.
+#[cfg(feature = "telemetry_logs")]
+static ROTATION_IMU_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Set whether the rotation IMU stays streaming across rotation teardown.
+///
+/// Used only under `telemetry_logs` by the Turns Test rest-yaw observer so one
+/// DMP session spans the turn and its Brake/Idle braked rest.
+#[cfg(feature = "telemetry_logs")]
+pub fn hold_rotation_imu(hold: bool) {
+    ROTATION_IMU_HELD.store(hold, Ordering::Relaxed);
+}
+
+/// Whether the rotation IMU is held across rotation teardown.
+#[cfg(feature = "telemetry_logs")]
+pub fn rotation_imu_held() -> bool {
+    ROTATION_IMU_HELD.load(Ordering::Relaxed)
+}
 
 /// Start IMU streaming for rotation intents.
 pub fn start_rotation_imu() {

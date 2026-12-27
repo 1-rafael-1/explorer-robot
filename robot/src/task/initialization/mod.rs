@@ -172,16 +172,28 @@ fn load_attitude_zero_calibration(data: Option<CalibrationDataKind>) {
     }
 }
 
-/// Report the distance calibration scale the flash task already published.
+/// Report the directional distance scales the flash task already published.
 ///
-/// The scale lives in the one Motor Calibration record, so the flash task read it
-/// with the record and published it to the calibration leaf. This function only
-/// names the phase: a measured scale loaded, or the nominal fallback is in force.
+/// Both scales live in the one Motor Calibration record, so the flash task read
+/// them with the record and published them to the calibration leaf. This function
+/// only names the phase: both direction scales and measured flags loaded, or the
+/// nominal fallback is in force.
 async fn load_distance_calibration(data: Option<CalibrationDataKind>) {
-    if let Some(CalibrationDataKind::Distance(counts_per_cm)) = data {
-        info!("Distance calibration loaded: counts_per_cm={}", counts_per_cm);
+    if let Some(CalibrationDataKind::Distance(scales)) = data {
+        info!(
+            "Distance calibration loaded: fwd={} (measured={}) trim_fwd={}, rev={} (measured={}) trim_rev={}",
+            scales.forward_counts_per_cm,
+            scales.forward_measured,
+            scales.forward_speed_trim,
+            scales.reverse_counts_per_cm,
+            scales.reverse_measured,
+            scales.reverse_speed_trim
+        );
+        if !(scales.forward_measured && scales.reverse_measured) {
+            publish_phase("Need calibration", None).await;
+        }
     } else {
-        info!("No distance calibration found - nominal scale in force");
+        info!("No distance calibration found - nominal scales in force");
         publish_phase("Need calibration", None).await;
     }
 }

@@ -33,12 +33,13 @@
 //!
 //! A sweep's command is chosen by [`SweepMode`]. The Motor Calibration and the
 //! Basic Motor Test's raw cycle use [`SweepMode::Raw`]
-//! ([`crate::task::motor_driver::MotorCommand::SetTracksRaw`]), so the calibration
+//! ([`MotorCommand::SetTracks`] with [`TrackPolicy::RAW`]), so the calibration
 //! measures the drivetrain rather than the curve it is about to replace. The
 //! Basic Motor Test's verification cycle uses [`SweepMode::Corrected`]
-//! ([`MotorCommand::SetTracks`]), so it measures the result the loaded curve
-//! actually produces. Both modes run the same schedule and the same engines; only
-//! the command differs.
+//! ([`MotorCommand::SetTracks`] with [`TrackPolicy::MOTOR_ONLY`]), so it measures
+//! the result the loaded curve actually produces with Direction Speed Trim
+//! skipped. Both modes run the same schedule and the same engines; only the
+//! command policy differs.
 //!
 //! A point's count is never read as an absolute-since-reset value: each engine
 //! reports its Measurement Window delta, and an invalid point carries its
@@ -55,7 +56,7 @@ use crate::{
     system::state::{activity, perception, power},
     task::{
         drive::{clear_encoder_measurement, get_latest_encoder_measurement},
-        motor_driver::{self, MotorCommand},
+        motor_driver::{self, MotorCommand, TrackPolicy},
         procedure::Claim,
         sensors::encoders::{self, EncoderCommand, EncoderMeasurement},
     },
@@ -92,9 +93,11 @@ pub const DIRECTIONS: [Direction; 2] = [Direction::Forward, Direction::Reverse];
 /// Which command a pair sweep issues at each Power Step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SweepMode {
-    /// Raw `SetTracksRaw`: measure the drivetrain with the curve bypassed.
+    /// `SetTracks` with [`TrackPolicy::RAW`]: measure the drivetrain with the
+    /// curve bypassed.
     Raw,
-    /// Curve-applied `SetTracks`: measure the corrected pair the robot drives.
+    /// `SetTracks` with [`TrackPolicy::MOTOR_ONLY`]: measure the corrected pair
+    /// without Direction Speed Trim.
     Corrected,
 }
 
@@ -451,16 +454,14 @@ where
             // condition the correction will be applied in.
             let signed = signed_speed(direction, power);
             (rail_volts, compensation) = rail_at_command();
-            let command = if mode.applies_curve() {
-                MotorCommand::SetTracks {
-                    left_speed: signed,
-                    right_speed: signed,
-                }
-            } else {
-                MotorCommand::SetTracksRaw {
-                    left_speed: signed,
-                    right_speed: signed,
-                }
+            let command = MotorCommand::SetTracks {
+                left_speed: signed,
+                right_speed: signed,
+                policy: if mode.applies_curve() {
+                    TrackPolicy::MOTOR_ONLY
+                } else {
+                    TrackPolicy::RAW
+                },
             };
             motor_driver::send_motor_command(command).await;
             let command_ms = now_ms();
@@ -495,7 +496,7 @@ where
     let right = result_or_no_window(&right);
     debug!(
         "sweep: {=str} {=u8}% L={=str} R={=str} rail={=bool}",
-        direction_label(direction),
+        direction.label(),
         power,
         result_label(left),
         result_label(right),
@@ -635,7 +636,8 @@ where
 /// for [`WARMUP_DWELL_MS`] × 20 ≈ 50 s, then runs a permanent ≈ 6 s step probe
 /// ([`WARMUP_PROBE_LOW_MS`] + [`WARMUP_PROBE_HIGH_MS`] in each direction), so the
 /// whole warm-up is ≈ 56 s. It is discarded: nothing here feeds the calibration or
-/// the test. It commands raw `SetTracksRaw` on purpose, so no curve is applied —
+/// the test. It commands `SetTracks` with [`TrackPolicy::RAW`] on purpose, so no
+/// curve is applied —
 /// the point is to load the drivetrain and exercise a 30 → 100 % same-sign step in
 /// both directions, not to hit a corrected speed. Each probe phase logs
 /// `motor-warmup: probe <direction> <power>%` so an AD3 capture can be aligned to
@@ -663,12 +665,13 @@ pub async fn run_warm_up(claim: Option<&Claim>, progress: SweepProgress) -> Swee
             }
 
             let signed = signed_speed(direction, power);
-            motor_driver::send_motor_command(MotorCommand::SetTracksRaw {
+            motor_driver::send_motor_command(MotorCommand::SetTracks {
                 left_speed: signed,
                 right_speed: signed,
+                policy: TrackPolicy::RAW,
             })
             .await;
-            info!("motor-warmup: {=str} {=u8}%", direction_label(direction), power);
+            info!("motor-warmup: {=str} {=u8}%", direction.label(), power);
 
             match claim {
                 Some(claim) => {
@@ -694,12 +697,13 @@ pub async fn run_warm_up(claim: Option<&Claim>, progress: SweepProgress) -> Swee
         }
 
         let signed = signed_speed(direction, power);
-        motor_driver::send_motor_command(MotorCommand::SetTracksRaw {
+        motor_driver::send_motor_command(MotorCommand::SetTracks {
             left_speed: signed,
             right_speed: signed,
+            policy: TrackPolicy::RAW,
         })
         .await;
-        info!("motor-warmup: probe {=str} {=u8}%", direction_label(direction), power);
+        info!("motor-warmup: probe {=str} {=u8}%", direction.label(), power);
 
         match claim {
             Some(claim) => {
@@ -743,7 +747,8 @@ fn rail_at_command() -> (Option<f32>, Option<f32>) {
 /// `power` percent.
 ///
 /// Both tracks are commanded at the same requested power, which is what makes
-/// the measured condition match the condition a corrected `SetTracks` runs in.
+/// the measured condition match the condition a corrected `SetTracks` with
+/// [`TrackPolicy::MOTOR_ONLY`] runs in.
 pub fn signed_speed(direction: Direction, power: u8) -> i8 {
     // The caller only ever passes one of the ten Power Steps, all at most 100 %.
     let magnitude = i8::try_from(power).unwrap_or(i8::MAX);
@@ -775,15 +780,6 @@ pub fn correction(curve: Option<&Curve>, track: Track, direction: Direction, pow
     curve
         .correction(track, direction, power)
         .map_or(Correction::Raw, |factor| Correction::Factor(per_mille(factor)))
-}
-
-/// The operator-facing direction name for the phase line and the bench log.
-#[must_use]
-pub const fn direction_label(direction: Direction) -> &'static str {
-    match direction {
-        Direction::Forward => "Forward",
-        Direction::Reverse => "Reverse",
-    }
 }
 
 /// Round a curve factor to per-mille for the readout's fixed-point cell.

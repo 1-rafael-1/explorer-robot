@@ -20,6 +20,7 @@ use link_state::{ControlOutcome, ControlReply, ControlStatus, LinkPhase, SSID_CA
 use crate::{
     basic_motor::{BasicMotorReadout, BasicMotorSummary, SUMMARY_TABLE_ROWS},
     buffer::{TEXT_BUF_LEN, TextBuf},
+    distance_cal::{DistanceCalibrationResult, REPORT_ROWS as DISTANCE_CALIBRATION_REPORT_ROWS},
     geometry::{
         BUTTON_BORDER_W, BUTTON_PAD, DIVIDER_H, FB_W, HEADER_H, LINK_INFO_ROWS, PANEL_BORDER, SCROLL_MIN_THUMB_H,
         SCROLL_W, basic_motor_label_rect, basic_motor_readout_area, basic_motor_summary_area,
@@ -27,9 +28,10 @@ use crate::{
         basic_motor_value_rect, footer_rect, header_status_rect, header_title_rect, info_page_area,
         info_page_label_rect, info_page_value_rect, link_action_rect, link_info_cell_rect, link_info_row_rect,
         link_result_line_rect, link_result_rect, list_view_height, nudge_minus_rect, nudge_plus_rect, panel_rect,
-        progress_bar_rect, prompt_instruction_rect, prompt_progress_rect, prompt_status_rect, rangefinder_column_rect,
-        rangefinder_footer_rect, readout_area, readout_rect, readout_row_rect, room_scan_caption_rect,
-        save_button_rect, scroll_track_rect, slider_thumb_rect, slider_track_rect,
+        progress_bar_rect, progress_readout_area, progress_readout_row_rect, prompt_instruction_rect,
+        prompt_progress_rect, prompt_status_rect, rangefinder_column_rect, rangefinder_footer_rect, readout_area,
+        readout_rect, readout_row_rect, room_scan_caption_rect, save_button_rect, scroll_track_rect, slider_thumb_rect,
+        slider_track_rect,
     },
     hit::{AttitudePromptAction, HeaderAction, Hit, LinkAction, PromptAction},
     imu::ImuReadout,
@@ -39,7 +41,14 @@ use crate::{
     rangefinder::RangefinderTestReadout,
     screens::{PromptView, Readout, StatusView, ValueFlow},
     sensor::SensorState,
+    straight_drive::{
+        LIVE_ROWS as STRAIGHT_DRIVE_LIVE_ROWS, REPORT_ROWS as STRAIGHT_DRIVE_REPORT_ROWS, StraightDriveReadout,
+        StraightDriveSummary,
+    },
     system_info::SystemInfo,
+    turns_test::{
+        LIVE_ROWS as TURNS_TEST_LIVE_ROWS, REPORT_ROWS as TURNS_TEST_REPORT_ROWS, TurnsTestReadout, TurnsTestSummary,
+    },
     ui::HeaderStatus,
 };
 
@@ -364,6 +373,11 @@ where
             Readout::Rangefinder(readout) => draw_rangefinder_readout(d, readout)?,
             Readout::BasicMotor(readout) => draw_basic_motor_readout(d, readout)?,
             Readout::BasicMotorSummary(summary) => draw_basic_motor_summary(d, summary)?,
+            Readout::StraightDrive(readout) => draw_row_readout(d, readout)?,
+            Readout::StraightDriveSummary(summary) => draw_row_readout(d, summary)?,
+            Readout::TurnsTest(readout) => draw_row_readout(d, readout)?,
+            Readout::TurnsTestSummary(summary) => draw_row_readout(d, summary)?,
+            Readout::DistanceCalibration(result) => draw_row_readout(d, result)?,
         }
     } else {
         // With a bar, the body sits in the space above it so the two cannot overlap.
@@ -564,17 +578,18 @@ where
     Ok(())
 }
 
-/// Draw the Basic Motor Test Result Report: the counts table, the correction
-/// table, the unjudged Floor/Spread line and the optional saved/not-saved footer,
-/// in the full readout area.
+/// Draw the Basic Motor Test Result Report in the full readout area.
 ///
-/// Each table row draws its label in the label column and its value cells in the
-/// columns after it; the two tables' headers and legs come from the summary
-/// model, so labels and `--` placeholders stay in one place. The row below the
-/// tables is the Floor/Spread line across the panel, and the last row is the
-/// footer a Motor Calibration adds. A summary without a footer leaves the last
-/// row blank. Drawing is clipped to the readout area, so a hostile over-long
-/// value cannot paint over the panel border.
+/// The report carries the counts table, the correction table, the unjudged
+/// Floor/Spread line and the corrected-verification or saved/not-saved footer
+/// lines. Each table row draws its label in the label column and its value cells
+/// in the columns after it; the two tables' headers and legs come from the
+/// summary model, so labels and `--` placeholders stay in one place. The row
+/// below the tables is the Floor/Spread line across the panel, and the last two
+/// rows are the `Corr max` / `All-leg max` footer (or a Motor Calibration's saved
+/// status). A summary without a footer leaves those rows blank. Drawing is
+/// clipped to the readout area, so a hostile over-long value cannot paint over
+/// the panel border.
 ///
 /// # Errors
 ///
@@ -613,6 +628,14 @@ where
             style,
         )?;
     }
+    if let Some(all_leg) = summary.all_leg_line() {
+        draw_readout_line(
+            &mut clipped,
+            basic_motor_summary_row_rect(SUMMARY_TABLE_ROWS + 2),
+            all_leg.as_str(),
+            style,
+        )?;
+    }
     Ok(())
 }
 
@@ -638,6 +661,115 @@ where
     Text::with_baseline(text, position, style, Baseline::Top)
         .draw(d)
         .map(|_| ())
+}
+
+/// The vertical band a row-block readout occupies.
+///
+/// Each band pairs its clipping rectangle with its row-placement rule, so a
+/// readout selects one band and cannot pair the progress band's clip with the
+/// full area's row rectangles.
+#[derive(Clone, Copy)]
+enum RowBand {
+    /// The full readout area, used by completed Result Reports.
+    Full,
+    /// The band above the progress bar, used by live readouts.
+    Progress,
+}
+
+impl RowBand {
+    /// The clipping rectangle this band occupies.
+    const fn area(self) -> Rectangle {
+        match self {
+            Self::Full => readout_area(),
+            Self::Progress => progress_readout_area(),
+        }
+    }
+
+    /// The rectangle row `index` of `rows` occupies in this band.
+    const fn row_rect(self, index: usize, rows: usize) -> Rectangle {
+        match self {
+            Self::Full => readout_row_rect(index, rows),
+            Self::Progress => progress_readout_row_rect(index, rows),
+        }
+    }
+}
+
+/// A model drawn as a fixed block of full-width rows by [`draw_row_readout`].
+trait RowReadout {
+    /// The band the rows occupy.
+    const BAND: RowBand;
+    /// The number of rows the model draws.
+    const ROWS: usize;
+    /// Formatted text for row `index`, in draw order.
+    fn row_text(&self, index: usize) -> TextBuf;
+}
+
+impl RowReadout for StraightDriveReadout {
+    const BAND: RowBand = RowBand::Progress;
+    const ROWS: usize = STRAIGHT_DRIVE_LIVE_ROWS;
+
+    fn row_text(&self, index: usize) -> TextBuf {
+        Self::row(self, index)
+    }
+}
+
+impl RowReadout for StraightDriveSummary {
+    const BAND: RowBand = RowBand::Full;
+    const ROWS: usize = STRAIGHT_DRIVE_REPORT_ROWS;
+
+    fn row_text(&self, index: usize) -> TextBuf {
+        Self::row(self, index)
+    }
+}
+
+impl RowReadout for DistanceCalibrationResult {
+    const BAND: RowBand = RowBand::Full;
+    const ROWS: usize = DISTANCE_CALIBRATION_REPORT_ROWS;
+
+    fn row_text(&self, index: usize) -> TextBuf {
+        Self::row(self, index)
+    }
+}
+
+impl RowReadout for TurnsTestReadout {
+    const BAND: RowBand = RowBand::Progress;
+    const ROWS: usize = TURNS_TEST_LIVE_ROWS;
+
+    fn row_text(&self, index: usize) -> TextBuf {
+        Self::row(self, index)
+    }
+}
+
+impl RowReadout for TurnsTestSummary {
+    const BAND: RowBand = RowBand::Full;
+    const ROWS: usize = TURNS_TEST_REPORT_ROWS;
+
+    fn row_text(&self, index: usize) -> TextBuf {
+        Self::row(self, index)
+    }
+}
+
+/// Draw a fixed block of full-width readout rows through one seam.
+///
+/// The band owns clipping and row placement, and this function owns the small
+/// font, the row loop and the text placement. The model supplies its row count
+/// and formatted text, so labels and values stay in the model while layout stays
+/// here.
+fn draw_row_readout<D, R>(d: &mut D, readout: &R) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+    R: RowReadout,
+{
+    let band = R::BAND;
+    let area = band.area();
+    let mut clipped = d.clipped(&area);
+    let style = MonoTextStyle::new(SMALL_FONT, TEXT);
+
+    for index in 0..R::ROWS {
+        let line = readout.row_text(index);
+        draw_readout_line(&mut clipped, band.row_rect(index, R::ROWS), line.as_str(), style)?;
+    }
+    Ok(())
 }
 
 /// Draw a System Info detail page: every row's label in the left column and its

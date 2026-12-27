@@ -10,7 +10,10 @@
 //! `embassy-*` crate and no `defmt`. The model never reads a clock, starts a
 //! sensor or commands a motor; every timestamp arrives with the observation.
 //! The `std` feature exists only to enable the host integration tests under
-//! `tests/`; the library never links `std`.
+//! `tests/`; the library never links `std`. The `bench` feature enables the pure
+//! schedule and measurement aggregation for the feature-gated yaw-step bench
+//! harness; `std` also compiles it for its host tests. Neither feature is on in
+//! the default firmware build.
 //!
 //! Units: every duration and timestamp is in milliseconds, every encoder count
 //! is the raw 16-bit hardware counter value, and every angle is in degrees.
@@ -23,14 +26,20 @@ mod correction;
 mod distance;
 mod idle;
 mod rotation;
+mod turn_frame;
+#[cfg(any(feature = "bench", feature = "std"))]
+pub mod yaw_bench;
+mod yaw_rate;
 
 // ── Drive vocabulary ──────────────────────────────────────────────────────────
 
-/// The resolved measured-or-nominal encoder scale a distance drive consumes.
+/// The resolved directional encoder scales a distance drive consumes.
 ///
-/// The adapter resolves it before constructing the intent, so the model never
-/// reads calibration state.
-pub use motor_cal::DistanceScale;
+/// The adapter resolves the pair before constructing the intent, and the model
+/// selects the travel direction's scale, so the model never reads calibration
+/// state.
+pub use motor_cal::{DirectionalDistanceScale, DistanceScale};
+pub use yaw_rate::{StopModel, YawRateEstimator, rate_toward_target};
 
 /// Drive direction for distance-based commands.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -105,12 +114,29 @@ pub enum CompletionTelemetry {
     None,
     /// Telemetry for `RotateExact`.
     RotateExact {
+        /// Anchored yaw at the start of the turn (degrees), if a sample anchored it.
+        start_yaw_deg: Option<f32>,
         /// IMU yaw at completion (degrees).
         final_yaw_deg: f32,
         /// Signed error (degrees): achieved - target.
         angle_error_deg: f32,
         /// Duration in milliseconds.
         duration_ms: u64,
+        /// Signed sprocket revolutions on the left track, using the commanded
+        /// track direction for the sign and its directional scale. `None` when no
+        /// encoder sample was observed (for example a build without encoder
+        /// sampling).
+        achieved_left_revs: Option<f32>,
+        /// Signed sprocket revolutions on the right track, using the commanded
+        /// track direction for the sign and its directional scale. `None` when no
+        /// encoder sample was observed.
+        achieved_right_revs: Option<f32>,
+        /// Signed encoder pulse counts accumulated on the left track. `None` when
+        /// no encoder sample was observed.
+        achieved_left_counts: Option<i32>,
+        /// Signed encoder pulse counts accumulated on the right track. `None` when
+        /// no encoder sample was observed.
+        achieved_right_counts: Option<i32>,
     },
     /// Telemetry for `DriveDistance`.
     DriveDistance {
@@ -126,6 +152,10 @@ pub enum CompletionTelemetry {
         target_left_revs: f32,
         /// Target revolutions (right track sprocket).
         target_right_revs: f32,
+        /// Heading reference captured at the start of the drive (degrees), if seen.
+        reference_yaw_deg: Option<f32>,
+        /// IMU yaw at completion, failure or cancellation (degrees), if seen.
+        final_yaw_deg: Option<f32>,
         /// Duration in milliseconds.
         duration_ms: u64,
     },
@@ -180,6 +210,18 @@ pub enum IntentAction {
         /// Right track speed.
         right: i8,
     },
+    /// Command a guard-bypassing **Correction Step** on both tracks (-100 to +100).
+    ///
+    /// Unlike [`SetTracks`](Self::SetTracks), the adapter routes this through the
+    /// dedicated correction-step motor command, which reaches the Motor Output
+    /// Stage's unshaped operation without a **Start Ramp**. Only Fine Correction
+    /// emits it.
+    CorrectionStep {
+        /// Left track speed.
+        left: i8,
+        /// Right track speed.
+        right: i8,
+    },
     /// Brake both tracks electrically.
     BrakeAll,
     /// Let both tracks freewheel.
@@ -228,7 +270,7 @@ pub enum DriveFault {
     RotationTimeout,
     /// The correction phase overshot the target more times than allowed.
     CorrectionLimit,
-    /// One correction iteration ran past its timeout.
+    /// The correction phase ran past its timeout or could not reach Braked Rest.
     CorrectionTimeout,
     /// Every correction iteration was used without reaching tolerance.
     CorrectionExhausted,
@@ -252,6 +294,9 @@ pub enum IntentParams {
         direction: RotationDirection,
         /// Whether the turn happens in place or while the tracks keep moving.
         motion: RotationMotion,
+        /// Directional Distance Scale used only to report accumulated track
+        /// travel in telemetry and trace; it does not affect the control law.
+        directional_distance_scale: DirectionalDistanceScale,
     },
     /// Drive a fixed distance, straight or along an arc.
     DriveDistance {
@@ -261,8 +306,9 @@ pub enum IntentParams {
         direction: DriveDirection,
         /// Target speed magnitude (0-100).
         speed: u8,
-        /// The resolved measured-or-nominal encoder scale.
-        scale: DistanceScale,
+        /// The resolved directional encoder scales; the travel direction's
+        /// scale is used for both target and reported distance.
+        scale: DirectionalDistanceScale,
     },
     /// Drive at a speed and hold a heading until interrupted.
     ///
@@ -289,6 +335,37 @@ pub enum IntentParams {
     },
 }
 
+/// Where a stationary `RotateExact` is between its two control layers.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum HandoffState {
+    /// The coarse main phase before the Undershoot Handoff.
+    Main,
+    /// Fine Correction after the Undershoot Handoff.
+    FineCorrection,
+}
+
+/// The outcome or current detail of a Fine Correction step.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum StepOutcome {
+    /// A Correction Step is running.
+    Running,
+    /// The step ended because Predicted Rest reached the step's heading target.
+    PredictedRestReached,
+    /// The step ended after crossing the target (an overshoot).
+    Overshoot,
+    /// The step ended on its per-step timeout.
+    Timeout,
+    /// The step failed to break away inside the stall window and was braked for
+    /// a retry.
+    Stalled,
+    /// Braked Rest confirmed convergence inside the tolerance.
+    Converged,
+    /// Braked Rest left a remaining error or the correction failed.
+    Unconverged,
+    /// The correction used its whole iteration budget.
+    Exhausted,
+}
+
 /// A minimal, feature-gated snapshot of the decision behind one [`Step`].
 ///
 /// The model never logs: when the `trace` feature is on it fills this in and the
@@ -302,12 +379,45 @@ pub struct Trace {
     pub target_yaw_deg: Option<f32>,
     /// Signed remaining angle to the target, in degrees.
     pub remaining_deg: f32,
-    /// Left track speed when the action is `SetTracks`.
+    /// Remaining distance to the target, in sprocket revolutions (distance intents).
+    pub remaining_revs: f32,
+    /// Achieved revolutions (left track sprocket), for distance intents.
+    pub achieved_left_revs: f32,
+    /// Achieved revolutions (right track sprocket), for distance intents.
+    pub achieved_right_revs: f32,
+    /// Signed heading error versus the reference yaw, in degrees, when available.
+    pub heading_error_deg: Option<f32>,
+    /// Left track speed when the action carries track speeds (`SetTracks` or
+    /// `CorrectionStep`).
     pub left: Option<i8>,
-    /// Right track speed when the action is `SetTracks`.
+    /// Right track speed when the action carries track speeds (`SetTracks` or
+    /// `CorrectionStep`).
     pub right: Option<i8>,
     /// Absolute deadline when the action is `WaitUntil`.
     pub deadline_ms: Option<u64>,
+    /// Filtered absolute yaw rate in degrees per millisecond, when available.
+    pub yaw_rate_deg_per_ms: Option<f32>,
+    /// Absolute yaw the robot is predicted to rest at if it brakes now.
+    pub predicted_rest_yaw_deg: Option<f32>,
+    /// Stationary rotation phase: main or Fine Correction; `None` otherwise.
+    pub handoff_state: Option<HandoffState>,
+    /// Zero-based index of the current or latest Correction Step.
+    pub correction_step: Option<u8>,
+    /// The current or latest Correction Step outcome/detail.
+    pub step_outcome: Option<StepOutcome>,
+    /// Latest measured Correction Step rest delta in the step's direction, in
+    /// degrees.
+    pub correction_rest_delta_deg: Option<f32>,
+    /// Adaptive heading target for the current or next Correction Step, in
+    /// degrees.
+    pub correction_step_target_yaw_deg: Option<f32>,
+    /// Current Correction Step effort (0-100 %).
+    pub correction_effort: Option<u8>,
+    /// Stalled-step retries used on the current Correction Step.
+    pub correction_retry: Option<u8>,
+    /// Whether the current or latest Correction Step has stalled and not yet
+    /// broken away.
+    pub correction_stalled: Option<bool>,
 }
 
 /// The result of one [`Intent::step`] call.
@@ -331,6 +441,10 @@ pub struct Intent {
 }
 
 /// The private intent states.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one long-lived intent owns its fixed inline state; the no-alloc model cannot box it"
+)]
 enum IntentState {
     /// A precise rotation turn.
     RotateExact(rotation::RotationState),
@@ -356,7 +470,14 @@ impl Intent {
                 degrees,
                 direction,
                 motion,
-            } => IntentState::RotateExact(rotation::RotationState::new(degrees, direction, motion, now_ms)),
+                directional_distance_scale,
+            } => IntentState::RotateExact(rotation::RotationState::new(
+                degrees,
+                direction,
+                motion,
+                directional_distance_scale,
+                now_ms,
+            )),
             IntentParams::DriveDistance {
                 kind,
                 direction,

@@ -30,7 +30,7 @@ rounds the compensated duty once to the nearest per-mille for
 showed the 30 % / 40 % residual was a cold-state (thermal/friction) effect, not
 the rounding floor.
 
-**Status:** accepted. Partly supersedes ADR-0054 (the measurement condition and the correction model) and ADR-0055 (the cycle length and the live readout). Extended by ADR-0057: the Basic Motor Test runs two curve-applied verification cycles after its raw cycle and reports the worst Track Divergence; the raw calibration and the stored curve are unchanged.
+**Status:** accepted. Partly supersedes ADR-0054 (the measurement condition and the correction model) and ADR-0055 (the cycle length and the live readout). Extended by ADR-0057: the Basic Motor Test runs two curve-applied verification cycles after its raw cycle and reports the worst Track Divergence; the raw calibration and the stored curve are unchanged. Partly superseded by ADR-0066: Target Speed is common across all four Test Legs in bench encoder speed, the record format advances to version 5, and version 4 is rejected rather than migrated.
 
 **Considered Options**
 
@@ -57,8 +57,9 @@ the rounding floor.
   pair: both tracks are commanded at the same requested power and both encoder
   counts are taken over the same **Measurement Window**.
 - The calibration sweep commands raw `SetTracksRaw`, so it measures the drivetrain,
-  not the curve it is about to replace. Normal driving and the bench regression
-  apply the curve through `SetTracks`.
+  not the curve it is about to replace. Normal driving applies the curve through
+  `SetTracks`, and the bench regression applies it through the motor-only
+  `SetTracksMotorOnly`.
 - A cycle is 2 directions × 10 Power Steps = 20 pair steps. The four **Test Legs**
   are still reported, two at a time; the Result Report summary remains per Test
   Leg.

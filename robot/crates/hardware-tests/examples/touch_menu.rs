@@ -452,7 +452,7 @@ const FIRMWARE_ROWS: [(&str, &str); 9] = [
     ("Robot commit", "5b9555ae"),
     ("Robot state", "clean"),
     ("Robot built", "1764936000"),
-    ("Link ver", "2.2"),
+    ("Link ver", "2.3"),
     ("Bridge ver", "0.2.0"),
     ("Bridge commit", "3f2a1c9d"),
     ("Bridge state", "clean"),
@@ -521,7 +521,7 @@ const RUNTIME_ROWS: [(&str, &str); 5] = [
     ("Reset cause", "Power-on"),
     ("Version", "0.2.0"),
     ("Commit", "5b9555ae"),
-    ("Link ver", "2.2"),
+    ("Link ver", "2.3"),
 ];
 
 /// Dummy Sensors rows (5): `LiDAR`, the rangefinder pair and each sensor, and `IMU`.

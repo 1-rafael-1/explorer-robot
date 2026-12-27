@@ -33,6 +33,8 @@
 //!   row formatting the panel draws.
 //! - [`rangefinder`] holds the neutral Rangefinder Test Readout the firmware
 //!   maps onto and the two-column formatting the panel draws.
+//! - [`turns_test`] holds the neutral Turns Test readout and Result Report the
+//!   firmware maps onto and the row and per-step log formatting the panel draws.
 //! - [`dmp_cal`] holds the neutral DMP Compass Calibration snapshot the firmware
 //!   maps onto, its status line, and the Prompt view it builds.
 //! - [`attitude_cal`] holds the neutral Attitude Zero Calibration snapshot the
@@ -70,7 +72,9 @@ pub mod attitude_cal;
 pub mod basic_motor;
 pub mod buffer;
 pub mod calibration;
+pub mod distance_cal;
 pub mod dmp_cal;
+mod format;
 pub mod geometry;
 pub mod hit;
 pub mod imu;
@@ -80,19 +84,22 @@ pub mod radar;
 pub mod rangefinder;
 pub mod screens;
 pub mod sensor;
+pub mod straight_drive;
 pub mod system_info;
+pub mod turns_test;
 pub mod ui;
 pub mod widgets;
 
 pub use attitude_cal::{AttitudeCalibrationSnapshot, AttitudeCalibrationState, AttitudeFailure};
 pub use basic_motor::{
-    BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, CorrectedCheck, CorrectedMax, Correction,
-    Direction, StepIndex, SummaryRow, SummaryStatus, TestLeg, Track,
+    AllLegMax, BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, CorrectedCheck, CorrectedMax,
+    Correction, Direction, StepIndex, SummaryRow, SummaryStatus, TestLeg, Track,
 };
 pub use calibration::{
-    AttitudeZeroSummary, CALIBRATION_LEGS, CALIBRATION_POINTS, CalibrationSummary, DistanceCalibrationSummary,
-    DmpBiasSummary, MotorCalibrationSummary,
+    AttitudeZeroSummary, CALIBRATION_LEGS, CALIBRATION_POINTS, CalibrationSummary, DirectionCalibrationSummary,
+    DistanceCalibrationSummary, DmpBiasSummary, MotorCalibrationSummary,
 };
+pub use distance_cal::{DistanceCalibrationResult, REPORT_ROWS as DISTANCE_CALIBRATION_REPORT_ROWS};
 pub use dmp_cal::{DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint};
 pub use embedded_graphics;
 pub use hit::{AttitudePromptAction, HeaderAction, Hit, LinkAction, PromptAction};
@@ -103,8 +110,13 @@ pub use screens::{
     AttitudePromptActions, Item, Procedure, PromptView, Readout, Screen, ScreenEntry, StatusView, Submenu, ValueFlow,
 };
 pub use sensor::SensorState;
+pub use straight_drive::{StraightDriveLegResult, StraightDrivePhase, StraightDriveReadout, StraightDriveSummary};
 pub use system_info::{
     BuildIdentity, CalibrationStatus, RangefinderPairSummary, RangefinderSensorSummary, ResetCause, ResetFlags,
     SystemInfo,
+};
+pub use turns_test::{
+    TurnsTestBlockResult, TurnsTestDirection, TurnsTestPhase, TurnsTestReadout, TurnsTestStatus, TurnsTestStepResult,
+    TurnsTestSummary,
 };
 pub use ui::{DRAG_RENDER_MS, HeaderStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS, TICK_MS, Ui};

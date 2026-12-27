@@ -165,3 +165,94 @@ fn a_delayed_advance_does_not_overshoot_the_target() {
     assert_eq!(stage.set_targets(100, 0), ZERO);
     assert_eq!(stage.advance(1_000), pair(duty(100), duty(0)));
 }
+
+#[test]
+fn correction_step_applies_the_requested_duty_immediately() {
+    let mut stage = MotorOutputStage::new();
+
+    // From rest: the requested duty lands on the next returned output with no
+    // advance tick, unlike the guarded start.
+    assert_eq!(stage.correction_step(60, -60), pair(duty(60), duty(-60)));
+    // Later ticks keep the applied duty.
+    assert_eq!(stage.advance(5), pair(duty(60), duty(-60)));
+    assert_eq!(stage.advance(MAX_RAMP_STEP_MS), pair(duty(60), duty(-60)));
+
+    // The correction duty is the new applied duty: an ordinary same-sign
+    // increase ramps on from it, not from zero.
+    assert_eq!(stage.set_targets(100, -100), pair(duty(60), duty(-60)));
+    assert_eq!(stage.advance(10), pair(duty(100), duty(-100)));
+}
+
+#[test]
+fn a_zero_correction_step_stops_at_zero_duty() {
+    let mut stage = MotorOutputStage::new();
+    assert_eq!(stage.correction_step(60, -60), pair(duty(60), duty(-60)));
+
+    assert_eq!(stage.correction_step(0, 0), ZERO);
+    assert_eq!(stage.advance(MAX_RAMP_STEP_MS), ZERO);
+
+    // A one-sided zero coasts only that track.
+    assert_eq!(stage.correction_step(60, -60), pair(duty(60), duty(-60)));
+    assert_eq!(stage.correction_step(0, -60), pair(duty(0), duty(-60)));
+}
+
+#[test]
+fn a_correction_step_clears_a_latched_stop() {
+    for kind in [StopKind::Brake, StopKind::Coast] {
+        let mut stage = MotorOutputStage::new();
+        stage.set_targets(100, 100);
+        stage.advance(25);
+        let stopped = stage.stop(kind);
+        assert_eq!(stage.advance(5), stopped);
+
+        // The correction step clears the latch and applies its duty at once.
+        assert_eq!(stage.correction_step(60, -60), pair(duty(60), duty(-60)));
+        assert_eq!(stage.advance(5), pair(duty(60), duty(-60)));
+    }
+}
+
+#[test]
+fn a_stop_after_a_correction_step_latches_and_ordinary_targets_ramp_from_zero() {
+    let mut stage = MotorOutputStage::new();
+    assert_eq!(stage.correction_step(60, -60), pair(duty(60), duty(-60)));
+
+    let braked = stage.stop(StopKind::Brake);
+    assert_eq!(braked, pair(TrackOutput::Brake, TrackOutput::Brake));
+    assert_eq!(stage.advance(1_000), braked);
+
+    let coasted = stage.stop(StopKind::Coast);
+    assert_eq!(coasted, ZERO);
+    assert_eq!(stage.advance(1_000), ZERO);
+
+    // An ordinary command clears the latch and starts a fresh guarded ramp
+    // from zero, not from the stale correction duty.
+    assert_eq!(stage.set_targets(100, 100), ZERO);
+    assert_eq!(stage.advance(10), pair(duty(40), duty(40)));
+}
+
+#[test]
+fn an_ordinary_reversal_after_a_correction_step_still_brakes_holds_and_ramps() {
+    let mut stage = MotorOutputStage::new();
+    assert_eq!(stage.correction_step(60, -60), pair(duty(60), duty(-60)));
+
+    // The left track reverses; the right track keeps its duty. The 120 ms hold
+    // spans the stage's 50 ms per-step advance clamp.
+    assert_eq!(stage.set_targets(-60, -60), pair(TrackOutput::Brake, duty(-60)));
+    assert_eq!(stage.advance(50), pair(TrackOutput::Brake, duty(-60)));
+    assert_eq!(stage.advance(50), pair(TrackOutput::Brake, duty(-60)));
+    assert_eq!(stage.advance(20), pair(TrackOutput::Brake, duty(-60)));
+    assert_eq!(stage.advance(5), pair(duty(-20), duty(-60)));
+}
+
+#[test]
+fn a_correction_step_cancels_a_pending_reversal_hold_and_applies_immediately() {
+    let mut stage = MotorOutputStage::new();
+    assert_eq!(stage.set_targets(100, 0), ZERO);
+    assert_eq!(stage.advance(25), pair(duty(100), duty(0)));
+    assert_eq!(stage.set_targets(-100, 0), pair(TrackOutput::Brake, duty(0)));
+
+    // The explicit correction operation is unshaped: it cancels the hold and
+    // applies the requested duty at once.
+    assert_eq!(stage.correction_step(-60, 0), pair(duty(-60), duty(0)));
+    assert_eq!(stage.advance(5), pair(duty(-60), duty(0)));
+}

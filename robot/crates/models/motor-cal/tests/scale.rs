@@ -6,8 +6,8 @@
 //! the arithmetic the crate does.
 
 use motor_cal::{
-    DistanceScale, MAX_PLAUSIBLE_COUNTS_PER_CM, MIN_PLAUSIBLE_COUNTS_PER_CM, NOMINAL_COUNTS_PER_CM,
-    SPROCKET_CIRCUMFERENCE_CM, ScaleError,
+    Direction, DirectionSpeedTrim, DirectionalDistanceScale, DistanceScale, MAX_PLAUSIBLE_COUNTS_PER_CM,
+    MIN_PLAUSIBLE_COUNTS_PER_CM, NOMINAL_COUNTS_PER_CM, SPROCKET_CIRCUMFERENCE_CM, ScaleError,
 };
 
 /// The nominal Distance Calibration drive, in centimetres.
@@ -146,4 +146,169 @@ fn scale_failures_name_themselves_for_the_log() {
         ScaleError::Implausible { counts_per_cm: 4.99 }.label(),
         "implausible counts/cm - re-run"
     );
+}
+
+#[test]
+fn a_nominal_directional_pair_has_both_directions_unmeasured() {
+    let scales = DirectionalDistanceScale::nominal();
+
+    assert!(!scales.is_measured(Direction::Forward));
+    assert!(!scales.is_measured(Direction::Reverse));
+    assert!(!scales.both_measured());
+    assert_eq!(scales.measured(Direction::Forward), None);
+    assert_eq!(scales.measured(Direction::Reverse), None);
+    assert_eq!(scales.scale(Direction::Forward), DistanceScale::nominal());
+    assert_eq!(scales.scale(Direction::Reverse), DistanceScale::nominal());
+}
+
+#[test]
+fn each_direction_keeps_its_own_scale_and_measured_flag() {
+    let forward = DistanceScale::from_counts_per_cm(18.45);
+    let reverse = DistanceScale::from_counts_per_cm(17.6);
+    assert!(forward.is_ok() && reverse.is_ok());
+    if let (Ok(forward), Ok(reverse)) = (forward, reverse) {
+        let scales = DirectionalDistanceScale::nominal().with_scale(Direction::Forward, forward);
+
+        assert!(scales.is_measured(Direction::Forward));
+        assert!(!scales.is_measured(Direction::Reverse));
+        assert!(!scales.both_measured());
+        assert_eq!(scales.measured(Direction::Forward), Some(forward));
+        assert_eq!(scales.measured(Direction::Reverse), None);
+        assert_eq!(scales.scale(Direction::Forward), forward);
+        assert_eq!(scales.scale(Direction::Reverse), DistanceScale::nominal());
+
+        let both = scales.with_scale(Direction::Reverse, reverse);
+        assert!(both.is_measured(Direction::Forward));
+        assert!(both.is_measured(Direction::Reverse));
+        assert!(both.both_measured());
+        assert_eq!(both.measured(Direction::Forward), Some(forward));
+        assert_eq!(both.measured(Direction::Reverse), Some(reverse));
+    }
+}
+
+#[test]
+fn an_unmeasured_direction_never_mirrors_the_other_directions_scale() {
+    let forward = DistanceScale::from_counts_per_cm(18.45);
+    assert!(forward.is_ok());
+    if let Ok(forward) = forward {
+        let scales = DirectionalDistanceScale::nominal().with_scale(Direction::Forward, forward);
+
+        assert_eq!(
+            scales.scale(Direction::Reverse),
+            DistanceScale::nominal(),
+            "reverse must stay nominal rather than borrow forward's measured scale"
+        );
+        assert_ne!(scales.scale(Direction::Reverse), forward);
+    }
+}
+
+#[test]
+fn clearing_a_direction_restores_its_nominal_fallback_without_touching_the_other() {
+    let forward = DistanceScale::from_counts_per_cm(18.45);
+    let reverse = DistanceScale::from_counts_per_cm(17.6);
+    assert!(forward.is_ok() && reverse.is_ok());
+    if let (Ok(forward), Ok(reverse)) = (forward, reverse) {
+        let both = DirectionalDistanceScale::new(Some(forward), Some(reverse));
+        let forward_cleared = both.with_unmeasured(Direction::Forward);
+
+        assert!(!forward_cleared.is_measured(Direction::Forward));
+        assert_eq!(forward_cleared.scale(Direction::Forward), DistanceScale::nominal());
+        assert_eq!(forward_cleared.measured(Direction::Reverse), Some(reverse));
+    }
+}
+
+#[test]
+fn direction_speed_trim_uses_the_larger_scale_as_reference() {
+    let forward = DistanceScale::from_counts_per_cm(18.45);
+    let reverse = DistanceScale::from_counts_per_cm(17.6);
+    assert!(forward.is_ok() && reverse.is_ok());
+    if let (Ok(forward), Ok(reverse)) = (forward, reverse) {
+        let scales = DirectionalDistanceScale::new(Some(forward), Some(reverse));
+        let trim = DirectionSpeedTrim::from_scales(scales);
+
+        // Forward has the larger counts/cm, so it is the reference at 1.0 and
+        // reverse is trimmed to its ratio, bounded to 0..=1.
+        assert_close(trim.trim(Direction::Forward), 1.0);
+        assert_close(trim.trim(Direction::Reverse), 17.6 / 18.45);
+        assert!(trim.trim(Direction::Reverse) <= 1.0);
+    }
+}
+
+#[test]
+fn direction_speed_trim_follows_whichever_direction_is_slower() {
+    let forward = DistanceScale::from_counts_per_cm(17.6);
+    let reverse = DistanceScale::from_counts_per_cm(18.45);
+    assert!(forward.is_ok() && reverse.is_ok());
+    if let (Ok(forward), Ok(reverse)) = (forward, reverse) {
+        let trim = DirectionSpeedTrim::from_scales(DirectionalDistanceScale::new(Some(forward), Some(reverse)));
+
+        assert_close(trim.trim(Direction::Forward), 17.6 / 18.45);
+        assert_close(trim.trim(Direction::Reverse), 1.0);
+    }
+}
+
+#[test]
+fn direction_speed_trim_is_identity_when_scales_are_equal_or_nominal() {
+    let nominal = DirectionSpeedTrim::from_scales(DirectionalDistanceScale::nominal());
+    assert_close(nominal.trim(Direction::Forward), 1.0);
+    assert_close(nominal.trim(Direction::Reverse), 1.0);
+
+    let equal_scale = DistanceScale::from_counts_per_cm(18.0);
+    assert!(equal_scale.is_ok());
+    if let Ok(scale) = equal_scale {
+        let equal = DirectionSpeedTrim::from_scales(DirectionalDistanceScale::new(Some(scale), Some(scale)));
+        assert_close(equal.trim(Direction::Forward), 1.0);
+        assert_close(equal.trim(Direction::Reverse), 1.0);
+    }
+
+    let identity = DirectionSpeedTrim::identity();
+    assert_close(identity.trim(Direction::Forward), 1.0);
+    assert_close(identity.trim(Direction::Reverse), 1.0);
+}
+
+#[test]
+fn direction_speed_trim_partial_scales_use_the_nominal_fallback() {
+    // Only Reverse is measured, and its scale is below nominal. The unmeasured
+    // Forward direction contributes nominal to the reference rather than
+    // borrowing Reverse's measured scale.
+    let reverse = DistanceScale::from_counts_per_cm(10.0);
+    assert!(reverse.is_ok());
+    if let Ok(reverse) = reverse {
+        let scales = DirectionalDistanceScale::new(None, Some(reverse));
+        let trim = DirectionSpeedTrim::from_scales(scales);
+
+        assert_close(trim.trim(Direction::Forward), 1.0);
+        assert_close(trim.trim(Direction::Reverse), 10.0 / NOMINAL_COUNTS_PER_CM);
+        assert!(trim.trim(Direction::Reverse) <= 1.0);
+    }
+
+    // A measured Forward above nominal takes the reference; the unmeasured
+    // Reverse still resolves to nominal and is trimmed against it.
+    let forward = DistanceScale::from_counts_per_cm(20.0);
+    assert!(forward.is_ok());
+    if let Ok(forward) = forward {
+        let scales = DirectionalDistanceScale::new(Some(forward), None);
+        let trim = DirectionSpeedTrim::from_scales(scales);
+
+        assert_close(trim.trim(Direction::Forward), 1.0);
+        assert_close(trim.trim(Direction::Reverse), NOMINAL_COUNTS_PER_CM / 20.0);
+    }
+}
+
+#[test]
+fn opposite_directions_share_one_reference_for_equal_ground_speed() {
+    let forward = DistanceScale::from_counts_per_cm(18.45);
+    let reverse = DistanceScale::from_counts_per_cm(17.6);
+    assert!(forward.is_ok() && reverse.is_ok());
+    if let (Ok(forward), Ok(reverse)) = (forward, reverse) {
+        let scales = DirectionalDistanceScale::new(Some(forward), Some(reverse));
+        let trim = DirectionSpeedTrim::from_scales(scales);
+
+        // A trimmed Target Speed is ground-relative when divided by the
+        // direction's scale; with the scale as reference it cancels to 1/ref for
+        // both directions, so an equal-magnitude opposite pair matches.
+        let forward_ground = trim.trim(Direction::Forward) / scales.scale(Direction::Forward).counts_per_cm();
+        let reverse_ground = trim.trim(Direction::Reverse) / scales.scale(Direction::Reverse).counts_per_cm();
+        assert!((forward_ground - reverse_ground).abs() < 1e-6);
+    }
 }

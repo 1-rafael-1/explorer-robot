@@ -5,11 +5,13 @@
 //! ends in a held Result Report, and the operator's Back dismisses it. The cycles
 //! answer different questions:
 //!
-//! - the **raw** cycle commands `SetTracksRaw`, so it measures the drivetrain and
-//!   is the same sweep the Motor Calibration measures;
-//! - the **corrected** cycles command `SetTracks`, so the loaded curve is applied,
-//!   and the worst mean Track Divergence at 30–100 % is the accuracy the operator
-//!   can actually expect.
+//! - the **raw** cycle commands `SetTracks` with the raw policy, so it measures
+//!   the drivetrain and is the same sweep the Motor Calibration measures;
+//! - the **corrected** cycles command `SetTracks` with the motor-only policy, so
+//!   the loaded curve is applied with Direction Speed Trim skipped, and the worst
+//!   mean Track
+//!   Divergence and All-Leg Divergence at 30–100 % are the motor-curve accuracy
+//!   the operator can actually expect.
 //!
 //! The cycle itself is [`crate::task::motor_sweep::run_sweep`]; every pair step is
 //! driven end to end by two [`motor_cal::MeasurementEngine`]s through
@@ -31,15 +33,19 @@
 //! travels in the shared panel-only `motor_readout` leaf: the task publishes the
 //! typed readout as samples arrive and the UI formats and draws it. On success the
 //! task also builds the Result Report summary from the raw twenty pair-step
-//! outcomes, adds the corrected verification's worst point, and publishes it to
-//! the same leaf before the Procedure completes, so the finished view draws both
-//! tables and the verification line. The encoder counts never enter Activity State
-//! or the Link Protocol. The readout and the summary survive completion so the
-//! Result Report has its numbers, and the next run clears both at the start.
+//! outcomes, adds the corrected verification's `Corr max` and `All-leg max`
+//! points, and publishes it to the same leaf before the Procedure completes, so
+//! the finished view draws both tables and the verification lines. The encoder
+//! counts never enter Activity State or the Link Protocol. The readout and the
+//! summary survive completion so the Result Report has its numbers, and the next
+//! run clears both at the start.
 
 use defmt::{error, info};
 use embassy_executor::Spawner;
-use motor_cal::{Curve, PointResult, Track, VERIFICATION_MIN_POWER, VERIFICATION_REPEATS, Verification};
+use motor_cal::{
+    Curve, Direction, POWER_STEP_PERCENTS, POWER_STEPS, PointResult, TEST_LEGS, TestLeg, Track, VERIFICATION_MIN_POWER,
+    VERIFICATION_REPEATS, Verification, complete_leg_counts,
+};
 use touch_ui::{BasicMotorReadout, BasicMotorSummaryBuilder, CorrectedCheck, CorrectedMax, Correction, StepIndex};
 
 use crate::{
@@ -139,11 +145,12 @@ async fn basic_motor_test_task(claim: Claim) {
     }
     progress = progress.after(motor_sweep::TOTAL_STEPS);
 
-    // Second and third cycles: the same pairs through `SetTracks`, so the saved
-    // curve is applied. Two repeats make the reported divergence robust against a
-    // single noisy window. This is the number the operator can use to judge the
-    // calibration, while the raw counts above are the drivetrain, not the
-    // calibration error.
+    // Second and third cycles: the same pairs through the motor-only
+    // `SetTracks` path, so the saved curve is applied without Direction Speed
+    // Trim. Two repeats make the reported divergence robust against a single
+    // noisy window.
+    // This is the number the operator can use to judge the calibration, while the
+    // raw counts above are the drivetrain, not the calibration error.
     let corrected = if curve.is_some() {
         let mut verification = Verification::new();
         for pass in 1..=VERIFICATION_REPEATS {
@@ -152,14 +159,16 @@ async fn basic_motor_test_task(claim: Claim) {
                 readout: &mut readout,
                 curve,
                 verification: &mut verification,
+                legs: [[None; POWER_STEPS]; TEST_LEGS],
             };
             let corrected_end = motor_sweep::run_sweep(&claim, &mut sink, SweepMode::Corrected, progress).await;
             if abandon(corrected_end, &claim).await {
                 return;
             }
+            sink.finish_pass();
             progress = progress.after(motor_sweep::TOTAL_STEPS);
         }
-        finish_verification(verification)
+        finish_verification(&verification)
     } else {
         info!("basic-motor: no curve; corrected verification skipped");
         CorrectedCheck::NoCurve
@@ -314,12 +323,15 @@ fn log_step(leg: touch_ui::TestLeg, power: u8, result: PointResult) {
 
 /// Draws and measures the curve-applied verification cycle.
 ///
-/// This is the same sweep through the normal `SetTracks` command, so the loaded
-/// curve is applied. Its purpose is not to measure the drivetrain — the raw cycle
-/// already did that — but to measure how closely the two tracks actually match
-/// once the calibration has corrected them. Each pass records every gated point
-/// in [`Verification`], which averages the repeats for the Result Report's
-/// `Corr max` line.
+/// This is the same sweep through the motor-only `SetTracks` policy, so the loaded
+/// curve is applied with Direction Speed Trim skipped. Its purpose is not
+/// to measure the drivetrain — the raw cycle already did that — but to measure
+/// how closely the two tracks and both directions actually match once the
+/// calibration has corrected them. Each pass
+/// records every gated pair in [`Verification`] and collects the four corrected
+/// Test Leg counts so it can also record the All-Leg Divergence; the model
+/// averages the repeats for the Result Report's `Corr max` and `All-leg max`
+/// lines.
 struct CorrectedSink<'a> {
     /// The readout the whole run drives and publishes.
     readout: &'a mut BasicMotorReadout,
@@ -327,6 +339,27 @@ struct CorrectedSink<'a> {
     curve: Option<Curve>,
     /// The accumulated per-point divergences across the repeats.
     verification: &'a mut Verification,
+    /// The four Test Leg counts of the current pass, indexed by Test Leg and
+    /// Power Step; `None` until measured or when a leg did not move.
+    legs: [[Option<u16>; POWER_STEPS]; TEST_LEGS],
+}
+
+impl CorrectedSink<'_> {
+    /// Record the pass's All-Leg Divergence at every Power Step where all four
+    /// Test Legs produced a sustained-motion count.
+    fn finish_pass(&mut self) {
+        for (step_index, &power) in POWER_STEP_PERCENTS.iter().enumerate() {
+            let counts = [
+                self.legs[TestLeg::new(Track::Left, Direction::Forward).index()][step_index],
+                self.legs[TestLeg::new(Track::Left, Direction::Reverse).index()][step_index],
+                self.legs[TestLeg::new(Track::Right, Direction::Forward).index()][step_index],
+                self.legs[TestLeg::new(Track::Right, Direction::Reverse).index()][step_index],
+            ];
+            if let Some(counts) = complete_leg_counts(counts) {
+                self.verification.record_all_legs(power, counts);
+            }
+        }
+    }
 }
 
 /// Log the verified means and return the Result Report's verdict.
@@ -335,36 +368,47 @@ struct CorrectedSink<'a> {
 /// a point measured once cannot become the headline. Missing gated points are
 /// logged so an incomplete verification is visible in the bench log as well as
 /// the `--` footer.
-fn finish_verification(verification: Verification) -> CorrectedCheck {
+fn finish_verification(verification: &Verification) -> CorrectedCheck {
     let report = verification.finish();
 
     for direction in motor_sweep::DIRECTIONS {
         let direction_index = direction.index();
         for (step_index, mean) in report.means[direction_index].iter().enumerate() {
-            let power = motor_cal::POWER_STEP_PERCENTS[step_index];
+            let power = POWER_STEP_PERCENTS[step_index];
             if let Some(mean) = mean {
                 info!(
                     "basic-motor: corrected-mean {=str} {=u8}% div={=f32}",
-                    motor_sweep::direction_label(direction),
+                    direction.label(),
                     power,
                     mean
                 );
             } else if power >= VERIFICATION_MIN_POWER {
-                info!(
-                    "basic-motor: corrected missing {=str} {=u8}%",
-                    motor_sweep::direction_label(direction),
-                    power
-                );
+                info!("basic-motor: corrected missing {=str} {=u8}%", direction.label(), power);
             }
         }
         if let Some(mean) = report.low_power_means[direction_index] {
             info!(
                 "basic-motor: corrected low-power {=str} {=f32}% (informational, below {=u8}%)",
-                motor_sweep::direction_label(direction),
+                direction.label(),
                 mean,
                 VERIFICATION_MIN_POWER
             );
         }
+    }
+
+    for (step_index, mean) in report.all_leg_means.iter().enumerate() {
+        let power = POWER_STEP_PERCENTS[step_index];
+        if let Some(mean) = mean {
+            info!("basic-motor: all-leg-mean {=u8}% div={=f32}", power, mean);
+        } else if power >= VERIFICATION_MIN_POWER {
+            info!("basic-motor: all-leg missing {=u8}%", power);
+        }
+    }
+    if let Some(mean) = report.all_leg_low_power_mean {
+        info!(
+            "basic-motor: all-leg low-power {=f32}% (informational, below {=u8}%)",
+            mean, VERIFICATION_MIN_POWER
+        );
     }
 
     if !report.complete {
@@ -372,20 +416,44 @@ fn finish_verification(verification: Verification) -> CorrectedCheck {
         return CorrectedCheck::Unavailable;
     }
 
-    report.max.map_or_else(
+    let Some(max) = report.max else {
+        info!("basic-motor: corrected max unavailable");
+        return CorrectedCheck::Unavailable;
+    };
+
+    info!(
+        "basic-motor: corrected max={=f32} {=str} {=u8}%",
+        f32::from(max.tenths) / 10.0,
+        max.direction.label(),
+        max.power
+    );
+    let all_leg = report.all_leg_max.map_or_else(
         || {
-            info!("basic-motor: corrected max unavailable");
-            CorrectedCheck::Unavailable
+            info!("basic-motor: all-leg max unavailable");
+            None
         },
-        |max| {
-            info!("basic-motor: corrected max={=f32}", f32::from(max.tenths) / 10.0);
-            CorrectedCheck::Measured(CorrectedMax {
-                tenths: max.tenths,
-                direction: motor_sweep::ui_direction(max.direction),
-                power: max.power,
+        |all_leg| {
+            info!(
+                "basic-motor: all-leg max={=f32} {=str} {=u8}%",
+                f32::from(all_leg.tenths) / 10.0,
+                all_leg.direction.label(),
+                all_leg.power
+            );
+            Some(touch_ui::AllLegMax {
+                tenths: all_leg.tenths,
+                direction: motor_sweep::ui_direction(all_leg.direction),
+                power: all_leg.power,
             })
         },
-    )
+    );
+    CorrectedCheck::Measured {
+        max: CorrectedMax {
+            tenths: max.tenths,
+            direction: motor_sweep::ui_direction(max.direction),
+            power: max.power,
+        },
+        all_leg,
+    }
 }
 
 impl StepObserver for CorrectedSink<'_> {
@@ -422,12 +490,17 @@ impl SweepSink for CorrectedSink<'_> {
         self.readout.complete(shown_left, shown_right, left_moved, right_moved);
         motor_readout::publish(*self.readout).await;
 
+        let [left_leg, right_leg] = motor_sweep::legs(step.direction);
+        let step_index = step.step_index();
+        self.legs[left_leg.index()][step_index] = shown_left;
+        self.legs[right_leg.index()][step_index] = shown_right;
+
         if left_moved && right_moved {
             if let (Some(left_count), Some(right_count)) = (left_count, right_count) {
                 if let Some(divergence) = motor_cal::divergence_percent(left_count, right_count) {
                     info!(
                         "basic-motor: corrected {=str} {=u8}% L={=u16} R={=u16} div={=f32}",
-                        motor_sweep::direction_label(step.direction),
+                        step.direction.label(),
                         step.power,
                         left_count,
                         right_count,
@@ -438,7 +511,7 @@ impl SweepSink for CorrectedSink<'_> {
                 } else {
                     info!(
                         "basic-motor: corrected {=str} {=u8}% L={=u16} R={=u16} no counts",
-                        motor_sweep::direction_label(step.direction),
+                        step.direction.label(),
                         step.power,
                         left_count,
                         right_count
@@ -447,14 +520,14 @@ impl SweepSink for CorrectedSink<'_> {
             } else {
                 info!(
                     "basic-motor: corrected {=str} {=u8}% invalid",
-                    motor_sweep::direction_label(step.direction),
+                    step.direction.label(),
                     step.power
                 );
             }
         } else {
             info!(
                 "basic-motor: corrected {=str} {=u8}% invalid: no sustained motion",
-                motor_sweep::direction_label(step.direction),
+                step.direction.label(),
                 step.power
             );
         }

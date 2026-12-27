@@ -38,9 +38,9 @@
 //! every action is returned to the adapter to execute. A sleep becomes
 //! [`IntentAction::WaitUntil`].
 
-use drive_geometry::{SPROCKET_CIRCUMFERENCE_CM, TRACK_WIDTH_CM};
+use drive_geometry::{SPROCKET_CIRCUMFERENCE_CM, TRACK_WIDTH_CM, angle::yaw_delta_deg};
 use libm::roundf;
-use motor_cal::DistanceScale;
+use motor_cal::{Direction, DirectionalDistanceScale};
 
 use crate::{
     CompletionTelemetry, DriveDirection, DriveDistanceKind, DriveFault, DriveOutcome, EncoderSample, IntentAction,
@@ -215,8 +215,7 @@ pub struct DistanceState {
     /// IMU reference yaw captured at the first valid sample for straight-line
     /// heading control.
     reference_yaw: Option<f32>,
-    /// Newest yaw sample seen, for the feature-gated trace.
-    #[cfg_attr(not(feature = "trace"), allow(dead_code))]
+    /// Newest yaw sample seen, for telemetry and the feature-gated trace.
     last_yaw_deg: Option<f32>,
     /// Last time we observed forward progress (ms).
     last_progress_ms: u64,
@@ -249,10 +248,16 @@ impl DistanceState {
         kind: DriveDistanceKind,
         direction: DriveDirection,
         base_speed: u8,
-        scale: DistanceScale,
+        scales: DirectionalDistanceScale,
         started_at_ms: u64,
     ) -> Self {
-        let counts_per_cm = scale.counts_per_cm();
+        // Both tracks in one leg share the travel direction's scale; an
+        // unmeasured direction resolves to nominal and never borrows the other.
+        let travel = match direction {
+            DriveDirection::Forward => Direction::Forward,
+            DriveDirection::Reverse => Direction::Reverse,
+        };
+        let counts_per_cm = scales.scale(travel).counts_per_cm();
         // The target is `cm × counts/cm`; converting it to sprocket revolutions
         // divides by the counts per revolution the same scale implies. The
         // accumulated counts are divided by that same figure, so a wrong scale
@@ -344,7 +349,7 @@ impl DistanceState {
             DriveDistanceKind::Straight { distance_cm: 0.0 },
             direction,
             base_speed,
-            DistanceScale::nominal(),
+            DirectionalDistanceScale::nominal(),
             started_at_ms,
         );
         state.mode = Mode::Continuous;
@@ -396,6 +401,8 @@ impl DistanceState {
                     achieved_right_counts: 0,
                     target_left_revs: self.target_left_revs,
                     target_right_revs: self.target_right_revs,
+                    reference_yaw_deg: self.reference_yaw,
+                    final_yaw_deg: self.last_yaw_deg,
                     duration_ms: 0,
                 },
             });
@@ -467,7 +474,12 @@ impl DistanceState {
         let now_ms = obs.now_ms;
 
         match self.read_encoder(now_ms, obs.encoder) {
-            EncoderRead::Failed(fault) => return self.fail(fault, now_ms),
+            EncoderRead::Failed(fault) => {
+                // Fold the terminal observation's yaw in so failure telemetry
+                // records the controller's newest heading.
+                self.drain_imu(obs.yaw);
+                return self.fail(fault, now_ms);
+            }
             EncoderRead::NoUpdate => {
                 let deadline_ms = now_ms.saturating_add(CONTROL_INTERVAL_MS);
                 self.phase = Phase::Control { deadline_ms };
@@ -481,6 +493,9 @@ impl DistanceState {
             Mode::Target => {
                 let remaining = (self.target_inner_revs - self.inner_progress()).max(0.0);
                 if remaining <= TOLERANCE_REVS {
+                    // The terminal observation's yaw is the controller's final
+                    // heading even though no further correction is commanded.
+                    self.drain_imu(obs.yaw);
                     let telemetry = self.make_telemetry(now_ms);
                     self.pending_outcome = Some(DriveOutcome::Completed { telemetry });
                     self.phase = Phase::Stopping;
@@ -618,12 +633,7 @@ impl DistanceState {
         if matches!(self.kind, DriveDistanceKind::Straight { .. })
             && let (Some(reference_yaw), Some(sample)) = (self.reference_yaw, latest_imu)
         {
-            let mut heading_error = sample.yaw_deg - reference_yaw;
-            if heading_error > 180.0 {
-                heading_error -= 360.0;
-            } else if heading_error <= -180.0 {
-                heading_error += 360.0;
-            }
+            let heading_error = yaw_delta_deg(reference_yaw, sample.yaw_deg);
             let ramp_speed = signed_base.unsigned_abs();
             let max_correction =
                 (f32::from(ramp_speed) * STRAIGHT_IMU_CORRECTION_SCALE).min(STRAIGHT_IMU_MAX_CORRECTION);
@@ -646,6 +656,8 @@ impl DistanceState {
                 achieved_right_counts: self.accumulated_right_counts,
                 target_left_revs: self.target_left_revs,
                 target_right_revs: self.target_right_revs,
+                reference_yaw_deg: self.reference_yaw,
+                final_yaw_deg: self.last_yaw_deg,
                 duration_ms: now_ms.saturating_sub(self.started_at_ms),
             },
             Mode::Continuous => CompletionTelemetry::None,
@@ -718,9 +730,31 @@ impl DistanceState {
                 DriveDistanceKind::CurveArc { .. } => None,
             },
             remaining_deg: 0.0,
+            remaining_revs: match self.mode {
+                Mode::Target => (self.target_inner_revs - self.inner_progress()).max(0.0),
+                Mode::Continuous => 0.0,
+            },
+            achieved_left_revs: self.accumulated_left_revs,
+            achieved_right_revs: self.accumulated_right_revs,
+            heading_error_deg: match (self.kind, self.reference_yaw, self.last_yaw_deg) {
+                (DriveDistanceKind::Straight { .. }, Some(reference_yaw), Some(yaw_deg)) => {
+                    Some(yaw_delta_deg(reference_yaw, yaw_deg))
+                }
+                _ => None,
+            },
             left,
             right,
             deadline_ms,
+            yaw_rate_deg_per_ms: None,
+            predicted_rest_yaw_deg: None,
+            handoff_state: None,
+            correction_step: None,
+            step_outcome: None,
+            correction_rest_delta_deg: None,
+            correction_step_target_yaw_deg: None,
+            correction_effort: None,
+            correction_retry: None,
+            correction_stalled: None,
         }
     }
 }

@@ -159,8 +159,8 @@ There is one vocabulary, and the existing entry paths are the seam:
   in `ui::handle_menu_item`, the `start_*` helpers and `stop_running`. The panel tap and the
   Link Task become two callers of one function. Coast-and-avoid's slow `start()` keeps running
   off the caller (its existing request channel), so the Link Task never awaits a LiDAR warm-up.
-  `AttemptStraight` and `DistanceCalibration` are not remote-startable and answer `REJECTED`,
-  matching the catalogue's `available` flag. What the panel shows while a Remote starts
+  `AttemptStraight`, `DistanceCalibration` and `DistanceCalibrationReverse` are not
+  remote-startable and answer `REJECTED`, matching the catalogue's `available` flag. What the panel shows while a Remote starts
   something stays ticket 05's question; this decision only makes Activity State truthful.
 - **`STOP_MOTION`** — maps `brake` to `send_drive_interrupt`: `EmergencyBrake` for brake,
   `Stop` for coast. A `Signal`, so it never awaits.

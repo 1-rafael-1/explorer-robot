@@ -13,8 +13,8 @@
 //! deadline of a `WaitUntil` before the next observation.
 
 use drive_core::{
-    CompletionTelemetry, DistanceScale, DriveDirection, DriveDistanceKind, DriveFault, DriveOutcome, EncoderSample,
-    Intent, IntentAction, IntentParams, Observation, TurnDirection, YawSample,
+    CompletionTelemetry, DirectionalDistanceScale, DistanceScale, DriveDirection, DriveDistanceKind, DriveFault,
+    DriveOutcome, EncoderSample, Intent, IntentAction, IntentParams, Observation, TurnDirection, YawSample,
 };
 
 /// Every scenario starts at this instant.
@@ -26,11 +26,21 @@ const REVERSE: DriveDirection = DriveDirection::Reverse;
 
 /// Ten counts per centimetre: one centimetre is ten counts, one revolution is
 /// 190.1 counts, so 100 cm is 5.2604 revolutions and 1000 counts.
-fn scale() -> DistanceScale {
-    match DistanceScale::from_counts_per_cm(10.0) {
+fn scale() -> DirectionalDistanceScale {
+    DirectionalDistanceScale::new(Some(single_scale(10.0)), Some(single_scale(10.0)))
+}
+
+/// One plausible counts-per-centimetre scale.
+fn single_scale(counts_per_cm: f32) -> DistanceScale {
+    match DistanceScale::from_counts_per_cm(counts_per_cm) {
         Ok(scale) => scale,
-        Err(error) => panic!("10 counts/cm must be inside the plausibility band: {error:?}"),
+        Err(error) => panic!("{counts_per_cm} counts/cm must be inside the plausibility band: {error:?}"),
     }
+}
+
+/// A directional pair with different Forward and Reverse scales.
+fn directional_scale() -> DirectionalDistanceScale {
+    DirectionalDistanceScale::new(Some(single_scale(10.0)), Some(single_scale(20.0)))
 }
 
 /// An absolute encoder sample.
@@ -47,23 +57,45 @@ const fn yaw(yaw_deg: f32, timestamp_ms: u64) -> Option<YawSample> {
     Some(YawSample { yaw_deg, timestamp_ms })
 }
 
-/// A straight distance parameter set.
+/// A straight distance parameter set with the shared ten-counts-per-cm pair.
 fn straight(distance_cm: f32, direction: DriveDirection, speed: u8) -> IntentParams {
+    straight_with_scale(distance_cm, direction, speed, scale())
+}
+
+/// A straight distance parameter set with an explicit directional pair.
+fn straight_with_scale(
+    distance_cm: f32,
+    direction: DriveDirection,
+    speed: u8,
+    scale: DirectionalDistanceScale,
+) -> IntentParams {
     IntentParams::DriveDistance {
         kind: DriveDistanceKind::Straight { distance_cm },
         direction,
         speed,
-        scale: scale(),
+        scale,
     }
 }
 
-/// A curve-arc parameter set.
+/// A curve-arc parameter set with the shared ten-counts-per-cm pair.
 fn curve(
     radius_cm: f32,
     arc_length_cm: f32,
     turn: TurnDirection,
     direction: DriveDirection,
     speed: u8,
+) -> IntentParams {
+    curve_with_scale(radius_cm, arc_length_cm, turn, direction, speed, scale())
+}
+
+/// A curve-arc parameter set with an explicit directional pair.
+fn curve_with_scale(
+    radius_cm: f32,
+    arc_length_cm: f32,
+    turn: TurnDirection,
+    direction: DriveDirection,
+    speed: u8,
+    scale: DirectionalDistanceScale,
 ) -> IntentParams {
     IntentParams::DriveDistance {
         kind: DriveDistanceKind::CurveArc {
@@ -73,7 +105,7 @@ fn curve(
         },
         direction,
         speed,
-        scale: scale(),
+        scale,
     }
 }
 
@@ -127,12 +159,22 @@ fn failed(outcome: Option<DriveOutcome>) -> (DriveFault, CompletionTelemetry) {
     }
 }
 
+/// Assert an optional heading value is the worked-example value.
+fn assert_optional_close(actual: Option<f32>, expected: Option<f32>, label: &str) {
+    match (actual, expected) {
+        (Some(actual), Some(expected)) => assert_close(actual, expected),
+        (None, None) => {}
+        _ => panic!("expected {label} {expected:?}, got {actual:?}"),
+    }
+}
+
 /// Assert the distance telemetry is the worked example.
 fn assert_distance_telemetry(
     telemetry: CompletionTelemetry,
     achieved: (f32, f32),
     counts: (u32, u32),
     targets: (f32, f32),
+    yaws: (Option<f32>, Option<f32>),
     duration_ms: u64,
 ) {
     match telemetry {
@@ -143,6 +185,8 @@ fn assert_distance_telemetry(
             achieved_right_counts,
             target_left_revs,
             target_right_revs,
+            reference_yaw_deg,
+            final_yaw_deg,
             duration_ms: actual_duration,
         } => {
             assert_close(achieved_left_revs, achieved.0);
@@ -151,6 +195,8 @@ fn assert_distance_telemetry(
             assert_eq!(achieved_right_counts, counts.1);
             assert_close(target_left_revs, targets.0);
             assert_close(target_right_revs, targets.1);
+            assert_optional_close(reference_yaw_deg, yaws.0, "reference yaw");
+            assert_optional_close(final_yaw_deg, yaws.1, "final yaw");
             assert_eq!(actual_duration, duration_ms);
         }
         other => panic!("expected distance telemetry, got {other:?}"),
@@ -188,7 +234,14 @@ fn a_straight_forward_drive_completes_on_its_target() {
     );
 
     let telemetry = completed(intent.outcome());
-    assert_distance_telemetry(telemetry, (5.2604, 5.2604), (1_000, 1_000), (5.2604, 5.2604), 60);
+    assert_distance_telemetry(
+        telemetry,
+        (5.2604, 5.2604),
+        (1_000, 1_000),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        60,
+    );
 }
 
 #[test]
@@ -218,7 +271,105 @@ fn a_straight_reverse_drive_commands_negative_tracks() {
 
     // Progress is always positive; only the command direction carries the sign.
     let telemetry = completed(intent.outcome());
-    assert_distance_telemetry(telemetry, (5.2604, 5.2604), (1_000, 1_000), (5.2604, 5.2604), 60);
+    assert_distance_telemetry(
+        telemetry,
+        (5.2604, 5.2604),
+        (1_000, 1_000),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        60,
+    );
+}
+
+#[test]
+fn a_straight_drive_selects_the_travel_directions_scale() {
+    // Forward is 10 counts/cm and Reverse is 20 counts/cm, so 100 cm needs
+    // 1 000 counts forward and 2 000 counts in reverse.
+    let mut forward = Intent::new(straight_with_scale(100.0, FORWARD, 60, directional_scale()), START_MS);
+    assert_eq!(
+        start(&mut forward, 0.0),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+    assert_eq!(
+        step(&mut forward, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    // 1 000 forward counts is 5.2604 revs: the forward leg completes.
+    assert_eq!(
+        step(&mut forward, 1_040, enc(1_500, 1_500, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 0, right: 0 }
+    );
+
+    let mut reverse = Intent::new(straight_with_scale(100.0, REVERSE, 60, directional_scale()), START_MS);
+    assert_eq!(
+        start(&mut reverse, 0.0),
+        IntentAction::SetTracks { left: -60, right: -60 }
+    );
+    assert_eq!(
+        step(&mut reverse, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    // The same 1 000 counts is only 2.6302 reverse revs at 20 counts/cm, so the
+    // reverse leg keeps driving and reports the distance under its own scale.
+    assert_eq!(
+        step(&mut reverse, 1_040, enc(1_500, 1_500, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: -60, right: -60 }
+    );
+    assert_distance_telemetry(
+        reverse.cancellation_telemetry(1_040),
+        (2.6302, 2.6302),
+        (1_000, 1_000),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        40,
+    );
+    // Another 1 000 counts reaches the 2 000-count reverse target.
+    assert_eq!(
+        step(&mut reverse, 1_060, enc(2_500, 2_500, 1_060), yaw(0.0, 1_060)),
+        IntentAction::SetTracks { left: 0, right: 0 }
+    );
+    assert_eq!(
+        step(&mut reverse, 1_060, enc(2_500, 2_500, 1_060), yaw(0.0, 1_060)),
+        IntentAction::Finished
+    );
+    assert_distance_telemetry(
+        completed(reverse.outcome()),
+        (5.2604, 5.2604),
+        (2_000, 2_000),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        60,
+    );
+}
+
+#[test]
+fn an_unmeasured_direction_uses_the_nominal_scale_not_the_other_direction() {
+    // Forward is measured at 10 counts/cm; Reverse is unmeasured, so it uses the
+    // nominal 330 counts per sprocket revolution rather than mirroring Forward.
+    let scales = DirectionalDistanceScale::new(Some(single_scale(10.0)), None);
+    let mut reverse = Intent::new(straight_with_scale(100.0, REVERSE, 60, scales), START_MS);
+    assert_eq!(
+        start(&mut reverse, 0.0),
+        IntentAction::SetTracks { left: -60, right: -60 }
+    );
+    assert_eq!(
+        step(&mut reverse, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    // 1 000 counts over the nominal 330 counts/rev is 3.0303 revs, not the
+    // 5.2604 revs a mirrored 10 counts/cm scale would have reported.
+    assert_eq!(
+        step(&mut reverse, 1_040, enc(1_500, 1_500, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: -60, right: -60 }
+    );
+    assert_distance_telemetry(
+        reverse.cancellation_telemetry(1_040),
+        (3.0303, 3.0303),
+        (1_000, 1_000),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        40,
+    );
 }
 
 #[test]
@@ -284,7 +435,14 @@ fn completion_fires_inside_the_tolerance_band() {
     );
 
     let telemetry = completed(intent.outcome());
-    assert_distance_telemetry(telemetry, (0.9942, 0.9942), (189, 189), (1.0, 1.0), 60);
+    assert_distance_telemetry(
+        telemetry,
+        (0.9942, 0.9942),
+        (189, 189),
+        (1.0, 1.0),
+        (Some(0.0), Some(0.0)),
+        60,
+    );
 }
 
 #[test]
@@ -294,7 +452,7 @@ fn a_distance_inside_the_tolerance_finishes_on_the_first_step() {
     assert_eq!(step(&mut intent, START_MS, None, None), IntentAction::Finished);
 
     let telemetry = completed(intent.outcome());
-    assert_distance_telemetry(telemetry, (0.0, 0.0), (0, 0), (0.0053, 0.0053), 0);
+    assert_distance_telemetry(telemetry, (0.0, 0.0), (0, 0), (0.0053, 0.0053), (None, None), 0);
 }
 
 #[test]
@@ -315,6 +473,7 @@ fn cancelling_a_distance_drive_reports_its_progress() {
         (2.6302, 2.6302),
         (500, 500),
         (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
         1_500,
     );
 }
@@ -341,6 +500,7 @@ fn a_wrapping_counter_delta_is_counted() {
         (0.7154, 0.7154),
         (136, 136),
         (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
         40,
     );
 }
@@ -370,6 +530,7 @@ fn a_stale_sample_does_not_command_the_tracks() {
         (0.5260, 0.5260),
         (100, 100),
         (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
         60,
     );
 }
@@ -407,7 +568,14 @@ fn encoder_timeout_fails_after_three_hundred_milliseconds() {
     let (fault, telemetry) = failed(intent.outcome());
     assert_eq!(fault, DriveFault::EncoderTimeout);
     assert_eq!(fault.label(), "EncoderTimeout");
-    assert_distance_telemetry(telemetry, (0.5260, 0.5260), (100, 100), (5.2604, 5.2604), 340);
+    assert_distance_telemetry(
+        telemetry,
+        (0.5260, 0.5260),
+        (100, 100),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        340,
+    );
 }
 
 #[test]
@@ -442,7 +610,14 @@ fn a_stalled_encoder_fails_after_the_stall_timeout() {
     let (fault, telemetry) = failed(intent.outcome());
     assert_eq!(fault, DriveFault::Stall);
     assert_eq!(fault.label(), "StallTimeout");
-    assert_distance_telemetry(telemetry, (0.0, 0.0), (0, 0), (5.2604, 5.2604), 1_500);
+    assert_distance_telemetry(
+        telemetry,
+        (0.0, 0.0),
+        (0, 0),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        1_500,
+    );
 }
 
 #[test]
@@ -472,6 +647,7 @@ fn an_asymmetric_start_within_the_grace_is_not_a_fault() {
         (0.5260, 0.8417),
         (100, 160),
         (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
         60,
     );
 }
@@ -500,7 +676,14 @@ fn a_single_motor_zero_after_both_tracks_started_faults() {
     let (fault, telemetry) = failed(intent.outcome());
     assert_eq!(fault, DriveFault::EncoderAnomaly);
     assert_eq!(fault.label(), "EncoderAnomaly");
-    assert_distance_telemetry(telemetry, (0.5260, 0.5260), (100, 100), (5.2604, 5.2604), 60);
+    assert_distance_telemetry(
+        telemetry,
+        (0.5260, 0.5260),
+        (100, 100),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        60,
+    );
 }
 
 #[test]
@@ -535,6 +718,7 @@ fn the_catch_up_sample_that_swaps_the_still_track_is_not_a_fault() {
         (1.0521, 1.0521),
         (200, 200),
         (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
         80,
     );
 }
@@ -571,7 +755,14 @@ fn one_track_never_starting_faults_after_the_grace() {
     let (fault, telemetry) = failed(intent.outcome());
     assert_eq!(fault, DriveFault::EncoderAnomaly);
     assert_eq!(fault.label(), "EncoderAnomaly");
-    assert_distance_telemetry(telemetry, (0.0, 1.210), (0, 230), (5.2604, 5.2604), 500);
+    assert_distance_telemetry(
+        telemetry,
+        (0.0, 1.210),
+        (0, 230),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        500,
+    );
 }
 
 #[test]
@@ -608,7 +799,14 @@ fn a_mid_leg_single_motor_zero_still_faults() {
     let (fault, telemetry) = failed(intent.outcome());
     assert_eq!(fault, DriveFault::EncoderAnomaly);
     assert_eq!(fault.label(), "EncoderAnomaly");
-    assert_distance_telemetry(telemetry, (2.5776, 2.5776), (490, 490), (5.2604, 5.2604), 1_020);
+    assert_distance_telemetry(
+        telemetry,
+        (2.5776, 2.5776),
+        (490, 490),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        1_020,
+    );
 }
 
 #[test]
@@ -660,6 +858,7 @@ fn a_curve_commands_the_inner_track_slower() {
         (0.0, 0.0),
         (0, 0),
         (1.6767, 3.5836),
+        (Some(0.0), Some(0.0)),
         0,
     );
 
@@ -702,7 +901,45 @@ fn a_curve_completes_on_its_inner_track() {
     );
 
     let telemetry = completed(intent.outcome());
-    assert_distance_telemetry(telemetry, (1.6833, 3.8401), (320, 730), (1.6767, 3.5836), 60);
+    assert_distance_telemetry(
+        telemetry,
+        (1.6833, 3.8401),
+        (320, 730),
+        (1.6767, 3.5836),
+        (Some(0.0), Some(0.0)),
+        60,
+    );
+}
+
+#[test]
+fn a_curve_selects_the_travel_directions_scale_for_both_tracks() {
+    // Reverse uses 20 counts/cm while Forward uses 10. Both tracks in the reverse
+    // curve share the Reverse scale, so 100 counts on each is 0.2630 revs rather
+    // than the forward 0.5260 revs.
+    let mut reverse = Intent::new(
+        curve_with_scale(20.0, 50.0, TurnDirection::Left, REVERSE, 60, directional_scale()),
+        START_MS,
+    );
+    assert_eq!(
+        start(&mut reverse, 0.0),
+        IntentAction::SetTracks { left: -28, right: -60 }
+    );
+    assert_eq!(
+        step(&mut reverse, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    assert_eq!(
+        step(&mut reverse, 1_040, enc(200, 200, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: -28, right: -60 }
+    );
+    assert_distance_telemetry(
+        reverse.cancellation_telemetry(1_040),
+        (0.2630, 0.2630),
+        (100, 100),
+        (1.6767, 3.5836),
+        (Some(0.0), Some(0.0)),
+        40,
+    );
 }
 
 #[test]
@@ -939,4 +1176,86 @@ fn a_drive_without_yaw_runs_open_loop() {
         IntentAction::SetTracks { left: 60, right: 60 }
     );
     assert_eq!(intent.outcome(), None);
+}
+
+#[test]
+fn a_straight_completion_carries_reference_and_final_yaw() {
+    // 19.01 cm is one revolution. The drive starts at 170° and reaches a
+    // completion tick that carries a fresh yaw sample.
+    let mut intent = Intent::new(straight(19.01, FORWARD, 60), START_MS);
+    assert_eq!(
+        start(&mut intent, 170.0),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(170.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    // 100 counts is 0.5260 revolutions, still short of the target. The −179°
+    // sample is 11° off the 170° reference, clamped to an 8 speed-unit
+    // correction: 68 / 52.
+    assert_eq!(
+        step(&mut intent, 1_040, enc(200, 200, 1_040), yaw(-179.0, 1_040)),
+        IntentAction::SetTracks { left: 68, right: 52 }
+    );
+
+    // The completion tick folds in its own yaw sample, so the final yaw is
+    // 0° rather than the previously drained −179°.
+    assert_eq!(
+        step(&mut intent, 1_060, enc(289, 289, 1_060), yaw(0.0, 1_060)),
+        IntentAction::SetTracks { left: 0, right: 0 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_060, enc(289, 289, 1_060), yaw(0.0, 1_060)),
+        IntentAction::Finished
+    );
+
+    let telemetry = completed(intent.outcome());
+    assert_distance_telemetry(
+        telemetry,
+        (0.9942, 0.9942),
+        (189, 189),
+        (1.0, 1.0),
+        (Some(170.0), Some(0.0)),
+        60,
+    );
+}
+
+#[test]
+fn cancellation_before_a_heading_sample_reports_no_yaw() {
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+
+    // No yaw sample yet: the drive is still waiting for its heading reference.
+    assert_eq!(
+        step(&mut intent, START_MS, None, None),
+        IntentAction::WaitUntil { deadline_ms: 1_010 }
+    );
+
+    assert_distance_telemetry(
+        intent.cancellation_telemetry(1_005),
+        (0.0, 0.0),
+        (0, 0),
+        (5.2604, 5.2604),
+        (None, None),
+        5,
+    );
+}
+
+#[test]
+fn the_decision_trace_is_present_only_with_the_trace_feature() {
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    let step = intent.step(&Observation {
+        now_ms: START_MS,
+        encoder: None,
+        yaw: yaw(0.0, START_MS),
+    });
+
+    #[cfg(feature = "trace")]
+    assert!(step.trace.is_some(), "the trace feature fills Step::trace");
+    #[cfg(not(feature = "trace"))]
+    assert!(
+        step.trace.is_none(),
+        "Step::trace must be None without the trace feature"
+    );
 }

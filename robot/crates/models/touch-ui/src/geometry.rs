@@ -123,11 +123,12 @@ pub const BASIC_MOTOR_LABEL_W: u32 = 88;
 pub const BASIC_MOTOR_SUMMARY_LABEL_W: u32 = 48;
 
 /// The number of rows the Basic Motor Test Result Report draws: the two tables,
-/// the Floor/Spread line and the optional saved/not-saved footer.
+/// the Floor/Spread line and the two footer lines (`Corr max` and `All-leg max`,
+/// or the saved/not-saved status).
 ///
-/// The footer row is reserved even when the summary carries no footer, so the
-/// Basic Motor Test and a Motor Calibration place their tables identically.
-pub const BASIC_MOTOR_SUMMARY_ROWS: usize = SUMMARY_TABLE_ROWS + 2;
+/// Both footer rows are reserved even when one is empty, so the Basic Motor Test
+/// and a Motor Calibration place their tables identically.
+pub const BASIC_MOTOR_SUMMARY_ROWS: usize = SUMMARY_TABLE_ROWS + 3;
 
 /// Vertical gap between the Basic Motor Test Readout and the progress bar, in
 /// pixels.
@@ -153,8 +154,8 @@ pub const INFO_PAGE_ROWS: usize = 12;
 
 /// Height of one System Info detail-page row, in pixels.
 ///
-/// This is the Basic Motor Test Result Report's density: twelve rows at an
-/// eleven-pixel pitch fit the space below the header without scrolling.
+/// Twelve rows at an eleven-pixel pitch fit the space below the header without
+/// scrolling.
 pub const INFO_PAGE_ROW_H: u32 = 11;
 
 /// Width of a detail-page row's label column, in pixels.
@@ -521,14 +522,14 @@ const fn row_rect_in(area: Rectangle, index: usize, rows: usize) -> Rectangle {
     )
 }
 
-/// The on-screen rectangle of the Basic Motor Test Readout: the panel inset like
-/// the other readouts, ending above the progress bar.
+/// The on-screen rectangle of a labelled readout drawn above a progress bar:
+/// the panel inset like the other readouts, ending above the bar.
 ///
-/// The IMU and Rangefinder readouts fill [`readout_area`]. The Basic Motor Test
-/// keeps its cycle bar below the readout, so its band stops
-/// [`BASIC_MOTOR_BAR_GAP`] short of the bar's top edge and never overlaps it.
+/// The IMU and Rangefinder readouts fill [`readout_area`]. A readout that shares
+/// the panel with a progress bar stops [`BASIC_MOTOR_BAR_GAP`] short of the bar's
+/// top edge so the two never overlap.
 #[must_use]
-pub const fn basic_motor_readout_area() -> Rectangle {
+pub const fn progress_readout_area() -> Rectangle {
     let area = readout_area();
     let bar = progress_bar_rect();
     let available = bar.top_left.y - area.top_left.y;
@@ -537,6 +538,24 @@ pub const fn basic_motor_readout_area() -> Rectangle {
         area.top_left,
         Size::new(area.size.width, height.saturating_sub(BASIC_MOTOR_BAR_GAP)),
     )
+}
+
+/// The on-screen rectangle of row `index` among `rows` in
+/// [`progress_readout_area`].
+#[must_use]
+pub const fn progress_readout_row_rect(index: usize, rows: usize) -> Rectangle {
+    row_rect_in(progress_readout_area(), index, rows)
+}
+
+/// The on-screen rectangle of the Basic Motor Test Readout: the panel inset like
+/// the other readouts, ending above the progress bar.
+///
+/// The IMU and Rangefinder readouts fill [`readout_area`]. The Basic Motor Test
+/// keeps its cycle bar below the readout, so its band stops
+/// [`BASIC_MOTOR_BAR_GAP`] short of the bar's top edge and never overlaps it.
+#[must_use]
+pub const fn basic_motor_readout_area() -> Rectangle {
+    progress_readout_area()
 }
 
 /// The on-screen rectangle of Basic Motor Test Readout row `index` among
@@ -581,10 +600,10 @@ pub const fn basic_motor_summary_area() -> Rectangle {
 
 /// The on-screen rectangle of Result Report row `index`.
 ///
-/// The twelve rows share [`basic_motor_summary_area`] at an even pitch, and the
+/// The thirteen rows share [`basic_motor_summary_area`] at an even pitch, and the
 /// block is centred, so every row fits between the panel's top and bottom edges
-/// and no two rows overlap. The 136-pixel band compresses the pitch to eleven
-/// pixels, which still clears the ten-pixel glyph.
+/// and no two rows overlap. The 136-pixel band compresses the pitch to ten
+/// pixels, matching the ten-pixel glyph.
 #[must_use]
 pub const fn basic_motor_summary_row_rect(index: usize) -> Rectangle {
     row_rect_in(basic_motor_summary_area(), index, BASIC_MOTOR_SUMMARY_ROWS)

@@ -28,7 +28,7 @@ use crate::{
         drive::{
             CompletionStatus, CompletionTelemetry, DriveAction, DriveCommand, DriveDirection, DriveDistanceKind,
             DriveQueueBuilder, current_epoch,
-            types::{DriveQueueBuildError, RotationDirection, RotationMotion},
+            types::{DriveCalibrationPath, DriveQueueBuildError, RotationDirection, RotationMotion},
         },
         procedure::{self, Claim, ClaimKind, ClaimOrigin},
     },
@@ -185,6 +185,7 @@ fn build_queue(action: RemoteDriveAction) -> Result<DriveQueueBuilder, DriveQueu
                     DriveDirection::Reverse
                 },
                 speed,
+                calibration: DriveCalibrationPath::Trimmed,
             }))?;
         }
         RemoteDriveAction::Rotate { cdeg, speed } => {

@@ -141,9 +141,10 @@ impl InfoPage {
     const fn row_count(self) -> usize {
         match self {
             Self::Firmware => 9,
-            Self::Power | Self::Distance | Self::Runtime | Self::Sensors => 5,
+            Self::Power | Self::Runtime | Self::Sensors => 5,
+            Self::MotorCal => 8,
+            Self::Distance => 10,
             Self::Attitude => 3,
-            Self::MotorCal => 10,
             // The Motor Curve table has eleven rows. The DMP page also needs eleven:
             // status and snapshot version plus nine bias words, one per row, because
             // three unrestricted `i32`s do not fit the value column on one row.
@@ -274,6 +275,10 @@ fn power_row(info: &SystemInfo, index: usize) -> InfoRow {
 }
 
 /// Build the Motor Cal page's row `index`.
+///
+/// The page is motor-only: the distance scales and their measured flags live on
+/// the Distance page, so the motor rows carry the curve's identity and the four
+/// Test Leg Breakaways only.
 fn motor_cal_row(info: &SystemInfo, index: usize) -> InfoRow {
     let motor = &info.calibration.motor;
     match index {
@@ -281,15 +286,10 @@ fn motor_cal_row(info: &SystemInfo, index: usize) -> InfoRow {
         1 => info_row("Record ver", number_text(motor.record_version.map(u32::from))),
         2 => info_row("Run id", number_text(motor.run_id)),
         3 => info_row("Floor", percent_text(motor.floor_percent)),
-        4 => info_row("Scale", scale_text(motor.scale_counts_per_cm)),
-        5 => info_row(
-            "Measured",
-            measured_text(motor.record_version.is_some(), motor.scale_measured),
-        ),
-        6 => info_row("Brk L fwd", percent_text(motor.breakaways[0])),
-        7 => info_row("Brk L rev", percent_text(motor.breakaways[1])),
-        8 => info_row("Brk R fwd", percent_text(motor.breakaways[2])),
-        9 => info_row("Brk R rev", percent_text(motor.breakaways[3])),
+        4 => info_row("Brk L fwd", percent_text(motor.breakaways[0])),
+        5 => info_row("Brk L rev", percent_text(motor.breakaways[1])),
+        6 => info_row("Brk R fwd", percent_text(motor.breakaways[2])),
+        7 => info_row("Brk R rev", percent_text(motor.breakaways[3])),
         _ => placeholder_row(),
     }
 }
@@ -297,7 +297,7 @@ fn motor_cal_row(info: &SystemInfo, index: usize) -> InfoRow {
 /// Build the Motor Curve page's row `index`.
 ///
 /// The page is two fixed-width tables plus a footer: a counts header and four
-/// leg rows, a corrections header and four leg rows, then the floor and scale.
+/// leg rows, a corrections header and four leg rows, then the Calibration Floor.
 fn motor_curve_row(info: &SystemInfo, index: usize) -> InfoRow {
     let motor = &info.calibration.motor;
     match index {
@@ -311,23 +311,31 @@ fn motor_curve_row(info: &SystemInfo, index: usize) -> InfoRow {
             let leg = index - (CALIBRATION_LEGS + 2);
             info_row(LEG_LABELS[leg], table_value(correction_cells(motor.corrections[leg])))
         }
-        _ if index == 2 * CALIBRATION_LEGS + 2 => info_row("Floor/scale", motor_curve_footer(motor)),
+        _ if index == 2 * CALIBRATION_LEGS + 2 => info_row("Floor", motor_curve_footer(motor)),
         _ => placeholder_row(),
     }
 }
 
 /// Build the Distance page's row `index`.
+///
+/// Each direction shows its applied scale in counts/cm and counts/rev — the
+/// measured scale or the nominal fallback — its measured status and the applied
+/// Direction Speed Trim; the overall Status reads Loaded only when both
+/// directions are measured.
 fn distance_row(info: &SystemInfo, index: usize) -> InfoRow {
     let distance = &info.calibration.distance;
+    let present = distance.record_version.is_some();
     match index {
         0 => info_row("Status", status_text(info.distance_calibration)),
-        1 => info_row("Counts/cm", decimal_text(distance.counts_per_cm)),
-        2 => info_row("Counts/rev", whole_text(distance.counts_per_rev)),
-        3 => info_row(
-            "Measured",
-            measured_text(distance.record_version.is_some(), distance.measured),
-        ),
-        4 => info_row("Record ver", number_text(distance.record_version.map(u32::from))),
+        1 => info_row("Fwd counts/cm", decimal_text(distance.forward.counts_per_cm)),
+        2 => info_row("Fwd counts/rev", whole_text(distance.forward.counts_per_rev)),
+        3 => info_row("Fwd measured", measured_status_text(present, distance.forward.measured)),
+        4 => info_row("Fwd trim", trim_text(distance.forward.speed_trim)),
+        5 => info_row("Rev counts/cm", decimal_text(distance.reverse.counts_per_cm)),
+        6 => info_row("Rev counts/rev", whole_text(distance.reverse.counts_per_rev)),
+        7 => info_row("Rev measured", measured_status_text(present, distance.reverse.measured)),
+        8 => info_row("Rev trim", trim_text(distance.reverse.speed_trim)),
+        9 => info_row("Record ver", number_text(distance.record_version.map(u32::from))),
         _ => placeholder_row(),
     }
 }
@@ -484,14 +492,15 @@ fn percent_text(percent: Option<u8>) -> TextBuf {
     percent.map_or_else(unknown, |percent| text(format_args!("{percent}%")))
 }
 
-/// Format an optional scale to one decimal with its unit, or the unknown marker.
-fn scale_text(counts_per_cm: Option<f32>) -> TextBuf {
-    counts_per_cm.map_or_else(unknown, |counts| text(format_args!("{counts:.1}/cm")))
-}
-
 /// Format an optional value to one decimal, or the unknown marker.
 fn decimal_text(value: Option<f32>) -> TextBuf {
     value.map_or_else(unknown, |value| text(format_args!("{value:.1}")))
+}
+
+/// Format an optional Direction Speed Trim factor to three decimals, or the
+/// unknown marker.
+fn trim_text(value: Option<f32>) -> TextBuf {
+    value.map_or_else(unknown, |value| text(format_args!("{value:.3}")))
 }
 
 /// Format an optional angle to two decimals in degrees, or the unknown marker.
@@ -504,14 +513,15 @@ fn whole_text(value: Option<f32>) -> TextBuf {
     value.map_or_else(unknown, |value| text(format_args!("{value:.0}")))
 }
 
-/// Format measured-or-nominal, or the unknown marker when no record is present.
-fn measured_text(present: bool, measured: bool) -> TextBuf {
+/// Format one direction's measured status, or the unknown marker when no record
+/// is present.
+fn measured_status_text(present: bool, measured: bool) -> TextBuf {
     if !present {
         unknown()
     } else if measured {
         text(format_args!("measured"))
     } else {
-        text(format_args!("nominal"))
+        text(format_args!("Missing"))
     }
 }
 
@@ -531,11 +541,12 @@ fn correction_cells(corrections: [Option<Correction>; CALIBRATION_POINTS]) -> [T
     corrections.map(|correction| correction.map_or_else(unknown, Correction::text))
 }
 
-/// The floor and scale footer, e.g. `Floor 40%  Scale 54.3/cm`.
+/// The Calibration Floor footer, e.g. `Floor 40%`.
+///
+/// The distance scale is not part of the motor curve, so it is not shown here.
 fn motor_curve_footer(motor: &MotorCalibrationSummary) -> TextBuf {
     let floor = percent_text(motor.floor_percent);
-    let scale = scale_text(motor.scale_counts_per_cm);
-    text(format_args!("Floor {}  Scale {}", floor.as_str(), scale.as_str()))
+    text(format_args!("Floor {}", floor.as_str()))
 }
 
 /// Join four cells into one right-aligned, fixed-width row.

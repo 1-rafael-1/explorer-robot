@@ -423,7 +423,7 @@ impl ProcedureId {
     pub const MOTOR_CALIBRATION: Self = Self(0x0002);
     /// Magnetometer calibration.
     pub const MAG_CALIBRATION: Self = Self(0x0003);
-    /// Distance calibration.
+    /// Forward distance calibration.
     pub const DISTANCE_CALIBRATION: Self = Self(0x0004);
     /// Coast and avoid.
     pub const COAST_AND_AVOID: Self = Self(0x0005);
@@ -447,6 +447,11 @@ impl ProcedureId {
     pub const DMP_COMPASS_CALIBRATION: Self = Self(0x000E);
     /// Rangefinder Test, hands-on and never Remote-startable.
     pub const RANGFINDER_TEST: Self = Self(0x000F);
+    /// Reverse distance calibration, hands-on and never Remote-startable.
+    ///
+    /// Additive to [`Self::DISTANCE_CALIBRATION`], which stays the Forward
+    /// distance-calibration identity.
+    pub const DISTANCE_CALIBRATION_REVERSE: Self = Self(0x0010);
 
     /// Wraps a raw wire value, including one this version does not know.
     #[must_use]

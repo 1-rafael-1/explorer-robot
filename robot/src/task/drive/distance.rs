@@ -22,7 +22,7 @@ use drive_core::{
     DriveDirection, DriveDistanceKind, EncoderSample, Intent, IntentAction, IntentParams, Observation, YawSample,
 };
 use embassy_time::Instant;
-use motor_cal::DistanceScale;
+use motor_cal::{Direction, DirectionalDistanceScale};
 
 use crate::{
     system::state::calibration,
@@ -35,7 +35,7 @@ use crate::{
                 data::{self as feedback, IMU_FEEDBACK_CHANNEL},
             },
             state::ActiveIntent,
-            types::{CompletionStatus, DriveCompletion},
+            types::{CompletionStatus, DriveCalibrationPath, DriveCompletion},
         },
         sensors::imu::ImuMeasurement,
     },
@@ -44,6 +44,10 @@ use crate::{
 /// Encoder sampling interval for a distance drive, matching the model's control
 /// cadence.
 const ENCODER_SAMPLING_INTERVAL_MS: u64 = 20;
+
+/// Interval between high-rate distance trace logs when `telemetry_logs` is on.
+#[cfg(feature = "telemetry_logs")]
+const TRACE_LOG_INTERVAL_MS: u64 = 100;
 
 /// Completion detail for the adapter's non-blocking action guard.
 ///
@@ -67,16 +71,17 @@ pub(super) async fn init(
     kind: DriveDistanceKind,
     direction: DriveDirection,
     speed: u8,
+    calibration: DriveCalibrationPath,
     completion_requested: bool,
 ) -> Option<ActiveIntent> {
-    let scale = drive_scale().await;
+    let scales = drive_scales(direction).await;
     let started_at_ms = Instant::now().as_millis();
     let mut model = Intent::new(
         IntentParams::DriveDistance {
             kind,
             direction,
             speed,
-            scale,
+            scale: scales,
         },
         started_at_ms,
     );
@@ -99,6 +104,7 @@ pub(super) async fn init(
     Some(ActiveIntent::DriveDistance {
         model,
         completion_requested,
+        calibration,
     })
 }
 
@@ -120,14 +126,38 @@ pub(super) async fn init_continuous(direction: DriveDirection, speed: u8, comple
 }
 
 /// Run the model until it finishes, fails or an interrupt preempts a wait.
-pub(super) async fn run_distance_poll(model: &mut Intent) -> IntentPoll {
+///
+/// `calibration` selects the calibration path for this intent's track commands;
+/// normal distance travel and continuous drive use `Trimmed`.
+pub(super) async fn run_distance_poll(model: &mut Intent, calibration: DriveCalibrationPath) -> IntentPoll {
     // A distance drive starts from the first observation the sensors can give;
     // the model captures the heading reference or waits its 50 ms bound.
     let mut observation = build_observation().await;
     let mut guard = ActionGuard::new();
+    #[cfg(feature = "telemetry_logs")]
+    let mut last_trace_logged_ms: Option<u64> = None;
 
     loop {
         let step = model.step(&observation);
+
+        #[cfg(feature = "telemetry_logs")]
+        if let Some(trace) = step.trace
+            && last_trace_logged_ms.is_none_or(|last| observation.now_ms.saturating_sub(last) >= TRACE_LOG_INTERVAL_MS)
+        {
+            last_trace_logged_ms = Some(observation.now_ms);
+            info!(
+                "distance trace: yaw={=?} reference_yaw={=?} remaining_revs={=f32} left_revs={=f32} right_revs={=f32} heading_error={=?} left={=?} right={=?} deadline={=?}",
+                trace.yaw_deg,
+                trace.target_yaw_deg,
+                trace.remaining_revs,
+                trace.achieved_left_revs,
+                trace.achieved_right_revs,
+                trace.heading_error_deg,
+                trace.left,
+                trace.right,
+                trace.deadline_ms
+            );
+        }
 
         match step.action {
             IntentAction::WaitUntil { deadline_ms } => {
@@ -141,7 +171,7 @@ pub(super) async fn run_distance_poll(model: &mut Intent) -> IntentPoll {
                 return IntentPoll::Step(adapter::terminal(model, OUTCOME_MISSING_LABEL));
             }
             action => {
-                adapter::execute_non_blocking(action).await;
+                adapter::execute_non_blocking(action, calibration).await;
                 if !guard.record() {
                     return IntentPoll::Step(adapter::adapter_failure(model, ACTION_LOOP_LABEL));
                 }
@@ -195,18 +225,34 @@ async fn finish_without_controller(model: &Intent, completion_requested: bool) {
     api::send_completion(completion_requested, DriveCompletion { status, telemetry }).await;
 }
 
-/// The encoder scale a new distance drive uses.
+/// The directional scales a new distance drive uses.
 ///
-/// A measured scale published to the calibration leaf wins; without one, the
-/// drive uses the inferred nominal counts/cm so a fresh robot still drives the
-/// distance it was asked for. The log names the fallback once per drive.
-async fn drive_scale() -> DistanceScale {
-    calibration::get_distance_scale().await.unwrap_or_else(|| {
-        let scale = DistanceScale::nominal();
+/// The travel direction's measured scale wins; without one, that direction uses
+/// the inferred nominal scale and never borrows the other direction's measured
+/// scale. The log names the scale in force once per drive.
+async fn drive_scales(direction: DriveDirection) -> DirectionalDistanceScale {
+    let scales = calibration::get_directional_distance_scale().await;
+    let travel = match direction {
+        DriveDirection::Forward => Direction::Forward,
+        DriveDirection::Reverse => Direction::Reverse,
+    };
+    let scale = scales.scale(travel);
+    let direction_label = match direction {
+        DriveDirection::Forward => "forward",
+        DriveDirection::Reverse => "reverse",
+    };
+    if scales.is_measured(travel) {
         info!(
-            "Distance drive: no measured scale - using nominal {=f32} counts/cm",
+            "Distance drive: using measured {=str} scale {=f32} counts/cm",
+            direction_label,
             scale.counts_per_cm()
         );
-        scale
-    })
+    } else {
+        info!(
+            "Distance drive: no measured {=str} scale - using nominal {=f32} counts/cm",
+            direction_label,
+            scale.counts_per_cm()
+        );
+    }
+    scales
 }

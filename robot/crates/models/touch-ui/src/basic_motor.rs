@@ -50,7 +50,9 @@
 //! built once from the twenty Power Step outcomes the task recorded, so the live
 //! publish path never copies the whole table. A point that did not show
 //! sustained motion renders `--`, never `0`, and a Test Leg that never moved
-//! renders `--` in its Breakaway and every count cell.
+//! renders `--` in its Breakaway and every count cell. A Basic Motor Test's
+//! footer carries `Corr max` and `All-leg max`; a Motor Calibration's footer
+//! carries its saved/not-saved status.
 
 use crate::buffer::TextBuf;
 
@@ -76,6 +78,15 @@ pub enum Direction {
 }
 
 impl Direction {
+    /// The spelled-out direction label, e.g. `Forward`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Forward => "Forward",
+            Self::Reverse => "Reverse",
+        }
+    }
+
     /// The operator-facing abbreviation the pair rows use, e.g. `Fwd`.
     ///
     /// [`TestLeg::label`] keeps its spelled-out form for the Activity phase
@@ -172,6 +183,19 @@ pub enum SummaryStatus {
     Unconfirmed(&'static str),
 }
 
+impl SummaryStatus {
+    /// The saved/not-saved footer line, shared by the Motor Calibration and
+    /// Distance Calibration Result Reports.
+    #[must_use]
+    pub fn line(self) -> TextBuf {
+        match self {
+            Self::Saved => line_text(format_args!("Saved")),
+            Self::NotSaved(reason) => line_text(format_args!("Not saved: {reason}")),
+            Self::Unconfirmed(reason) => line_text(format_args!("Unconfirmed: {reason}")),
+        }
+    }
+}
+
 /// Where the Basic Motor Test's curve-applied verification cycle found its worst
 /// Track Divergence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,20 +208,40 @@ pub struct CorrectedMax {
     pub power: u8,
 }
 
+/// Where the Basic Motor Test's curve-applied verification cycle found its worst
+/// All-Leg Divergence over the four corrected Test Legs.
+///
+/// The direction is the direction of the slowest Test Leg at the worst gated Power
+/// Step, as reported by `motor-cal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllLegMax {
+    /// The divergence in tenths of a percent: `21` is `2.1 %`.
+    pub tenths: u16,
+    /// The direction of the slowest Test Leg at the worst gated Power Step.
+    pub direction: Direction,
+    /// The power of the worst gated four-leg point, in percent.
+    pub power: u8,
+}
+
 /// The Basic Motor Test's curve-applied verification result.
 ///
 /// The raw cycle measures the drivetrain; the verification cycles command the
-/// loaded curve and measure how closely the two tracks actually match. The panel
-/// shows the worst mean in the Result Report's footer, next to the raw tables, so
-/// the operator can tell the drivetrain difference apart from the residual the
-/// calibration leaves.
+/// loaded curve and measure how closely the two tracks and both directions
+/// actually match. The panel shows the worst means in the Result Report's footer,
+/// next to the raw tables, so the operator can tell the drivetrain difference
+/// apart from the residual the calibration leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CorrectedCheck {
     /// No curve was loaded, so the verification cycles were skipped.
     NoCurve,
-    /// The verification cycles measured this worst gated pair.
-    Measured(CorrectedMax),
-    /// The verification cycles produced no gated point.
+    /// The verification cycles measured this worst gated pair and four-leg point.
+    Measured {
+        /// The worst gated Track Divergence across the two verification cycles.
+        max: CorrectedMax,
+        /// The worst gated All-Leg Divergence, when it could be measured.
+        all_leg: Option<AllLegMax>,
+    },
+    /// The verification cycles produced no usable gated point.
     Unavailable,
 }
 
@@ -223,7 +267,7 @@ pub struct StepIndex {
 enum Pass {
     /// Raw `SetTracksRaw`: the drivetrain with the curve bypassed.
     Raw,
-    /// Curve-applied `SetTracks`: the corrected pair the robot drives.
+    /// Curve-applied `SetTracksMotorOnly`: the corrected pair the test verifies.
     Corrected,
 }
 
@@ -871,8 +915,9 @@ impl Default for BasicMotorSummaryBuilder {
 /// (the loaded curve's floor when the task knows it, else the highest Breakaway)
 /// and the raw spread at 100 %. A Motor Calibration adds the optional
 /// [`SummaryStatus`] footer; the Basic Motor Test adds the optional
-/// [`CorrectedCheck`] footer instead. Every value is `Copy + Eq`, so the finished
-/// status view's redraw comparison stays exact.
+/// [`CorrectedCheck`] footer with `Corr max` and `All-leg max` lines instead.
+/// Every value is `Copy + Eq`, so the finished status view's redraw comparison
+/// stays exact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BasicMotorSummary {
     /// The four Test Legs, in cycle order.
@@ -1013,8 +1058,9 @@ impl BasicMotorSummary {
         line
     }
 
-    /// The footer row's line: the saved/not-saved status when there is one, else
-    /// the Basic Motor Test's corrected verification.
+    /// The first footer line: the saved/not-saved status when there is one, else
+    /// the Basic Motor Test's corrected Track Divergence line. The second footer
+    /// line is [`all_leg_line`](Self::all_leg_line).
     #[must_use]
     pub fn footer_line(&self) -> Option<TextBuf> {
         self.status_line().or_else(|| self.precision_line())
@@ -1027,21 +1073,33 @@ impl BasicMotorSummary {
     #[must_use]
     pub fn precision_line(&self) -> Option<TextBuf> {
         let corrected = self.corrected?;
-        let mut line = TextBuf::new();
-        match corrected {
-            CorrectedCheck::NoCurve => line.fill(format_args!("No curve - run Motor")),
-            CorrectedCheck::Unavailable => line.fill(format_args!("Corr max --")),
-            CorrectedCheck::Measured(max) => {
-                let whole = max.tenths / 10;
-                let fraction = max.tenths % 10;
-                line.fill(format_args!(
-                    "Corr max {whole}.{fraction}% {} {}%",
-                    max.direction.short_label(),
-                    max.power
-                ));
-            }
+        Some(match corrected {
+            CorrectedCheck::NoCurve => line_text(format_args!("No curve - run Motor")),
+            CorrectedCheck::Unavailable => line_text(format_args!("Corr max --")),
+            CorrectedCheck::Measured { max, .. } => max_line("Corr max", max.tenths, max.direction, max.power),
+        })
+    }
+
+    /// The All-Leg Divergence line, e.g. `All-leg max 2.1% Fwd 80%`.
+    ///
+    /// `None` when there is no verification to report (`No curve`), the summary
+    /// is a Motor Calibration, or a saved/not-saved status footer is set. An
+    /// incomplete verification reads `All-leg max --`.
+    #[must_use]
+    pub fn all_leg_line(&self) -> Option<TextBuf> {
+        if self.status.is_some() {
+            return None;
         }
-        Some(line)
+        let corrected = self.corrected?;
+        Some(match corrected {
+            CorrectedCheck::NoCurve => return None,
+            CorrectedCheck::Unavailable | CorrectedCheck::Measured { all_leg: None, .. } => {
+                line_text(format_args!("All-leg max --"))
+            }
+            CorrectedCheck::Measured {
+                all_leg: Some(all_leg), ..
+            } => max_line("All-leg max", all_leg.tenths, all_leg.direction, all_leg.power),
+        })
     }
 
     /// The optional saved/not-saved footer line, e.g. `Saved` or
@@ -1049,18 +1107,10 @@ impl BasicMotorSummary {
     ///
     /// `None` when the summary carries no saved/not-saved status; the Basic Motor
     /// Test's footer then carries the corrected verification through
-    /// [`footer_line`](Self::footer_line).
+    /// [`footer_line`](Self::footer_line) and [`all_leg_line`](Self::all_leg_line).
     #[must_use]
     pub fn status_line(&self) -> Option<TextBuf> {
-        self.status.map(|status| {
-            let mut line = TextBuf::new();
-            match status {
-                SummaryStatus::Saved => line.fill(format_args!("Saved")),
-                SummaryStatus::NotSaved(reason) => line.fill(format_args!("Not saved: {reason}")),
-                SummaryStatus::Unconfirmed(reason) => line.fill(format_args!("Unconfirmed: {reason}")),
-            }
-            line
-        })
+        self.status.map(SummaryStatus::line)
     }
 }
 
@@ -1122,4 +1172,24 @@ fn percent_value(percent: u32) -> TextBuf {
     let mut value = TextBuf::new();
     value.fill(format_args!("{percent}%"));
     value
+}
+
+/// Format one line of text into a fresh buffer.
+fn line_text(args: core::fmt::Arguments<'_>) -> TextBuf {
+    let mut line = TextBuf::new();
+    line.fill(args);
+    line
+}
+
+/// Format a corrected-verification maximum, e.g. `Corr max 1.6% Fwd 90%` or
+/// `All-leg max 2.1% Rev 80%`.
+fn max_line(label: &str, tenths: u16, direction: Direction, power: u8) -> TextBuf {
+    let whole = tenths / 10;
+    let fraction = tenths % 10;
+    let mut line = TextBuf::new();
+    line.fill(format_args!(
+        "{label} {whole}.{fraction}% {} {power}%",
+        direction.short_label()
+    ));
+    line
 }

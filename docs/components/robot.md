@@ -60,8 +60,12 @@ query responses specify.
 Power, Calibration, Runtime, Sensors — and `Calibration` opens a nested submenu
 of Motor Cal, Motor Curve, Distance, DMP and Attitude. Each detail entry is a full,
 non-scrolling page: 12 rows at an 11-pixel pitch (`INFO_PAGE_ROWS`,
-`INFO_PAGE_ROW_H`) with a 96-pixel label column. Firmware 9 rows; Power, Distance,
-Runtime and Sensors 5; Attitude 3; Motor Cal 10; Motor Curve and DMP 11. `InfoPage` and `InfoRow`
+`INFO_PAGE_ROW_H`) with a 96-pixel label column. Firmware 9 rows; Power, Runtime
+and Sensors 5; Attitude 3; Motor Cal 8; Distance 10; Motor Curve and DMP 11.
+The Distance page shows separate Forward and Reverse counts/cm, counts/rev,
+measured status and applied Direction Speed Trim, and reports overall Distance
+`Loaded` only when both directions are measured; Motor Cal keeps motor-only
+rows. `InfoPage` and `InfoRow`
 are pure builders in `touch-ui`; the rows are built on demand from the `Copy`
 `SystemInfo` snapshot and are never retained. Every unread value renders `—`
 (the ASCII font draws a hyphen on the glass).
@@ -72,7 +76,7 @@ tick in the documented lock order: the power accessor first, then
 boot, LiDAR and rangefinder leaves. No lock is held across an await. It maps the
 compiled stamp and the retained link snapshot, drops the Bridge identity when it
 is absent or stale, and reads the link-protocol version from the compiled
-constants (`2.2`).
+constants (`2.3`).
 
 **The `BootInfo` leaf.** `system/state/boot.rs` reads the `POWMAN` reset-cause
 flags once at startup into a compact flag bag (power-on, brown-out, glitch,
@@ -82,9 +86,33 @@ the raw flags at boot. The leaf is read-only after startup.
 
 **The calibration summary.** `CalibrationState` retains a `CalibrationSummary`
 leaf (record format version, run id, floor, per-leg breakaways, the four powers'
-counts and corrections, the measured scale, the nine DMP bias words, and the
-Attitude Zero record version/pitch/roll). It is built once at boot load and again
-when a save lands, so the UI tick copies it and never reads flash.
+counts and corrections, both direction scales and measured flags with their
+derived Direction Speed Trim, the nine DMP bias words, and the Attitude Zero
+record version/pitch/roll). The Motor Calibration record is format version 5: it
+always carries the motor curve, raw measurements, both direction scales and a
+non-zero Calibration Run Id; version 4 and curve-less records are rejected as
+not calibrated and never migrated. A distance-scale save preserves the curve,
+raw measurements, run id and the other direction, and updates the scales and
+derived trim immediately after flash confirmation. The summary is built once at
+boot load and again when a save lands, so the UI tick copies it and never reads
+flash. The motor driver applies the trim on normal `SetTracks` (`TRIMMED`) and
+skips it on the motor-only path (`MOTOR_ONLY`); the raw policy (`RAW`) bypasses
+both.
+
+**Distance Calibration procedures.** `Calibrate` lists `Distance Fwd` and
+`Distance Rev` together at the end, both hands-on and panel-only. Each requires
+a loaded Motor Calibration Curve, drives the fixed 150 cm leg at speed 80 in its
+direction on the nominal scale through the motor-only path (curve applied,
+Direction Speed Trim skipped), and saves only its own direction's scale and
+measured flag with flash confirmation, preserving the motor curve, run id and the
+other direction. A save timeout matches the Motor and Attitude saves: the runtime
+applied scale is left unchanged and the Result Report reads `Unconfirmed: save
+timed out`, but the dispatched flash write may still land, so a reboot may load
+the new scale; only `QueueFull`, `WriteFailed` and `ReadFailed` prove nothing was
+written. The Forward procedure keeps wire `ProcedureId` `0x0004`; the
+Reverse procedure adds the additive `0x0010`. The Catalogue, Activity stream and
+command mapping carry both, and the Reverse entry carries the same calibration
+flag and disabled-for-Remote availability as Forward.
 
 See the [firmware identity bench and glass pass](../agents/firmware-identity-bench.md)
 for the manual acceptance; it is **pending/manual**, not a verified result.
@@ -142,7 +170,7 @@ A cold cache compiles the whole workspace; a warm cache compiles only what
 changed. Either way the last line is the invariant:
 
 ```text
-   Compiling link-protocol v2.0.0 (...)
+   Compiling link-protocol v2.3.0 (...)
    Compiling link-core v0.1.0 (...)
     Finished `release` profile [optimized + debuginfo] target(s) in 0.61s
 ```
@@ -250,6 +278,15 @@ Use `--features telemetry_logs` when bench-testing those:
 ```sh
 cargo run -p explorer-robot --release --features telemetry_logs
 ```
+
+Turns Test also carries the telemetry-gated DMP lifecycle A/B. The baseline
+`--features telemetry_logs` build stops and restarts the DMP between turns;
+`--features telemetry_logs_dmp_continuous` holds one stream across all turns,
+braked rests and the inter-block pause. The captures identify the arm with
+`turns: dmp_ab mode=...` (plus build identity and start time), log fresh-start
+transient and stable yaw with `imu: fresh_start`, and log per-phase zero-motion
+yaw under `turns: rest_yaw`. Default builds keep the per-turn lifecycle and
+emit none of these logs; cold-start DMP Settling is unchanged.
 
 ### Recovery
 

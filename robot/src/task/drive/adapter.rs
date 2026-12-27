@@ -19,7 +19,7 @@ use crate::{
     system::state::motion,
     task::{
         drive::{api::DRIVE_INTERRUPT, types},
-        motor_driver::{self, MotorCommand},
+        motor_driver::{self, CalibrationLayers, MotorCommand, StageOperation, TrackPolicy},
     },
 };
 
@@ -83,11 +83,25 @@ impl ActionGuard {
 
 /// Execute one non-blocking model action.
 ///
-/// `WaitUntil` and `Finished` are observation boundaries the caller handles; if
-/// either reaches this function it is ignored.
-pub(super) async fn execute_non_blocking(action: IntentAction) {
+/// `calibration` selects the calibration path for the track commands this action
+/// emits. A `CorrectionStep` always routes to the trimmed guard-bypassing policy,
+/// never the motor-only path. `WaitUntil` and `Finished` are observation
+/// boundaries the caller handles; if either reaches this function it is ignored.
+pub(super) async fn execute_non_blocking(action: IntentAction, calibration: types::DriveCalibrationPath) {
     match action {
-        IntentAction::SetTracks { left, right } => send_tracks(left, right).await,
+        IntentAction::SetTracks { left, right } => send_tracks(left, right, calibration).await,
+        IntentAction::CorrectionStep { left, right } => {
+            send_track_command(
+                MotorCommand::SetTracks {
+                    left_speed: left,
+                    right_speed: right,
+                    policy: TrackPolicy::CORRECTION_STEP,
+                },
+                left,
+                right,
+            )
+            .await;
+        }
         IntentAction::BrakeAll => {
             motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
             motion::set_track_speeds(0, 0).await;
@@ -136,11 +150,31 @@ pub(super) fn adapter_failure(model: &Intent, reason: &'static str) -> IntentSte
 }
 
 /// Send a calibrated track command and publish the logical speeds.
-async fn send_tracks(left: i8, right: i8) {
-    motor_driver::send_motor_command(MotorCommand::SetTracks {
+async fn send_tracks(left: i8, right: i8, calibration: types::DriveCalibrationPath) {
+    let command = MotorCommand::SetTracks {
         left_speed: left,
         right_speed: right,
-    })
-    .await;
+        policy: guarded_policy(calibration),
+    };
+    send_track_command(command, left, right).await;
+}
+
+/// Map the drive-domain calibration choice onto the motor driver's track policy.
+///
+/// This is the one place [`types::DriveCalibrationPath`] is converted to the
+/// motor-driver vocabulary; every distance path passes through here.
+const fn guarded_policy(calibration: types::DriveCalibrationPath) -> TrackPolicy {
+    TrackPolicy {
+        calibration: match calibration {
+            types::DriveCalibrationPath::MotorOnly => CalibrationLayers::MotorOnly,
+            types::DriveCalibrationPath::Trimmed => CalibrationLayers::Trimmed,
+        },
+        shaping: StageOperation::Guarded,
+    }
+}
+
+/// Send a track command and publish its logical speeds to motion state.
+async fn send_track_command(command: MotorCommand, left: i8, right: i8) {
+    motor_driver::send_motor_command(command).await;
     motion::set_track_speeds(left, right).await;
 }

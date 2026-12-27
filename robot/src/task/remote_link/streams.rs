@@ -85,10 +85,11 @@ pub async fn sample_and_publish(core: &mut LinkCore, now_ms: u64) {
 /// This is the one list: [`procedure_id`] is the one id table, and the command
 /// seam searches this array for the inverse rather than restating either.
 /// Manual Drive is an Activity, not a Procedure, so it is absent.
-pub(super) const PROCEDURES: [Procedure; 12] = [
+pub(super) const PROCEDURES: [Procedure; 13] = [
     Procedure::MotorCalibration,
     Procedure::DmpCompassCalibration,
     Procedure::DistanceCalibration,
+    Procedure::DistanceCalibrationReverse,
     Procedure::CoastAndAvoid,
     Procedure::AttemptStraight,
     Procedure::BasicMotor,
@@ -114,6 +115,7 @@ pub(super) const fn procedure_id(procedure: Procedure) -> ProcedureId {
         // this arm.
         Procedure::Attitude => ProcedureId::IDLE,
         Procedure::DistanceCalibration => ProcedureId::DISTANCE_CALIBRATION,
+        Procedure::DistanceCalibrationReverse => ProcedureId::DISTANCE_CALIBRATION_REVERSE,
         Procedure::CoastAndAvoid => ProcedureId::COAST_AND_AVOID,
         Procedure::AttemptStraight => ProcedureId::ATTEMPT_STRAIGHT,
         Procedure::BasicMotor => ProcedureId::BASIC_MOTOR,

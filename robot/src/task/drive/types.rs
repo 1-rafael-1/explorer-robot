@@ -30,6 +30,20 @@ pub enum DriveCommand {
     Drive(DriveAction),
 }
 
+/// Which calibration layers a `DriveDistance` intent's track commands apply.
+///
+/// The drive-domain choice between the two guarded calibration paths; the
+/// adapter maps it onto the motor driver's `TrackPolicy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriveCalibrationPath {
+    /// The Motor Calibration Curve and Direction Speed Trim
+    /// (`TrackPolicy::TRIMMED`).
+    Trimmed,
+    /// The Motor Calibration Curve with Direction Speed Trim skipped
+    /// (`TrackPolicy::MOTOR_ONLY`).
+    MotorOnly,
+}
+
 /// Motion control commands with associated parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DriveAction {
@@ -56,6 +70,12 @@ pub enum DriveAction {
         direction: DriveDirection,
         /// Target speed magnitude (0-100).
         speed: u8,
+        /// Calibration layers applied to this intent's track commands.
+        ///
+        /// Distance Calibration legs select `MotorOnly` so the scales being
+        /// measured cannot alter the calibration drive; normal distance travel
+        /// uses `Trimmed`.
+        calibration: DriveCalibrationPath,
     },
     /// Drive at a speed and hold a heading until interrupted.
     ///
@@ -186,7 +206,8 @@ impl DriveQueueSubmitError {
 /// Declared by the control module, executed by the dispatch.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum IntentTeardown {
-    /// Stop rotation IMU streaming.
+    /// Stop rotation IMU streaming (and rotation encoder sampling under
+    /// `telemetry_logs`).
     RotationImu,
     /// Stop distance IMU + motors.
     DistanceImuAndMotors,

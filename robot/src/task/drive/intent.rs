@@ -47,10 +47,12 @@ pub(super) async fn poll_active_intent(loop_state: &mut DriveLoop) -> Option<Act
         }) => Some(intent_poll_to_outcome(
             rotation::run_rotation_poll(model, *started_at_ms).await,
         )),
-        Some(
-            super::state::ActiveIntent::DriveDistance { model, .. }
-            | super::state::ActiveIntent::DriveContinuous { model, .. },
-        ) => Some(intent_poll_to_outcome(distance::run_distance_poll(model).await)),
+        Some(super::state::ActiveIntent::DriveDistance { model, calibration, .. }) => Some(intent_poll_to_outcome(
+            distance::run_distance_poll(model, *calibration).await,
+        )),
+        Some(super::state::ActiveIntent::DriveContinuous { model, .. }) => Some(intent_poll_to_outcome(
+            distance::run_distance_poll(model, types::DriveCalibrationPath::Trimmed).await,
+        )),
         Some(super::state::ActiveIntent::BrakeCoast { model, .. }) => {
             Some(intent_poll_to_outcome(brake_coast::run_brake_coast_poll(model).await))
         }

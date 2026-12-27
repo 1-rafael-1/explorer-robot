@@ -3,16 +3,18 @@
 //!
 //! # Flow
 //!
-//! 1. The calibration task backs up the scale in force and puts the nominal scale
-//!    in force with [`begin`], so the commanded distance is the nominal 150 cm
-//!    whatever the robot was calibrated with.
-//! 2. [`run_drive_step`] counts down, drives the fixed distance, and brakes. It
-//!    returns the raw encoder counts accumulated over the leg with
-//!    [`DriveOutcome::Complete`].
+//! 1. The calibration task backs up only the measured direction's previous scale
+//!    and puts the nominal scale in force for that direction with [`begin`], so
+//!    the commanded distance is the nominal 150 cm whatever the robot was
+//!    calibrated with. The other direction's scale is left alone.
+//! 2. [`run_drive_step`] counts down, drives the fixed distance in the requested
+//!    direction, and brakes. It returns the raw encoder counts accumulated over
+//!    the leg with [`DriveOutcome::Complete`].
 //! 3. The operator measures how far the robot actually travelled and enters it on
 //!    the panel's value screen; the UI sends the answer with [`send_decision`] and
 //!    the calibration task's [`commit`] divides the accumulated counts by that
-//!    measured distance, or [`abort`] restores the backed-up scale.
+//!    measured distance, saves it with flash confirmation, or [`abort`] restores
+//!    the backed-up direction scale.
 //!
 //! The counts travel in the drive step's return value rather than a shared slot,
 //! so the figure the commit uses belongs to the leg that just ran and cannot race
@@ -20,22 +22,33 @@
 //!
 //! A zero or negative measured distance, or a resulting scale outside the model's
 //! plausibility band, fails the procedure and saves nothing; cancelling is the
-//! screen's explicit Cancel action rather than a magic value.
+//! screen's explicit Cancel action rather than a magic value. The durable save is
+//! sequenced with a flash reply and timeout, so the new scale is published only
+//! after the record is confirmed and a save failure restores the previous scale.
+//!
+//! A save timeout is unconfirmed rather than a proven failure, matching the Motor
+//! and Attitude saves: the runtime applied scale is left unchanged and the Result
+//! Report reads `Unconfirmed: save timed out`, but the dispatched `store_item` may
+//! still complete after the deadline, so a reboot may load the new scale. Only
+//! `QueueFull`, `WriteFailed` and `ReadFailed` prove nothing was written; the flash
+//! task offers no cancel path for an in-flight write.
 //!
 //! The running screen reads the drive step's phase from the activity state; the
 //! step's failure reason goes there too.
 
-use defmt::info;
+use defmt::{info, warn};
 use embassy_futures::select::{Either, select};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, mutex::Mutex};
-use motor_cal::{DistanceScale, ScaleError};
+use motor_cal::{Direction, DistanceScale, SPROCKET_CIRCUMFERENCE_CM};
+use touch_ui::{Direction as UiDirection, DistanceCalibrationResult, SummaryStatus};
 
 use crate::{
     system::state::{activity, calibration},
     task::{
         drive::{
             CompletionStatus, CompletionTelemetry, DriveAction, DriveCommand, DriveDirection, DriveDistanceKind,
-            DriveQueueBuilder, DriveQueueCompletion, send_drive_command, types::DriveQueueBuildError,
+            DriveQueueBuilder, DriveQueueCompletion, send_drive_command,
+            types::{DriveCalibrationPath, DriveQueueBuildError},
         },
         io::flash_storage,
         procedure::Claim,
@@ -46,7 +59,7 @@ use crate::{
 pub const DRIVE_DISTANCE_CM: f32 = 150.0;
 
 /// Speed the calibration drives at (0-100).
-const DRIVE_SPEED: u8 = 70;
+const DRIVE_SPEED: u8 = 80;
 
 /// Countdown before the drive, in seconds.
 const COUNTDOWN_SECONDS: u64 = 3;
@@ -54,34 +67,22 @@ const COUNTDOWN_SECONDS: u64 = 3;
 /// Settle time after the brake, in milliseconds.
 const SETTLE_MS: u64 = 500;
 
-/// The encoder scale that was in force before the calibration started.
+/// The direction scale that was in force before the calibration started.
 ///
-/// [`PreviousScale::Unset`] means no calibration is in flight.
-/// [`PreviousScale::Uncalibrated`] means the robot had no measured scale, so an
-/// abort must leave it uncalibrated instead of inventing one. A mutex is enough:
-/// begin, commit and abort all run on the one calibration task.
+/// The backup names the one direction this run overrides, so an abort restores
+/// only that direction and leaves the other direction's scale untouched.
 #[derive(Clone, Copy)]
-enum PreviousScale {
-    /// No run has backed up a scale.
-    Unset,
-    /// The robot was uncalibrated when the run began.
-    Uncalibrated,
-    /// This scale was in force when the run began.
-    Calibrated(DistanceScale),
+struct PreviousScale {
+    /// The direction this run overrode.
+    direction: Direction,
+    /// The measured scale that was in force, or `None` when the direction was
+    /// uncalibrated before the run.
+    scale: Option<DistanceScale>,
 }
 
-impl PreviousScale {
-    /// The backup state for the scale that was in force.
-    const fn of(scale: Option<DistanceScale>) -> Self {
-        match scale {
-            Some(scale) => Self::Calibrated(scale),
-            None => Self::Uncalibrated,
-        }
-    }
-}
-
-/// The scale backup slot.
-static PREVIOUS_SCALE: Mutex<CriticalSectionRawMutex, PreviousScale> = Mutex::new(PreviousScale::Unset);
+/// The scale backup slot. A mutex is enough: begin, commit and abort all run on
+/// the one calibration task, and only one calibration holds the Active Claim.
+static PREVIOUS_SCALE: Mutex<CriticalSectionRawMutex, Option<PreviousScale>> = Mutex::new(None);
 
 /// What the distance calibration's drive step did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +110,19 @@ pub enum DistanceDecision {
     Commit(i32),
     /// Restore the scale that was in force before the run.
     Cancel,
+}
+
+/// The outcome of a commit attempt, carried to the Result Report.
+#[derive(Clone, Copy)]
+pub struct CommitOutcome {
+    /// The centreline encoder counts used for the scale.
+    pub counts: u32,
+    /// The distance the operator measured, in centimetres.
+    pub measured_cm: i32,
+    /// The computed scale, present when the measurement itself was plausible.
+    pub scale: Option<DistanceScale>,
+    /// The saved/not-saved status: Saved only after durable confirmation.
+    pub status: SummaryStatus,
 }
 
 /// How long the task waits for a decision before re-checking the stop latch.
@@ -146,96 +160,163 @@ pub(super) async fn wait_for_decision_or_stop(claim: &Claim) -> Option<DistanceD
     }
 }
 
-/// Read the current scale into the backup slot and put the nominal scale in force.
+/// Read the current scales into the backup slot and put the nominal scale in
+/// force for `direction`.
 ///
 /// The calibration task calls this before [`run_drive_step`], so the leg always
-/// runs on the nominal commanded distance whatever scale was in force. The run is
-/// measured, not tuned: the nominal scale is the inferred counts/cm, and the leg's
-/// accumulated counts are what produce the replacement.
-pub async fn begin() {
-    let previous = calibration::get_distance_scale().await;
-    *PREVIOUS_SCALE.lock().await = PreviousScale::of(previous);
+/// runs on the nominal commanded distance whatever scale was in force. Only the
+/// requested direction is overridden; the other direction keeps its scale. The run
+/// is measured, not tuned: the nominal scale is the inferred counts/cm, and the
+/// leg's accumulated counts are what produce the replacement.
+pub async fn begin(direction: DriveDirection) {
+    let travel = model_direction(direction);
+    let current = calibration::get_directional_distance_scale().await;
+    let previous = current.measured(travel);
+    *PREVIOUS_SCALE.lock().await = Some(PreviousScale {
+        direction: travel,
+        scale: previous,
+    });
 
     let nominal = DistanceScale::nominal();
-    calibration::set_distance_scale(Some(nominal)).await;
+    calibration::set_distance_scales(current.with_unmeasured(travel)).await;
 
     if let Some(previous) = previous {
         info!(
-            "Distance calibration: nominal {=f32} counts/cm in force, was {=f32}",
+            "Distance calibration ({}): nominal {=f32} counts/cm in force, was {=f32}",
+            direction_label(direction),
             nominal.counts_per_cm(),
             previous.counts_per_cm()
         );
     } else {
         info!(
-            "Distance calibration: nominal {=f32} counts/cm in force, was uncalibrated",
+            "Distance calibration ({}): nominal {=f32} counts/cm in force, was uncalibrated",
+            direction_label(direction),
             nominal.counts_per_cm()
         );
     }
 }
 
 /// Commit the scale implied by the leg's accumulated counts and the measured
-/// distance.
+/// distance, confirming the save with flash.
 ///
 /// Both tracks ran the same leg under heading correction, so their mean count is
-/// the centreline count. The scale is published to the calibration leaf and
-/// handed to flash storage before the backup slot is cleared, so a Stop after the
-/// commit cannot resurrect the old scale.
+/// the centreline count. The scale is derived and validated first; a valid scale
+/// is handed to flash storage, which publishes the new directional scales only
+/// after `store_item` succeeds and answers with the durable result. The backup
+/// slot is cleared only after a confirmed save, so a Stop after a failure cannot
+/// resurrect anything else.
 ///
-/// # Errors
-///
-/// Returns [`ScaleError`] when the measured distance is zero or negative, or when
-/// the resulting scale is outside the model's plausibility band. Nothing is
-/// published or saved in that case; the caller restores the backed-up scale with
-/// [`abort`].
-// `measured_cm` is a panel-entered whole number of centimetres, far below the
-// exact-integer range of `f32`.
-#[allow(clippy::cast_precision_loss)]
-pub async fn commit(measured_cm: i32, left_counts: u32, right_counts: u32) -> Result<DistanceScale, ScaleError> {
+/// A timeout is unconfirmed, not a proven failure: the runtime applied scale is
+/// unchanged and this returns [`SummaryStatus::Unconfirmed`], but the dispatched
+/// write may still land after the deadline, so a reboot may load the new scale.
+/// Only a queue-full, write-failed or read-failed answer proves nothing was
+/// written. There is no cancel path for a dispatched flash write.
+pub async fn commit(direction: DriveDirection, measured_cm: i32, left_counts: u32, right_counts: u32) -> CommitOutcome {
     let counts = u32::midpoint(left_counts, right_counts);
-    let scale = DistanceScale::from_measurement(counts, measured_cm as f32)?;
-
-    calibration::set_distance_scale(Some(scale)).await;
-    flash_storage::send_flash_command(flash_storage::FlashCommand::SaveDistanceScale(scale)).await;
-    *PREVIOUS_SCALE.lock().await = PreviousScale::Unset;
-
-    info!(
-        "Distance calibration: {=f32} counts/cm saved from {=u32} counts over {=i32} cm",
-        scale.counts_per_cm(),
-        counts,
-        measured_cm
-    );
-    Ok(scale)
-}
-
-/// Restore the scale that was in force before the run.
-///
-/// Used when the operator cancels the value screen, stops the drive, or when the
-/// commit rejected the measurement, so a calibration that produced nothing does
-/// not leave the robot on the nominal scale.
-pub async fn abort() {
-    let previous = core::mem::replace(&mut *PREVIOUS_SCALE.lock().await, PreviousScale::Unset);
-    match previous {
-        PreviousScale::Unset => {}
-        PreviousScale::Uncalibrated => {
-            calibration::set_distance_scale(None).await;
-            info!("Distance calibration: restored the uncalibrated state");
+    // `measured_cm` is a panel-entered whole number of centimetres, far below the
+    // exact-integer range of `f32`.
+    #[allow(clippy::cast_precision_loss)]
+    let scale = match DistanceScale::from_measurement(counts, measured_cm as f32) {
+        Ok(scale) => scale,
+        Err(error) => {
+            warn!("Distance calibration rejected: {}", error.label());
+            return CommitOutcome {
+                counts,
+                measured_cm,
+                scale: None,
+                status: SummaryStatus::NotSaved(error.label()),
+            };
         }
-        PreviousScale::Calibrated(scale) => {
-            calibration::set_distance_scale(Some(scale)).await;
-            info!("Distance calibration: restored {=f32} counts/cm", scale.counts_per_cm());
+    };
+
+    match flash_storage::save_distance_scale(model_direction(direction), scale).await {
+        Ok(()) => {
+            *PREVIOUS_SCALE.lock().await = None;
+            info!(
+                "Distance calibration ({}): {=f32} counts/cm saved from {=u32} counts over {=i32} cm",
+                direction_label(direction),
+                scale.counts_per_cm(),
+                counts,
+                measured_cm
+            );
+            CommitOutcome {
+                counts,
+                measured_cm,
+                scale: Some(scale),
+                status: SummaryStatus::Saved,
+            }
+        }
+        Err(error) => {
+            warn!(
+                "Distance calibration ({}): save failed: {}",
+                direction_label(direction),
+                error.label()
+            );
+            let status = match error {
+                // TimedOut may still land in flash: keep the runtime restore and
+                // report the result as unconfirmed.
+                flash_storage::DistanceScaleSaveError::TimedOut => SummaryStatus::Unconfirmed(error.label()),
+                _ => SummaryStatus::NotSaved(error.label()),
+            };
+            CommitOutcome {
+                counts,
+                measured_cm,
+                scale: Some(scale),
+                status,
+            }
         }
     }
 }
 
+/// Restore the direction scale that was in force before the run.
+///
+/// Used when the operator cancels the value screen, stops the drive, or when the
+/// commit rejected the measurement or failed to save, so a calibration that
+/// produced nothing does not leave the robot on the nominal scale. Only the
+/// direction this run overrode is restored; the other direction is left alone.
+pub async fn abort() {
+    let previous = PREVIOUS_SCALE.lock().await.take();
+    let Some(previous) = previous else {
+        return;
+    };
+    let scales = calibration::get_directional_distance_scale().await;
+    if let Some(scale) = previous.scale {
+        calibration::set_distance_scales(scales.with_scale(previous.direction, scale)).await;
+        info!(
+            "Distance calibration ({=str}): restored {=f32} counts/cm",
+            previous.direction.label(),
+            scale.counts_per_cm()
+        );
+    } else {
+        calibration::set_distance_scales(scales.with_unmeasured(previous.direction)).await;
+        info!(
+            "Distance calibration ({=str}): restored the uncalibrated state",
+            previous.direction.label()
+        );
+    }
+}
+
+/// Build the held Result Report for a commit outcome.
+pub fn result_summary(direction: DriveDirection, outcome: &CommitOutcome) -> DistanceCalibrationResult {
+    let mut result = DistanceCalibrationResult::empty(ui_direction(direction));
+    result.counts = Some(outcome.counts);
+    result.measured_cm = Some(outcome.measured_cm);
+    if let Some(scale) = outcome.scale {
+        result.counts_per_cm = Some(scale.counts_per_cm());
+        result.counts_per_rev = scale.counts_per_rev(SPROCKET_CIRCUMFERENCE_CM);
+    }
+    result.with_status(outcome.status)
+}
+
 /// Run the calibration's fixed-distance drive step under `claim`.
 ///
-/// Counts down, drives [`DRIVE_DISTANCE_CM`] forward, and brakes, publishing each
-/// phase to the activity state through the claim. The step is interruptible from
-/// the panel: the Stop latches the claim and interrupts the drive, and a stopped
-/// or failed step restores the previous scale and makes the claim's terminal
-/// call. On success the raw counts are returned and the claim stays held, so the
-/// value screen's decision can make the terminal call.
-pub async fn run_drive_step(claim: &Claim) -> DriveOutcome {
+/// Counts down, drives [`DRIVE_DISTANCE_CM`] in `direction`, and brakes,
+/// publishing each phase to the activity state through the claim. The step is
+/// interruptible from the panel: the Stop latches the claim and interrupts the
+/// drive, and a stopped or failed step restores the previous scale and makes the
+/// claim's terminal call. On success the raw counts are returned and the claim
+/// stays held, so the value screen's decision can make the terminal call.
+pub async fn run_drive_step(claim: &Claim, direction: DriveDirection) -> DriveOutcome {
     claim.phase("Driving 150 cm", None).await;
 
     for second in 0..COUNTDOWN_SECONDS {
@@ -251,7 +332,7 @@ pub async fn run_drive_step(claim: &Claim) -> DriveOutcome {
 
     claim.phase("Driving 150 cm", None).await;
 
-    let queue = match build_drive_queue() {
+    let queue = match build_drive_queue(direction) {
         Ok(queue) => queue,
         Err(error) => return failed(claim, error.label()).await,
     };
@@ -312,16 +393,18 @@ async fn failed(claim: &Claim, reason: &'static str) -> DriveOutcome {
     DriveOutcome::Failed
 }
 
-/// Build the drive queue: the fixed distance alone, so its telemetry is the
-/// queue's last step.
-fn build_drive_queue() -> Result<DriveQueueBuilder, DriveQueueBuildError> {
+/// Build the drive queue: the fixed distance alone, on the motor-only path so
+/// the scales being measured cannot influence the calibration drive, so its
+/// telemetry is the queue's last step.
+fn build_drive_queue(direction: DriveDirection) -> Result<DriveQueueBuilder, DriveQueueBuildError> {
     let mut queue = DriveQueueBuilder::new();
     queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::DriveDistance {
         kind: DriveDistanceKind::Straight {
             distance_cm: DRIVE_DISTANCE_CM,
         },
-        direction: DriveDirection::Forward,
+        direction,
         speed: DRIVE_SPEED,
+        calibration: DriveCalibrationPath::MotorOnly,
     }))?;
     Ok(queue)
 }
@@ -365,4 +448,25 @@ fn log_completion(completion: &DriveQueueCompletion) {
     if let CompletionStatus::Failed(reason) = step.status {
         info!("Distance calibration: drive failed: {=str}", reason);
     }
+}
+
+/// Map a drive direction onto the calibration model's direction.
+pub const fn model_direction(direction: DriveDirection) -> Direction {
+    match direction {
+        DriveDirection::Forward => Direction::Forward,
+        DriveDirection::Reverse => Direction::Reverse,
+    }
+}
+
+/// Map a drive direction onto the panel model's direction.
+const fn ui_direction(direction: DriveDirection) -> UiDirection {
+    match direction {
+        DriveDirection::Forward => UiDirection::Forward,
+        DriveDirection::Reverse => UiDirection::Reverse,
+    }
+}
+
+/// The operator label for a drive direction in a log line.
+const fn direction_label(direction: DriveDirection) -> &'static str {
+    model_direction(direction).label()
 }

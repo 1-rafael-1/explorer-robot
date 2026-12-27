@@ -8,10 +8,12 @@
 //! The model is defined in ADR-0054 and refined by the simultaneous-pair
 //! precision diagnosis:
 //!
-//! - the Target Speed at a Power Step is the slower of the two tracks in that
-//!   direction, so the slower leg is never attenuated and no correction exceeds
-//!   `1.00`;
-//! - the **Calibration Floor** is the highest **Breakaway** among the four legs,
+//! - the **Target Speed** at a Power Step is the slowest of the four Test Legs
+//!   (both tracks and both directions) in bench encoder counts per second, only
+//!   when all four legs sustained motion at that step, so the slowest leg is
+//!   never attenuated and no correction exceeds `1.00`; a request at a Power
+//!   Step with no target is passed through raw instead of interpolated across;
+//! - the **Calibration Floor** is the highest **Breakaway** across all four legs,
 //!   and below it [`Curve::resolve`] returns the raw command;
 //! - each leg's measured speed series is made monotone (running maximum) before
 //!   inversion, so a noisy point cannot demand more than `1.00`;
@@ -21,14 +23,14 @@
 //!   ratio. The motor's speed-versus-command response is nonlinear at low duty,
 //!   and the ratio over-attenuates there;
 //! - Target Speeds and the inverse curve are interpolated linearly between
-//!   measured Power Steps, a zero request stays zero, and at or above 100 % the
-//!   top point holds.
+//!   measured Power Steps that have a target, a zero request stays zero, and at
+//!   or above 100 % the top point holds.
 //!
 //! Derivations are fallible. A missing or malformed point, a leg that does not
 //! move at 100 %, or a correction below the plausibility band returns a
 //! [`CurveError`] naming the leg and Power Step; it is never clamped and saved.
 
-use crate::{Measurement, PointResult};
+use crate::{Measurement, PointResult, scale::DirectionSpeedTrim};
 
 /// The number of Power Steps in one Test Leg.
 pub const POWER_STEPS: usize = 10;
@@ -53,9 +55,6 @@ pub const MIN_PLAUSIBLE_CORRECTION: f32 = 0.50;
 
 /// The number of Test Legs in one sweep.
 pub const TEST_LEGS: usize = 4;
-
-/// The number of directions a curve resolves independently.
-const DIRECTIONS: usize = 2;
 
 /// The zero-based index of the last Power Step.
 const TOP_STEP_INDEX: usize = POWER_STEPS - 1;
@@ -96,6 +95,15 @@ impl Direction {
         match self {
             Self::Forward => 0,
             Self::Reverse => 1,
+        }
+    }
+
+    /// The spelled-out direction label for logs, e.g. `Forward`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Forward => "Forward",
+            Self::Reverse => "Reverse",
         }
     }
 }
@@ -251,11 +259,11 @@ impl<'a> Sweep<'a> {
 
 /// A derived Motor Calibration Curve.
 ///
-/// The curve stores the slowest measurement at each moved Power Step, the
-/// per-direction Target Speed series derived from them, and the Calibration
+/// The curve stores the slowest measurement at each moved Power Step, the common
+/// Target Speed series derived from all four Test Legs, and the Calibration
 /// Floor. It resolves a requested magnitude by inverting each leg's measured
-/// (command, speed) points, so it captures the motor's nonlinear response where
-/// a linear ratio cannot.
+/// (command, speed) points against that common Target Speed, so it captures the
+/// motor's nonlinear response where a linear ratio cannot.
 ///
 /// Corrections are independent per track and per direction, and only exist at
 /// or above the Calibration Floor.
@@ -267,10 +275,10 @@ pub struct Curve {
     /// second, indexed by Test Leg and Power Step. Zero marks a point that did
     /// not move; it is excluded from both the Target Speed and the inverse curve.
     speeds: [[u32; POWER_STEPS]; TEST_LEGS],
-    /// The Target Speed per direction and Power Step, in counts per second.
-    /// Zero marks a Power Step with no target: below the floor, or one of the two
-    /// legs did not move there.
-    targets: [[u32; POWER_STEPS]; DIRECTIONS],
+    /// The common Target Speed at each Power Step, in counts per second. Zero
+    /// marks a Power Step with no target: below the floor, or any Test Leg did
+    /// not sustain motion there.
+    targets: [u32; POWER_STEPS],
 }
 
 impl Curve {
@@ -282,7 +290,7 @@ impl Curve {
 
     /// The correction in force for `track` and `direction` at
     /// `command_percent`, or `None` below the Calibration Floor or when the
-    /// direction has no target there.
+    /// common target has no entry there.
     ///
     /// The factor is the inverse-interpolated command that produces the
     /// interpolated Target Speed at `command_percent`, divided by
@@ -312,19 +320,43 @@ impl Curve {
 
     /// Resolve a requested magnitude for `track` and `direction`.
     ///
-    /// A zero request resolves to zero, a request below the Calibration Floor is
-    /// returned unchanged (as `magnitude * 10` per-mille), and any other request
-    /// is resolved to the command that produces the interpolated Target Speed,
-    /// rounded once to the nearest per-mille and clamped to the Calibration Floor,
-    /// `0..=magnitude * 10` and `0..=1000`. The corrected path is only taken at
-    /// or above the floor, so the floor never lifts the result above the request.
+    /// A zero request resolves to zero, a request below the Calibration Floor or
+    /// at a Power Step with no common Target Speed is returned unchanged (as
+    /// `magnitude * 10` per-mille), and any other request is resolved to the
+    /// command that produces the interpolated Target Speed, rounded once to the
+    /// nearest per-mille and clamped to the Calibration Floor, `0..=magnitude * 10`
+    /// and `0..=1000`. The corrected path is only taken at or above the floor, so
+    /// the floor never lifts the result above the request.
+    ///
+    /// This is the motor-only resolution: it is [`Self::resolve_with_trim`] with
+    /// [`DirectionSpeedTrim::identity`].
     #[must_use]
     pub fn resolve(&self, track: Track, direction: Direction, magnitude: u8) -> CurveCommand {
+        self.resolve_with_trim(track, direction, magnitude, DirectionSpeedTrim::identity())
+    }
+
+    /// Resolve a requested magnitude for `track` and `direction` with a
+    /// **Direction Speed Trim** applied to the common Target Speed before the
+    /// leg's speed series is inverted.
+    ///
+    /// The direction's factor from `trim` (in `0.0..=1.0`) scales the Target
+    /// Speed; [`DirectionSpeedTrim::identity`] is the motor-only resolution. The
+    /// raw, floor, attenuation and rounding rules are the same as
+    /// [`Self::resolve`]: `trim` never raises the command above the requested
+    /// magnitude because it only lowers the Target Speed.
+    #[must_use]
+    pub fn resolve_with_trim(
+        &self,
+        track: Track,
+        direction: Direction,
+        magnitude: u8,
+        trim: DirectionSpeedTrim,
+    ) -> CurveCommand {
         let raw = u16::from(magnitude) * 10;
         if magnitude == 0 || magnitude < self.floor_percent {
             return CurveCommand::Raw(raw);
         }
-        let Some(command) = self.command_for(track, direction, magnitude) else {
+        let Some(command) = self.command_for_trimmed(track, direction, magnitude, trim) else {
             return CurveCommand::Raw(raw);
         };
         CurveCommand::Corrected(
@@ -335,13 +367,26 @@ impl Curve {
         )
     }
 
-    /// The un-rounded command in percent that produces the Target Speed for
-    /// `track` and `direction` at `magnitude`.
+    /// The un-rounded command in percent that produces the common Target Speed
+    /// for `track` and `direction` at `magnitude`.
     ///
-    /// `None` means the direction has no target at `magnitude`; callers treat
-    /// that as "no command" and fall back to their respective defaults.
+    /// `None` means the curve has no target at `magnitude`; callers treat that as
+    /// "no command" and fall back to their respective defaults.
     fn command_for(&self, track: Track, direction: Direction, magnitude: u8) -> Option<f32> {
-        let target = self.target_speed(direction, magnitude)?;
+        self.command_for_trimmed(track, direction, magnitude, DirectionSpeedTrim::identity())
+    }
+
+    /// The un-rounded command in percent that produces the common Target Speed
+    /// scaled by the direction's factor from `trim` for `track` and `direction`
+    /// at `magnitude`.
+    fn command_for_trimmed(
+        &self,
+        track: Track,
+        direction: Direction,
+        magnitude: u8,
+        trim: DirectionSpeedTrim,
+    ) -> Option<f32> {
+        let target = self.target_speed(magnitude)? * trim.trim(direction);
         let leg_index = TestLeg::new(track, direction).index();
         Some(inverse_command(&self.speeds[leg_index], target))
     }
@@ -360,26 +405,29 @@ impl Curve {
         Some(command / f32::from(magnitude))
     }
 
-    /// The Target Speed for `direction` at `magnitude`, interpolated linearly
-    /// between the measured Power Steps.
+    /// The common Target Speed at `magnitude`, interpolated linearly between the
+    /// measured Power Steps.
     ///
-    /// Zero maps to zero, and a magnitude above the highest measured Power Step
-    /// holds that point's target. `None` means this direction had no target at
-    /// any Power Step.
+    /// A request at an exact Power Step with no common target returns `None`
+    /// rather than interpolating across the gap. Magnitudes between Power Steps
+    /// interpolate between the nearest steps that do have a target. Zero maps to
+    /// zero, and a magnitude above the highest measured Power Step holds that
+    /// point's target. `None` also means the curve had no target at any Power
+    /// Step.
     #[allow(clippy::cast_precision_loss)]
-    fn target_speed(&self, direction: Direction, magnitude: u8) -> Option<f32> {
+    fn target_speed(&self, magnitude: u8) -> Option<f32> {
         if magnitude == 0 {
             return Some(0.0);
         }
-        let series = &self.targets[direction.index()];
+        let series = &self.targets;
         let mut lower: Option<(u8, u32)> = None;
         for (index, &target) in series.iter().enumerate() {
-            if target == 0 {
-                continue;
-            }
             let percent = POWER_STEP_PERCENTS[index];
             if percent == magnitude {
-                return Some(target as f32);
+                return if target == 0 { None } else { Some(target as f32) };
+            }
+            if target == 0 {
+                continue;
             }
             if percent > magnitude {
                 let upper_speed = target as f32;
@@ -476,12 +524,13 @@ impl CurveError {
 
 /// Derive the Motor Calibration Curve from the four measured Test Legs.
 ///
-/// A pair-measured sweep fills both tracks at the same command, so the slower of
-/// the two tracks in a direction is the Target Speed at that Power Step. The
-/// sweep must contain all ten Power Steps of every leg. A point that never
-/// moved contributes neither to the Target Speed nor to its own leg's speed
-/// series; a leg that does not move at 100 % fails with
-/// [`CurveError::LegDidNotMove`].
+/// A pair-measured sweep fills both tracks at the same command, and the common
+/// **Target Speed** at a Power Step is the slowest of the four Test Legs' monotone
+/// encoder speeds there. A Power Step has no target unless all four legs
+/// sustained motion at that step. The sweep must contain all ten Power Steps of
+/// every leg. A point that never moved contributes neither to the Target Speed
+/// nor to its own leg's speed series; a leg that does not move at 100 % fails
+/// with [`CurveError::LegDidNotMove`].
 ///
 /// # Errors
 ///
@@ -546,16 +595,20 @@ pub fn derive_curve(sweep: Sweep<'_>) -> Result<Curve, CurveError> {
 
     let monotone = monotone_speeds(&speeds, &moved);
 
-    let mut targets = [[0_u32; POWER_STEPS]; DIRECTIONS];
-    for direction in [Direction::Forward, Direction::Reverse] {
-        let left = TestLeg::new(Track::Left, direction).index();
-        let right = TestLeg::new(Track::Right, direction).index();
-        for step_index in floor_index..POWER_STEPS {
-            let left_speed = monotone[left][step_index];
-            let right_speed = monotone[right][step_index];
-            if left_speed != 0 && right_speed != 0 {
-                targets[direction.index()][step_index] = left_speed.min(right_speed);
+    let mut targets = [0_u32; POWER_STEPS];
+    for step_index in floor_index..POWER_STEPS {
+        let mut all_moved = true;
+        let mut slowest = u32::MAX;
+        for leg in LEG_ORDER {
+            let leg_index = leg.index();
+            if !moved[leg_index][step_index] {
+                all_moved = false;
+                break;
             }
+            slowest = slowest.min(monotone[leg_index][step_index]);
+        }
+        if all_moved && slowest != 0 {
+            targets[step_index] = slowest;
         }
     }
 
@@ -573,7 +626,8 @@ pub fn derive_curve(sweep: Sweep<'_>) -> Result<Curve, CurveError> {
             for &command_percent in POWER_STEP_PERCENTS.iter().skip(floor_index) {
                 // Judge the un-floored ideal, not the correction the panel shows:
                 // the floor clamp in `correction` must not hide an implausible
-                // measurement.
+                // measurement. A Power Step with no common target has no ideal and
+                // is skipped because it resolves raw.
                 let ideal = curve.ideal_correction(leg.track, leg.direction, command_percent);
                 if let Some(correction) = ideal
                     && correction < MIN_PLAUSIBLE_CORRECTION

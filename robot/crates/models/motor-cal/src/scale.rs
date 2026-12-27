@@ -17,6 +17,13 @@
 //! divided by, and a scale outside [`MIN_PLAUSIBLE_COUNTS_PER_CM`]..=
 //! [`MAX_PLAUSIBLE_COUNTS_PER_CM`] means the run measured something other than
 //! the robot's travel, so it is rejected with a re-run reason rather than saved.
+//!
+//! The robot has one scale per travel direction: the **Directional Distance
+//! Scale** is a Forward and a Reverse [`DistanceScale`], each independently
+//! measured or nominal. An unmeasured direction falls back to
+//! [`DistanceScale::nominal`] and is never filled from the other direction.
+
+use crate::curve_maths::Direction;
 
 /// The smallest plausible encoder scale, in counts per centimetre.
 ///
@@ -142,6 +149,71 @@ impl DistanceScale {
     }
 }
 
+/// The runtime **Direction Speed Trim** derived from a [`DirectionalDistanceScale`].
+///
+/// The larger direction scale is the reference (the direction with more encoder
+/// counts per centimetre, and therefore the slower ground speed for a given
+/// motor speed). Each direction's trim is its scale divided by that reference,
+/// so every trim is in `0.0..=1.0` and both are `1.0` when the scales are equal
+/// or both nominal. An unmeasured direction contributes its nominal fallback to
+/// the reference and never borrows the other direction's measured scale.
+///
+/// The trim scales the common **Target Speed** before the Motor Calibration
+/// Curve's leg inversion, so equal requested track speeds produce equal ground
+/// speed. The identity trim is the motor-only factor: the curve is applied with
+/// no trim.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DirectionSpeedTrim {
+    /// The Forward trim factor, in `0.0..=1.0`.
+    forward: f32,
+    /// The Reverse trim factor, in `0.0..=1.0`.
+    reverse: f32,
+}
+
+impl DirectionSpeedTrim {
+    /// Derive the trim from `scales`.
+    ///
+    /// The reference is the larger of the Forward and Reverse scales in force,
+    /// where an unmeasured direction resolves to [`DistanceScale::nominal`].
+    /// Both trims are `1.0` when the scales are equal, including when both are
+    /// nominal.
+    #[must_use]
+    pub fn from_scales(scales: DirectionalDistanceScale) -> Self {
+        let forward = scales.scale(Direction::Forward).counts_per_cm();
+        let reverse = scales.scale(Direction::Reverse).counts_per_cm();
+        let reference = if forward >= reverse { forward } else { reverse };
+        if reference.is_finite() && reference > 0.0 {
+            Self {
+                forward: (forward / reference).clamp(0.0, 1.0),
+                reverse: (reverse / reference).clamp(0.0, 1.0),
+            }
+        } else {
+            Self::identity()
+        }
+    }
+
+    /// The identity trim: `1.0` for both directions.
+    ///
+    /// This is the motor-only resolution factor: the Motor Calibration Curve is
+    /// applied with no Direction Speed Trim.
+    #[must_use]
+    pub const fn identity() -> Self {
+        Self {
+            forward: 1.0,
+            reverse: 1.0,
+        }
+    }
+
+    /// The trim factor for `direction`, in `0.0..=1.0`.
+    #[must_use]
+    pub const fn trim(self, direction: Direction) -> f32 {
+        match direction {
+            Direction::Forward => self.forward,
+            Direction::Reverse => self.reverse,
+        }
+    }
+}
+
 /// Why a Distance Calibration scale was rejected.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScaleError {
@@ -162,6 +234,100 @@ impl ScaleError {
         match self {
             Self::NoDistance => "no measured distance",
             Self::Implausible { .. } => "implausible counts/cm - re-run",
+        }
+    }
+}
+
+/// The pair of direction-keyed Distance Scales, each independently measured or
+/// nominal.
+///
+/// The Forward and Reverse scales are stored separately and never mirror each
+/// other: an unmeasured direction resolves to [`DistanceScale::nominal`] even
+/// when the other direction has a measured scale. Overall Distance Calibration
+/// is loaded only when both directions are measured.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DirectionalDistanceScale {
+    /// The Forward direction's measured scale, or `None` when unmeasured.
+    forward: Option<DistanceScale>,
+    /// The Reverse direction's measured scale, or `None` when unmeasured.
+    reverse: Option<DistanceScale>,
+}
+
+impl DirectionalDistanceScale {
+    /// A pair with neither direction measured; both resolve to nominal.
+    #[must_use]
+    pub const fn nominal() -> Self {
+        Self {
+            forward: None,
+            reverse: None,
+        }
+    }
+
+    /// A pair from the measured scales of each direction.
+    ///
+    /// `None` marks that direction unmeasured, so it resolves to nominal and is
+    /// never replaced by the other direction's scale.
+    #[must_use]
+    pub const fn new(forward: Option<DistanceScale>, reverse: Option<DistanceScale>) -> Self {
+        Self { forward, reverse }
+    }
+
+    /// The measured scale for `direction`, or `None` when it is unmeasured.
+    #[must_use]
+    pub const fn measured(self, direction: Direction) -> Option<DistanceScale> {
+        match direction {
+            Direction::Forward => self.forward,
+            Direction::Reverse => self.reverse,
+        }
+    }
+
+    /// Whether `direction` has a measured scale.
+    #[must_use]
+    pub const fn is_measured(self, direction: Direction) -> bool {
+        self.measured(direction).is_some()
+    }
+
+    /// The scale in force for `direction`: its measured scale, or nominal when it
+    /// has not been measured.
+    ///
+    /// An unmeasured direction never borrows the other direction's scale.
+    #[must_use]
+    pub const fn scale(self, direction: Direction) -> DistanceScale {
+        match self.measured(direction) {
+            Some(scale) => scale,
+            None => DistanceScale::nominal(),
+        }
+    }
+
+    /// Whether both directions are measured.
+    #[must_use]
+    pub const fn both_measured(self) -> bool {
+        self.forward.is_some() && self.reverse.is_some()
+    }
+
+    /// The same pair with `direction` marked measured at `scale`, preserving the
+    /// other direction.
+    #[must_use]
+    pub const fn with_scale(self, direction: Direction, scale: DistanceScale) -> Self {
+        match direction {
+            Direction::Forward => Self {
+                forward: Some(scale),
+                ..self
+            },
+            Direction::Reverse => Self {
+                reverse: Some(scale),
+                ..self
+            },
+        }
+    }
+
+    /// The same pair with `direction` unmeasured (nominal fallback), preserving
+    /// the other direction.
+    #[must_use]
+    pub const fn with_unmeasured(self, direction: Direction) -> Self {
+        match direction {
+            Direction::Forward => Self { forward: None, ..self },
+            Direction::Reverse => Self { reverse: None, ..self },
         }
     }
 }

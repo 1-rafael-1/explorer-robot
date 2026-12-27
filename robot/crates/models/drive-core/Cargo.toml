@@ -20,6 +20,9 @@ motor-cal = { path = "../motor-cal" }
 std = []
 # Fill in `Step::trace` with a decision snapshot; off means `Step::trace` is `None`.
 trace = []
+# Pure yaw-step bench schedule and measurement aggregation, enabled by the
+# firmware `bench_yaw_step` feature (`std` also compiles it for host tests).
+bench = []
 
 [[test]]
 name = "fault"
@@ -46,5 +49,13 @@ name = "correction"
 required-features = ["std"]
 
 [[test]]
+name = "yaw_rate"
+required-features = ["std"]
+
+[[test]]
 name = "trace"
 required-features = ["std", "trace"]
+
+[[test]]
+name = "yaw_bench"
+required-features = ["std"]

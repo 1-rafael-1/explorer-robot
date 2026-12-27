@@ -8,9 +8,9 @@
 //! expectation.
 
 use motor_cal::{
-    Curve, CurveError, DecodeError, Direction, DistanceScale, EncodeError, LegPoint, MotorCalibrationRecord,
-    POWER_STEPS, RECORD_ENCODED_LEN, RECORD_FORMAT_VERSION, StepMeasurement, Sweep, TEST_LEGS, TestLeg, Track,
-    derive_curve,
+    Curve, CurveError, DecodeError, Direction, DirectionalDistanceScale, DistanceScale, EncodeError, LegPoint,
+    MotorCalibrationRecord, NOMINAL_COUNTS_PER_CM, POWER_STEPS, RECORD_ENCODED_LEN, RECORD_FORMAT_VERSION, RecordError,
+    StepMeasurement, Sweep, TEST_LEGS, TestLeg, Track, derive_curve,
 };
 
 /// The Measurement Window stored with every worked-example step, in
@@ -34,11 +34,20 @@ const ALL_LEGS: [TestLeg; TEST_LEGS] = [
     TestLeg::new(Track::Right, Direction::Reverse),
 ];
 
+/// The offset of the run id in the encoded record.
+const RUN_ID_OFFSET: usize = 2;
+
+/// The offset of the Forward counts per centimetre in the encoded record.
+const FORWARD_SCALE_OFFSET: usize = 6;
+
+/// The offset of the Reverse counts per centimetre in the encoded record.
+const REVERSE_SCALE_OFFSET: usize = 10;
+
 /// The offset of the four Breakaway cache bytes in the encoded record.
-const BREAKAWAYS_OFFSET: usize = 10;
+const BREAKAWAYS_OFFSET: usize = 14;
 
 /// The offset of the first Power Step in the encoded record.
-const STEPS_OFFSET: usize = 14;
+const STEPS_OFFSET: usize = 18;
 
 /// The encoded length of one Power Step, in bytes.
 const STEP_LEN: usize = 16;
@@ -47,14 +56,17 @@ const STEP_LEN: usize = 16;
 const STEP_FLAGS_OFFSET: usize = 15;
 
 /// The offset of the derived-corrections cache in the encoded record.
-const CORRECTIONS_OFFSET: usize = 654;
+const CORRECTIONS_OFFSET: usize = 658;
 
 /// The header flag that says the record carries raw sweep measurements and a
 /// derivable curve.
 const RECORD_HAS_CURVE_FLAG: u8 = 0b0000_0001;
 
-/// The header flag that says the record's scale came from Distance Calibration.
-const RECORD_SCALE_MEASURED_FLAG: u8 = 0b0000_0010;
+/// The header flag that says the Forward scale came from Distance Calibration.
+const RECORD_FORWARD_SCALE_MEASURED_FLAG: u8 = 0b0000_0010;
+
+/// The header flag that says the Reverse scale came from Distance Calibration.
+const RECORD_REVERSE_SCALE_MEASURED_FLAG: u8 = 0b0000_0100;
 
 /// The counts of a Test Leg that moves from its first Power Step.
 const BASE_COUNTS: [u16; POWER_STEPS] = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000];
@@ -105,12 +117,36 @@ fn scale() -> DistanceScale {
     }
 }
 
+/// A second plausible scale, for the direction-preservation tests.
+fn second_scale() -> DistanceScale {
+    match DistanceScale::from_counts_per_cm(18.5) {
+        Ok(scale) => scale,
+        Err(error) => unreachable!("18.5 counts/cm is inside the plausibility band: {error:?}"),
+    }
+}
+
+/// A third plausible scale, for replacing one direction's scale.
+fn third_scale() -> DistanceScale {
+    match DistanceScale::from_counts_per_cm(19.0) {
+        Ok(scale) => scale,
+        Err(error) => unreachable!("19.0 counts/cm is inside the plausibility band: {error:?}"),
+    }
+}
+
 /// A valid record of the worked-example sweep under run id 7.
 ///
-/// The worked-example scale stands in for a nominal fallback, so the record is
-/// unmeasured unless a test says otherwise.
+/// Both direction scales are nominal and unmeasured.
 fn sample_record() -> MotorCalibrationRecord {
-    match MotorCalibrationRecord::new(7, scale(), sample_legs(), false) {
+    match MotorCalibrationRecord::new(7, DirectionalDistanceScale::nominal(), sample_legs()) {
+        Ok(record) => record,
+        Err(error) => unreachable!("the worked-example sweep derives a curve: {error:?}"),
+    }
+}
+
+/// A valid record with both direction scales measured.
+fn measured_record() -> MotorCalibrationRecord {
+    let scales = DirectionalDistanceScale::new(Some(scale()), Some(second_scale()));
+    match MotorCalibrationRecord::new(7, scales, sample_legs()) {
         Ok(record) => record,
         Err(error) => unreachable!("the worked-example sweep derives a curve: {error:?}"),
     }
@@ -163,21 +199,39 @@ fn expected_curve(legs: &[[StepMeasurement; POWER_STEPS]; TEST_LEGS]) -> Curve {
 
 #[test]
 fn the_encoded_record_has_a_fixed_documented_length() {
-    assert_eq!(RECORD_FORMAT_VERSION, 4, "the pair-measured record is version 4");
-    assert_eq!(RECORD_ENCODED_LEN, 856);
+    assert_eq!(RECORD_FORMAT_VERSION, 5, "the directional record is version 5");
+    assert_eq!(RECORD_ENCODED_LEN, 860);
 
     let mut buffer = [0_u8; RECORD_ENCODED_LEN];
     assert_eq!(sample_record().encode_into(&mut buffer), Ok(RECORD_ENCODED_LEN));
 }
 
 #[test]
-fn the_header_is_the_version_flags_run_id_scale_and_breakaways() {
+fn the_header_is_the_version_flags_run_id_two_scales_and_breakaways() {
     let bytes = encoded(&sample_record());
 
     assert_eq!(bytes[0], RECORD_FORMAT_VERSION);
     assert_eq!(bytes[1], RECORD_HAS_CURVE_FLAG);
     assert_eq!(u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]), 7);
-    assert_eq!(f32::from_le_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]), 17.36);
+    assert_eq!(
+        f32::from_le_bytes([
+            bytes[FORWARD_SCALE_OFFSET],
+            bytes[FORWARD_SCALE_OFFSET + 1],
+            bytes[FORWARD_SCALE_OFFSET + 2],
+            bytes[FORWARD_SCALE_OFFSET + 3]
+        ]),
+        NOMINAL_COUNTS_PER_CM,
+        "an unmeasured direction stores the nominal fallback"
+    );
+    assert_eq!(
+        f32::from_le_bytes([
+            bytes[REVERSE_SCALE_OFFSET],
+            bytes[REVERSE_SCALE_OFFSET + 1],
+            bytes[REVERSE_SCALE_OFFSET + 2],
+            bytes[REVERSE_SCALE_OFFSET + 3]
+        ]),
+        NOMINAL_COUNTS_PER_CM
+    );
     assert_eq!(
         &bytes[BREAKAWAYS_OFFSET..BREAKAWAYS_OFFSET + TEST_LEGS],
         &[10, 10, 10, 10],
@@ -215,10 +269,12 @@ fn a_record_round_trips_through_its_encoded_bytes() {
     let record = decoded(&bytes);
 
     assert_eq!(record.run_id(), 7);
-    assert_eq!(record.scale(), scale());
+    assert_eq!(record.scales(), DirectionalDistanceScale::nominal());
+    assert_eq!(record.scales().scale(Direction::Forward), DistanceScale::nominal());
+    assert_eq!(record.scales().scale(Direction::Reverse), DistanceScale::nominal());
     assert!(
-        !record.scale_measured(),
-        "the worked example treats the scale as inferred"
+        !record.scales().both_measured(),
+        "the worked example carries nominal scales"
     );
 
     for (leg_index, leg) in ALL_LEGS.iter().enumerate() {
@@ -233,10 +289,26 @@ fn a_record_round_trips_through_its_encoded_bytes() {
     assert_eq!(first.compensation(), COMPENSATION);
     assert!(first.sustained_motion());
 
-    assert_eq!(record.curve(), Some(&expected_curve(&expected_legs)));
+    assert_eq!(record.curve(), &expected_curve(&expected_legs));
+
+    // Decoding re-derives the common four-leg target from the stored raw
+    // measurements: the slow right-forward leg sets the target, so every faster
+    // leg in either direction is attenuated to 0.8 at 50 %.
+    let curve = record.curve();
+    for leg in [ALL_LEGS[0], ALL_LEGS[1], ALL_LEGS[3]] {
+        let correction = curve.correction(leg.track, leg.direction, 50);
+        assert!(
+            correction.is_some_and(|factor| (factor - 0.8).abs() < 1e-5),
+            "{leg:?} should be attenuated to the slow leg, got {correction:?}"
+        );
+    }
+    assert_eq!(
+        curve.correction(ALL_LEGS[2].track, ALL_LEGS[2].direction, 50),
+        Some(1.0)
+    );
 
     for leg in ALL_LEGS {
-        assert_eq!(record.breakaway(leg), Some(10));
+        assert_eq!(record.breakaway(leg), 10);
     }
 }
 
@@ -248,15 +320,15 @@ fn the_breakaway_is_the_lowest_power_step_that_showed_sustained_motion() {
         leg_with_breakaway(SLOW_COUNTS, 50),
         leg_with_breakaway(BASE_COUNTS, 20),
     ];
-    let record = match MotorCalibrationRecord::new(7, scale(), legs, false) {
+    let record = match MotorCalibrationRecord::new(7, DirectionalDistanceScale::nominal(), legs) {
         Ok(record) => record,
         Err(error) => unreachable!("the legs derive a curve: {error:?}"),
     };
 
-    assert_eq!(record.breakaway(ALL_LEGS[0]), Some(30));
-    assert_eq!(record.breakaway(ALL_LEGS[1]), Some(10));
-    assert_eq!(record.breakaway(ALL_LEGS[2]), Some(50));
-    assert_eq!(record.breakaway(ALL_LEGS[3]), Some(20));
+    assert_eq!(record.breakaway(ALL_LEGS[0]), 30);
+    assert_eq!(record.breakaway(ALL_LEGS[1]), 10);
+    assert_eq!(record.breakaway(ALL_LEGS[2]), 50);
+    assert_eq!(record.breakaway(ALL_LEGS[3]), 20);
 
     let bytes = encoded(&record);
     assert_eq!(
@@ -265,10 +337,10 @@ fn the_breakaway_is_the_lowest_power_step_that_showed_sustained_motion() {
     );
 
     let decoded = decoded(&bytes);
-    assert_eq!(decoded.breakaway(ALL_LEGS[0]), Some(30));
-    assert_eq!(decoded.breakaway(ALL_LEGS[1]), Some(10));
-    assert_eq!(decoded.breakaway(ALL_LEGS[2]), Some(50));
-    assert_eq!(decoded.breakaway(ALL_LEGS[3]), Some(20));
+    assert_eq!(decoded.breakaway(ALL_LEGS[0]), 30);
+    assert_eq!(decoded.breakaway(ALL_LEGS[1]), 10);
+    assert_eq!(decoded.breakaway(ALL_LEGS[2]), 50);
+    assert_eq!(decoded.breakaway(ALL_LEGS[3]), 20);
 }
 
 #[test]
@@ -286,58 +358,13 @@ fn a_tampered_breakaway_cache_is_ignored_in_favour_of_the_raw_measurements() {
 
     let record = decoded(&bytes);
     for leg in ALL_LEGS {
-        assert_eq!(record.breakaway(leg), Some(10));
+        assert_eq!(record.breakaway(leg), 10);
     }
-}
-
-#[test]
-fn a_scale_only_record_has_no_breakaway() {
-    let record = MotorCalibrationRecord::scale_only(9, scale());
-    let bytes = encoded(&record);
-
-    assert_eq!(&bytes[BREAKAWAYS_OFFSET..BREAKAWAYS_OFFSET + TEST_LEGS], &[0, 0, 0, 0]);
-    for leg in ALL_LEGS {
-        assert_eq!(record.breakaway(leg), None);
-        assert_eq!(decoded(&bytes).breakaway(leg), None);
-    }
-}
-
-#[test]
-fn a_scale_only_record_round_trips_with_its_scale_and_no_curve() {
-    let record = MotorCalibrationRecord::scale_only(9, scale());
-    let bytes = encoded(&record);
-
-    assert_eq!(
-        bytes[1], RECORD_SCALE_MEASURED_FLAG,
-        "a scale-only record clears the has-curve flag but marks the scale measured"
-    );
-
-    let record = decoded(&bytes);
-    assert_eq!(record.run_id(), 9);
-    assert_eq!(record.scale(), scale());
-    assert!(record.scale_measured());
-    assert_eq!(record.curve(), None);
-}
-
-#[test]
-fn a_scale_only_record_ignores_the_step_region_it_cannot_vouch_for() {
-    // The fixed layout reserves the step and cache regions. A scale-only record
-    // says they mean nothing, so even bytes that would be invalid step flags
-    // cannot invent a curve.
-    let mut bytes = encoded(&MotorCalibrationRecord::scale_only(1, scale()));
-    for byte in &mut bytes[STEPS_OFFSET..RECORD_ENCODED_LEN - 2] {
-        *byte = 0xFF;
-    }
-    fix_checksum(&mut bytes);
-
-    let record = decoded(&bytes);
-    assert_eq!(record.scale(), scale());
-    assert_eq!(record.curve(), None);
 }
 
 #[test]
 fn an_unknown_header_flag_is_rejected() {
-    let mut bytes = encoded(&MotorCalibrationRecord::scale_only(1, scale()));
+    let mut bytes = encoded(&sample_record());
     bytes[1] = 0b1000_0000;
     fix_checksum(&mut bytes);
 
@@ -348,65 +375,132 @@ fn an_unknown_header_flag_is_rejected() {
 }
 
 #[test]
-fn a_full_record_takes_a_new_scale_without_losing_its_measurements() {
-    let new_scale = match DistanceScale::from_counts_per_cm(18.5) {
-        Ok(scale) => scale,
-        Err(error) => unreachable!("18.5 counts/cm is inside the plausibility band: {error:?}"),
-    };
-
-    let record = sample_record().with_scale(new_scale);
+fn a_full_record_takes_a_new_scale_without_losing_the_curve_measurements_or_other_direction() {
+    let record = measured_record().with_direction_scale(Direction::Forward, third_scale());
     let record = decoded(&encoded(&record));
 
-    assert_eq!(record.scale(), new_scale);
-    assert!(record.scale_measured(), "a new Distance Calibration scale is measured");
-    assert_eq!(record.curve(), Some(&expected_curve(&sample_legs())));
+    assert_eq!(record.scales().measured(Direction::Forward), Some(third_scale()));
+    assert!(record.scales().is_measured(Direction::Forward));
+    assert_eq!(
+        record.scales().measured(Direction::Reverse),
+        Some(second_scale()),
+        "the other direction's measured scale is preserved"
+    );
+    assert!(record.scales().both_measured());
+    assert_eq!(record.run_id(), 7, "saving a distance scale changes no run id");
+    assert_eq!(record.curve(), &expected_curve(&sample_legs()));
+    for (leg_index, leg) in ALL_LEGS.iter().enumerate() {
+        assert_eq!(
+            record.leg(*leg),
+            &sample_legs()[leg_index],
+            "raw measurements survive a scale save"
+        );
+        assert_eq!(record.breakaway(*leg), 10);
+    }
 }
 
 #[test]
-fn a_measured_scale_round_trips_as_measured() {
-    let record = match MotorCalibrationRecord::new(7, scale(), sample_legs(), true) {
+fn saving_a_direction_scale_preserves_the_curve_measurements_and_caches() {
+    let before = encoded(&measured_record());
+    let after_record = measured_record().with_direction_scale(Direction::Forward, third_scale());
+    let after = encoded(&after_record);
+
+    assert_eq!(
+        &before[RUN_ID_OFFSET..FORWARD_SCALE_OFFSET],
+        &after[RUN_ID_OFFSET..FORWARD_SCALE_OFFSET],
+        "the run id is unchanged"
+    );
+    assert_eq!(
+        &before[BREAKAWAYS_OFFSET..CORRECTIONS_OFFSET],
+        &after[BREAKAWAYS_OFFSET..CORRECTIONS_OFFSET],
+        "raw measurements and Breakaway cache are preserved"
+    );
+    assert_eq!(
+        &before[CORRECTIONS_OFFSET..RECORD_ENCODED_LEN - 2],
+        &after[CORRECTIONS_OFFSET..RECORD_ENCODED_LEN - 2],
+        "the correction cache is preserved"
+    );
+    assert_eq!(
+        &before[REVERSE_SCALE_OFFSET..REVERSE_SCALE_OFFSET + 4],
+        &after[REVERSE_SCALE_OFFSET..REVERSE_SCALE_OFFSET + 4],
+        "the other direction's scale is preserved"
+    );
+}
+
+#[test]
+fn a_direction_scale_round_trips_with_its_measured_flag() {
+    let scales = DirectionalDistanceScale::new(Some(scale()), None);
+    let record = match MotorCalibrationRecord::new(7, scales, sample_legs()) {
         Ok(record) => record,
         Err(error) => unreachable!("the worked-example sweep derives a curve: {error:?}"),
     };
     let bytes = encoded(&record);
 
-    assert_eq!(bytes[1], RECORD_HAS_CURVE_FLAG | RECORD_SCALE_MEASURED_FLAG);
-    assert!(decoded(&bytes).scale_measured());
+    assert_eq!(bytes[1], RECORD_HAS_CURVE_FLAG | RECORD_FORWARD_SCALE_MEASURED_FLAG);
+    let decoded = decoded(&bytes);
+    assert_eq!(decoded.scales().measured(Direction::Forward), Some(scale()));
+    assert!(!decoded.scales().is_measured(Direction::Reverse));
+    assert_eq!(
+        decoded.scales().scale(Direction::Reverse),
+        DistanceScale::nominal(),
+        "an unmeasured direction falls back to nominal, not Forward's scale"
+    );
 }
 
 #[test]
-fn an_unmeasured_scale_round_trips_as_unmeasured() {
-    let record = match MotorCalibrationRecord::new(7, scale(), sample_legs(), false) {
-        Ok(record) => record,
-        Err(error) => unreachable!("the worked-example sweep derives a curve: {error:?}"),
-    };
-    let bytes = encoded(&record);
+fn both_measured_flags_round_trip() {
+    let bytes = encoded(&measured_record());
 
-    assert_eq!(bytes[1], RECORD_HAS_CURVE_FLAG);
-    assert!(!decoded(&bytes).scale_measured());
+    assert_eq!(
+        bytes[1],
+        RECORD_HAS_CURVE_FLAG | RECORD_FORWARD_SCALE_MEASURED_FLAG | RECORD_REVERSE_SCALE_MEASURED_FLAG
+    );
+    let decoded = decoded(&bytes);
+    assert!(decoded.scales().both_measured());
+    assert_eq!(decoded.scales().measured(Direction::Forward), Some(scale()));
+    assert_eq!(decoded.scales().measured(Direction::Reverse), Some(second_scale()));
 }
 
 #[test]
-fn a_scale_only_record_marks_its_scale_as_measured() {
-    let record = MotorCalibrationRecord::scale_only(9, scale());
-    assert!(record.scale_measured());
+fn taking_a_new_direction_scale_marks_that_direction_measured() {
+    let record = sample_record();
+    assert!(!record.scales().is_measured(Direction::Forward));
 
-    let bytes = encoded(&record);
-    assert_eq!(bytes[1], RECORD_SCALE_MEASURED_FLAG);
-    assert!(decoded(&bytes).scale_measured());
+    let updated = record.with_direction_scale(Direction::Forward, scale());
+    assert!(updated.scales().is_measured(Direction::Forward));
+    assert!(!updated.scales().is_measured(Direction::Reverse));
 }
 
 #[test]
-fn taking_a_new_scale_marks_it_as_measured() {
-    let unmeasured = match MotorCalibrationRecord::new(7, scale(), sample_legs(), false) {
-        Ok(record) => record,
-        Err(error) => unreachable!("the worked-example sweep derives a curve: {error:?}"),
-    };
-    assert!(!unmeasured.scale_measured());
+fn a_curve_less_record_is_not_calibrated() {
+    let mut bytes = encoded(&sample_record());
+    // Clear the has-curve flag: version 5 has no scale-only form.
+    bytes[1] = 0;
+    fix_checksum(&mut bytes);
 
-    assert!(
-        unmeasured.with_scale(scale()).scale_measured(),
-        "Distance Calibration always supplies a measured scale"
+    assert_eq!(
+        MotorCalibrationRecord::decode(&bytes).err(),
+        Some(DecodeError::MissingCurve)
+    );
+}
+
+#[test]
+fn a_zero_run_id_cannot_build_a_record() {
+    assert_eq!(
+        MotorCalibrationRecord::new(0, DirectionalDistanceScale::nominal(), sample_legs()).err(),
+        Some(RecordError::MissingRunId)
+    );
+}
+
+#[test]
+fn a_record_without_a_run_id_is_not_calibrated() {
+    let mut bytes = encoded(&sample_record());
+    bytes[2..6].copy_from_slice(&0_u32.to_le_bytes());
+    fix_checksum(&mut bytes);
+
+    assert_eq!(
+        MotorCalibrationRecord::decode(&bytes).err(),
+        Some(DecodeError::MissingRunId)
     );
 }
 
@@ -437,9 +531,21 @@ fn a_record_from_an_unknown_schema_version_is_rejected() {
 }
 
 #[test]
+fn a_version_4_record_is_not_calibrated() {
+    // Version 4 is rejected rather than migrated: it mixed per-direction motor
+    // targets and a single forward-only distance scale with the new model.
+    let mut bytes = encoded(&sample_record());
+    bytes[0] = 4;
+    fix_checksum(&mut bytes);
+
+    assert_eq!(
+        MotorCalibrationRecord::decode(&bytes).err(),
+        Some(DecodeError::UnsupportedVersion { found: 4 })
+    );
+}
+
+#[test]
 fn a_version_3_single_track_record_is_not_calibrated() {
-    // Version 3 was measured one track at a time. It is rejected rather than
-    // migrated: the simultaneous-pair curve model needs pair measurements.
     let mut bytes = encoded(&sample_record());
     bytes[0] = 3;
     fix_checksum(&mut bytes);
@@ -499,7 +605,7 @@ fn a_tampered_corrections_cache_still_decodes_to_the_curve_the_raw_measurements_
     fix_checksum(&mut bytes);
 
     let record = decoded(&bytes);
-    assert_eq!(record.curve(), Some(&expected_curve(&sample_legs())));
+    assert_eq!(record.curve(), &expected_curve(&sample_legs()));
     assert_eq!(record.run_id(), 7);
 }
 
@@ -531,8 +637,14 @@ fn the_checksum_is_crc_16_ccitt_false() {
 #[test]
 fn failure_reasons_name_themselves_for_the_log() {
     assert_eq!(
-        EncodeError::BufferTooSmall { needed: 856 }.label(),
+        EncodeError::BufferTooSmall { needed: 860 }.label(),
         "record buffer too small"
+    );
+    assert_eq!(EncodeError::MissingRunId.label(), "record has no run id");
+    assert_eq!(RecordError::MissingRunId.label(), "record has no run id");
+    assert_eq!(
+        RecordError::Curve(CurveError::LegDidNotMove { leg: ALL_LEGS[0] }).label(),
+        "leg did not move"
     );
     assert_eq!(DecodeError::Length { actual: 850 }.label(), "wrong record length");
     assert_eq!(
@@ -551,6 +663,8 @@ fn failure_reasons_name_themselves_for_the_log() {
         .label(),
         "record checksum mismatch"
     );
+    assert_eq!(DecodeError::MissingRunId.label(), "record has no run id");
+    assert_eq!(DecodeError::MissingCurve.label(), "record carries no curve");
     assert_eq!(
         DecodeError::InvalidFlags {
             leg: ALL_LEGS[0],

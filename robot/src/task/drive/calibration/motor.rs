@@ -43,8 +43,8 @@
 use defmt::{info, warn};
 use embassy_time::{Duration, Instant};
 use motor_cal::{
-    Curve, DistanceScale, InvalidReason, LEG_ORDER, MotorCalibrationRecord, POWER_STEPS, PointResult, StepMeasurement,
-    TEST_LEGS, TestLeg,
+    Curve, Direction, DirectionalDistanceScale, InvalidReason, LEG_ORDER, MotorCalibrationRecord, POWER_STEPS,
+    PointResult, StepMeasurement, TEST_LEGS, TestLeg,
 };
 use touch_ui::{BasicMotorSummary, BasicMotorSummaryBuilder, SummaryStatus};
 
@@ -133,13 +133,18 @@ pub async fn run_motor_calibration(claim: &Claim) {
     // the operator compares the sweep against what the robot is applying now.
     let previous_curve = calibration::get_motor_curve().await;
 
-    // The measured scale comes from Distance Calibration. A robot without one
-    // measures against the inferred nominal fallback rather than refusing, and
-    // the record marks that scale unmeasured so boot does not report it as a
-    // Distance Calibration.
-    let measured_scale = calibration::get_distance_scale().await;
-    if measured_scale.is_none() {
-        info!("Motor Calibration: no measured distance scale; using the inferred nominal scale");
+    // The record carries both Direction Distance Scales and their measured flags.
+    // A robot whose distance scales are unmeasured keeps the nominal fallbacks
+    // rather than refusing, and the record preserves whatever is in force.
+    let direction_scales = calibration::get_directional_distance_scale().await;
+    if !direction_scales.both_measured() {
+        info!(
+            "Motor Calibration: distance scales not both measured; retaining fwd={} (measured={}), rev={} (measured={})",
+            direction_scales.scale(Direction::Forward).counts_per_cm(),
+            direction_scales.is_measured(Direction::Forward),
+            direction_scales.scale(Direction::Reverse).counts_per_cm(),
+            direction_scales.is_measured(Direction::Reverse)
+        );
     }
 
     let mut results = [[PointResult::Invalid(InvalidReason::NoWindow); POWER_STEPS]; TEST_LEGS];
@@ -165,7 +170,16 @@ pub async fn run_motor_calibration(claim: &Claim) {
     match end {
         SweepEnd::Stopped => stop(claim).await,
         SweepEnd::Aborted(reason) => abort(claim, reason).await,
-        SweepEnd::Complete => finish(claim, &results, &measurements, previous_curve.as_ref(), measured_scale).await,
+        SweepEnd::Complete => {
+            finish(
+                claim,
+                &results,
+                &measurements,
+                previous_curve.as_ref(),
+                direction_scales,
+            )
+            .await;
+        }
     }
 }
 
@@ -285,7 +299,7 @@ async fn finish(
     results: &[[PointResult; POWER_STEPS]; TEST_LEGS],
     measurements: &[[StepMeasurement; POWER_STEPS]; TEST_LEGS],
     previous_curve: Option<&Curve>,
-    measured_scale: Option<DistanceScale>,
+    direction_scales: DirectionalDistanceScale,
 ) {
     // A Stop that landed after the last Power Step but before any reporting must
     // still abort without writing.
@@ -304,12 +318,9 @@ async fn finish(
     }
 
     let run_id = next_run_id(calibration::get_motor_run_id().await);
-    // The stored scale is the measured one when it exists; otherwise the record
-    // stores the nominal fallback but marks it unmeasured, so boot does not
-    // report a Distance Calibration.
-    let scale_measured = measured_scale.is_some();
-    let scale = measured_scale.unwrap_or_else(DistanceScale::nominal);
-    let record = match MotorCalibrationRecord::new(run_id, scale, *measurements, scale_measured) {
+    // The record carries both Direction Distance Scales as they stand; an
+    // unmeasured direction keeps the nominal fallback and its flag clear.
+    let record = match MotorCalibrationRecord::new(run_id, direction_scales, *measurements) {
         Ok(record) => record,
         Err(error) => {
             // A derivation failure is also a measurement problem: save nothing and
@@ -322,7 +333,7 @@ async fn finish(
     };
 
     // The Result Report shows the corrections of the curve this run just derived.
-    let derived_curve = record.curve().copied();
+    let derived_curve = *record.curve();
 
     // The flash write is one atomic `store_item` and cannot be interrupted once
     // it is dispatched, so this is the last moment a Stop can be honoured. A Stop
@@ -336,7 +347,7 @@ async fn finish(
 
     match flash_storage::save_motor_curve(record).await {
         Ok(()) => {
-            let summary = build_summary(results, derived_curve.as_ref()).with_status(SummaryStatus::Saved);
+            let summary = build_summary(results, Some(&derived_curve)).with_status(SummaryStatus::Saved);
             // Stop the motors before the report appears: a Result Report and
             // motor motion must never coexist on the bench.
             release_idle().await;

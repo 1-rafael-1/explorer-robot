@@ -27,35 +27,65 @@
 //! At 8.4V rail: factor = 6.0/8.4 ≈ 0.714
 //! At 6.0V rail: factor = 6.0/6.0 = 1.0
 //!
-//! # Calibration
+//! # Calibration and track policy
 //!
 //! `SetTracks` resolves each requested track through the loaded Motor
-//! Calibration Curve published in the calibration state leaf. Zero stays zero, a
+//! Calibration Curve published in the calibration state leaf, applying the
+//! direction's **Direction Speed Trim** derived from the Directional Distance
+//! Scale to the common Target Speed before inversion. Zero stays zero, a
 //! magnitude below the Calibration Floor is passed through raw, and everything
 //! else is the interpolated per-track, per-direction correction. An absent curve
 //! is the identity, so an uncalibrated robot drives on the raw request. Voltage
 //! compensation is applied afterwards.
 //!
-//! `SetTracksRaw` takes the same path but never reads the curve. The Motor
-//! Calibration sweep uses it so it measures the raw drivetrain: a sweep that ran
-//! through the loaded curve would measure the corrected duty and re-derive a
-//! near-identity curve.
+//! Every track command carries a [`TrackPolicy`], the product of two axes:
+//!
+//! - Calibration layers: [`CalibrationLayers::Trimmed`] applies the curve and
+//!   Direction Speed Trim; [`CalibrationLayers::MotorOnly`] applies the curve
+//!   with no Direction Speed Trim (the trim is `1.0` for both directions);
+//!   [`CalibrationLayers::Raw`] bypasses both.
+//! - Motor Output Stage operation: [`StageOperation::Guarded`] shapes every
+//!   upward change, while [`StageOperation::CorrectionStep`] bypasses the guard.
+//!
+//! [`TrackPolicy::TRIMMED`] is the normal calibrated drive.
+//! [`TrackPolicy::MOTOR_ONLY`] is used by the Basic Motor Test corrected
+//! verification, the bench precision regression and both Distance Calibration
+//! legs so those measurement contexts never depend on distance scales.
+//! [`TrackPolicy::RAW`] is used by the Motor Calibration sweep so it measures the
+//! raw drivetrain: a sweep that ran through the loaded curve would measure the
+//! corrected duty and re-derive a near-identity curve.
+//! [`TrackPolicy::CORRECTION_STEP`] uses the same curve and Direction Speed Trim
+//! as `TRIMMED` plus voltage compensation and is the dedicated Fine Correction
+//! policy that reaches the stage's guard-bypassing operation.
 //!
 //! # Motor Output Stage
 //!
-//! Every resolved `SetTracks` target passes through one pure Motor Output Stage
-//! before it reaches the pins. The stage owns the Motor Inrush Guard and a
-//! Latched Stop, and every command path — `SetTracks`, `SetTracksRaw`,
-//! `BrakeAll`, `CoastAll` and `SetAllDriversEnable` — calls the stage and writes
-//! the shaped pair it returns. The stage holds logical per-mille, so the left
-//! inversion is applied only at the hardware write, through one `hardware_duty`
-//! helper that both the log's hardware duty and the pins use.
+//! Every resolved track command — `SetTracks` under any [`TrackPolicy`] — passes
+//! through one pure Motor Output Stage before it reaches the pins. The stage
+//! owns the Motor Inrush Guard and a Latched Stop, and every command path — the
+//! track commands, `BrakeAll`, `CoastAll` and `SetAllDriversEnable` — calls the
+//! stage and writes the shaped pair it returns. The stage holds logical per-mille; the pure
+//! `electrical_output` mapping in `motor-output-stage` applies the left-motor
+//! inversion from the adapter's `LEFT_MOTOR_INVERTED` polarity and maps each
+//! shaped output to an H-bridge `DirectionState` and a per-mille PWM duty. The
+//! task remains the thin hardware writer: it writes that direction state and
+//! duty to the pins.
+//!
+//! A `ShortBrake` output writes both TB6612FNG direction pins high and full 1000
+//! per-mille PWM duty. On the TB6612FNG, PWM low puts the outputs in
+//! high-impedance Stop even when both direction pins are high, so a real Short
+//! Brake needs PWM high. That full duty is the H-bridge enable for the short, not
+//! a motor-speed command: the electrical mapping produces it after the stage and
+//! voltage compensation never scales it. Normal Forward/Reverse duties remain
+//! voltage-compensated in `resolve_track_speed` before the stage.
 //!
 //! The guard shapes every upward change at the Duty Slew Limit (4 per-mille/ms);
 //! a same-sign decrease and a zero target apply at once; a direction change
 //! brakes that track, holds it for 120 ms, then ramps the new direction. A
 //! command that arrives mid-ramp overwrites the target, and the next tick
-//! continues from the applied duty.
+//! continues from the applied duty. Only the `CorrectionStep` stage operation
+//! selected by [`TrackPolicy::CORRECTION_STEP`] bypasses that shaping: the stage
+//! applies its resolved duties immediately with no Start Ramp.
 //!
 //! The main loop selects between the command channel and the 5 ms shaping tick,
 //! so the command channel keeps draining during a ramp. The tick measures the
@@ -63,8 +93,22 @@
 //! delayed step to 50 ms (`MAX_RAMP_STEP_MS`). `BrakeAll`, `CoastAll` and
 //! `SetAllDriversEnable` stop through the stage, which latches the stop; the tick
 //! always writes the stage's output, but a latched stop cannot be undone by a
-//! tick. A later `SetTracks`/`SetTracksRaw` clears the latch and starts a fresh
-//! ramp from zero.
+//! tick. A later track command clears the latch and starts a fresh guarded ramp
+//! from zero, while a [`TrackPolicy::CORRECTION_STEP`] command clears it and
+//! applies its duty at once.
+//!
+//! # Hardware write order
+//!
+//! `write_track` chooses the pin/PWM order from the new electrical state. A new
+//! `ShortBrake` sets the direction pins first and full PWM second, so the pins
+//! can only move into the both-high short state before the enable is raised. A
+//! new `Coast`, `Forward` or `Reverse` sets PWM first and the direction pins
+//! second. Setting PWM first matters when leaving `ShortBrake`: the pin writes
+//! are sequential, so a pin transition can pass through a driving state (for
+//! example both-high to both-low passes through `Reverse`), and the PWM must
+//! already be at the new duty or zero before that happens. The target duty is
+//! therefore in place before any driving pin change, and leaving a stop never
+//! briefly applies full Short Brake PWM in a driving direction.
 //!
 //! # Architecture
 //!
@@ -77,7 +121,12 @@
 //!
 //! ```rust
 //! // Drive straight at 50%
-//! motor_driver::send_motor_command(MotorCommand::SetTracks { left_speed: 50, right_speed: 50 }).await;
+//! motor_driver::send_motor_command(MotorCommand::SetTracks {
+//!     left_speed: 50,
+//!     right_speed: 50,
+//!     policy: TrackPolicy::TRIMMED,
+//! })
+//! .await;
 //!
 //! // Emergency stop
 //! motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
@@ -91,9 +140,9 @@ use embassy_rp::{
 };
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 use embassy_time::{Duration, Instant, Ticker, Timer};
-use motor_cal::{Track as CurveTrack, resolve_track_speed};
+use motor_cal::{Curve, DirectionSpeedTrim, Track as CurveTrack, resolve_track_speed};
 use motor_inrush_guard::TrackOutput;
-use motor_output_stage::{MotorOutputStage, StopKind};
+use motor_output_stage::{DirectionState, MotorOutputStage, StopKind, Track as OutputTrack, electrical_output};
 
 use crate::system::state::{calibration, motion, power};
 
@@ -106,7 +155,7 @@ pub const TARGET_MOTOR_VOLTAGE: f32 = 6.0;
 /// The inversion is applied only to the left hardware output, after the curve
 /// and voltage compensation are resolved, so the logical speeds, the curve and
 /// the reported correction all stay logical. A curve saved under the old
-/// polarity must be re-derived; the v4 pair calibration does that on its next
+/// polarity must be re-derived; the v5 pair calibration does that on its next
 /// run.
 const LEFT_MOTOR_INVERTED: bool = true;
 
@@ -138,39 +187,83 @@ pub enum Track {
     Right,
 }
 
-/// Motor direction states for the TB6612FNG.
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Format)]
-pub enum MotorDirection {
-    /// Hardware forward direction pin.
-    Forward,
-    /// Hardware backward direction pin; the drive vocabulary calls this `Reverse`.
-    Backward,
-    /// Both direction pins low (freewheel).
-    Coast,
-    /// Both direction pins high (electrical brake).
-    Brake,
+/// Which calibration layers a track command applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Format)]
+pub enum CalibrationLayers {
+    /// Neither curve nor trim.
+    Raw,
+    /// Curve and Direction Speed Trim.
+    Trimmed,
+    /// Curve only, trim skipped.
+    MotorOnly,
+}
+
+/// Which Motor Output Stage operation a track command uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Format)]
+pub enum StageOperation {
+    /// Ordinary guard-shaped `set_targets`.
+    Guarded,
+    /// The explicit guard-bypassing `correction_step` used only by Fine
+    /// Correction.
+    CorrectionStep,
+}
+
+/// The policy one [`MotorCommand::SetTracks`] command applies: the calibration
+/// layers that resolve the requested speeds and the Motor Output Stage operation
+/// that shapes the resolved duties.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Format)]
+pub struct TrackPolicy {
+    /// Calibration layers applied to the requested track speeds.
+    pub calibration: CalibrationLayers,
+    /// Motor Output Stage operation applied to the resolved duties.
+    pub shaping: StageOperation,
+}
+
+impl TrackPolicy {
+    /// Normal calibrated drive: curve and Direction Speed Trim, guard-shaped.
+    pub const TRIMMED: Self = Self {
+        calibration: CalibrationLayers::Trimmed,
+        shaping: StageOperation::Guarded,
+    };
+
+    /// Curve applied with Direction Speed Trim skipped, guard-shaped.
+    pub const MOTOR_ONLY: Self = Self {
+        calibration: CalibrationLayers::MotorOnly,
+        shaping: StageOperation::Guarded,
+    };
+
+    /// Neither curve nor trim, guard-shaped.
+    pub const RAW: Self = Self {
+        calibration: CalibrationLayers::Raw,
+        shaping: StageOperation::Guarded,
+    };
+
+    /// Curve and Direction Speed Trim through the guard-bypassing Correction
+    /// Step operation.
+    pub const CORRECTION_STEP: Self = Self {
+        calibration: CalibrationLayers::Trimmed,
+        shaping: StageOperation::CorrectionStep,
+    };
 }
 
 /// Motor control commands.
 ///
-/// `SetTracks` is the primary calibrated command for normal operation.
-/// `SetTracksRaw` is the same command without the curve resolution, for a
-/// procedure that must measure the raw drivetrain.
-/// `BrakeAll`, `CoastAll` are raw/safety commands.
+/// `SetTracks` is the only track-motion command; its [`TrackPolicy`] selects the
+/// calibration layers (curve and Direction Speed Trim) and the Motor Output
+/// Stage shaping operation (ordinary guarded or the guard-bypassing Correction
+/// Step). `BrakeAll`, `CoastAll` are raw/safety commands.
 #[derive(Debug, Clone, Copy, Format)]
 pub enum MotorCommand {
-    /// Set both tracks at once (calibrated + voltage compensated).
-    /// Speed range: -100 (full backward) to +100 (full forward).
-    SetTracks { left_speed: i8, right_speed: i8 },
+    /// Set both tracks at once under `policy` (calibrated with Direction Speed
+    /// Trim + voltage compensated). Speed range: -100 (full backward) to +100
+    /// (full forward).
+    SetTracks {
+        left_speed: i8,
+        right_speed: i8,
+        policy: TrackPolicy,
+    },
 
-    /// Set both tracks at once without consulting the calibration curve
-    /// (raw + voltage compensated). Speed range: -100 to +100.
-    ///
-    /// This is the sweep's command: the Motor Calibration must measure the raw
-    /// drivetrain, not the loaded curve it is about to replace.
-    SetTracksRaw { left_speed: i8, right_speed: i8 },
-
-    /// Brake all motors (emergency stop).
+    /// Short-brake all motors (Latched Stop).
     BrakeAll,
 
     /// Coast all motors (freewheeling).
@@ -190,21 +283,22 @@ struct MotorPins<'a> {
 }
 
 impl MotorPins<'_> {
-    fn set_direction(&mut self, direction: MotorDirection) {
+    /// Write the TB6612FNG direction pins for one electrical direction state.
+    fn set_direction(&mut self, direction: DirectionState) {
         match direction {
-            MotorDirection::Forward => {
+            DirectionState::Forward => {
                 self.forward.set_high();
                 self.backward.set_low();
             }
-            MotorDirection::Backward => {
+            DirectionState::Reverse => {
                 self.forward.set_low();
                 self.backward.set_high();
             }
-            MotorDirection::Coast => {
+            DirectionState::Coast => {
                 self.forward.set_low();
                 self.backward.set_low();
             }
-            MotorDirection::Brake => {
+            DirectionState::ShortBrake => {
                 self.forward.set_high();
                 self.backward.set_high();
             }
@@ -219,12 +313,13 @@ struct PwmChannels {
 }
 
 impl PwmChannels {
-    fn set_speed(&mut self, track: Track, speed: i16) {
+    /// Write one track's PWM duty in per-mille.
+    fn set_duty(&mut self, track: Track, duty_per_mille: u16) {
         let pwm = match track {
             Track::Left => &mut self.left,
             Track::Right => &mut self.right,
         };
-        let _ = pwm.set_duty_cycle_fraction(speed.unsigned_abs(), 1000);
+        let _ = pwm.set_duty_cycle_fraction(duty_per_mille, 1000);
     }
 }
 
@@ -241,25 +336,29 @@ struct Outputs<'a> {
 impl Outputs<'_> {
     /// Write one track's **Shaped Track Output** to the hardware.
     ///
-    /// A braking track is written as `Brake` with zero duty. Otherwise the
-    /// logical duty is inverted for the left motor by [`hardware_duty`], the
-    /// direction follows the hardware duty and a zero duty keeps the existing
-    /// `Coast` mapping. The left inversion is applied here, after the stage, so
-    /// everything above this write stays logical.
+    /// The pure [`electrical_output`] mapping applies the left-motor inversion
+    /// from the adapter's polarity and resolves the direction state and PWM
+    /// duty, so everything above this write stays logical. The direction pins
+    /// and PWM are written in the order that keeps a transition safe:
+    /// `ShortBrake` sets the direction pins first, while `Coast`, `Forward` and
+    /// `Reverse` set PWM first. Setting PWM first means a sequential pin change
+    /// that passes through a driving state (for example both-high to both-low
+    /// passes through `Reverse`) cannot apply the old Short Brake full duty in
+    /// that direction.
     fn write_track(&mut self, track: Track, output: TrackOutput) {
-        let pins = match track {
-            Track::Left => &mut self.left,
-            Track::Right => &mut self.right,
+        let (output_track, pins) = match track {
+            Track::Left => (OutputTrack::Left, &mut self.left),
+            Track::Right => (OutputTrack::Right, &mut self.right),
         };
-        match output {
-            TrackOutput::Brake => {
-                pins.set_direction(MotorDirection::Brake);
-                self.pwm.set_speed(track, 0);
+        let electrical = electrical_output(output, output_track, LEFT_MOTOR_INVERTED);
+        match electrical.direction {
+            DirectionState::ShortBrake => {
+                pins.set_direction(electrical.direction);
+                self.pwm.set_duty(track, electrical.duty_per_mille);
             }
-            TrackOutput::Duty(logical) => {
-                let hardware = hardware_duty(track, logical);
-                pins.set_direction(speed_to_direction(hardware));
-                self.pwm.set_speed(track, hardware);
+            DirectionState::Coast | DirectionState::Forward | DirectionState::Reverse => {
+                self.pwm.set_duty(track, electrical.duty_per_mille);
+                pins.set_direction(electrical.direction);
             }
         }
     }
@@ -272,26 +371,6 @@ impl Outputs<'_> {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────
-
-/// The hardware duty for a track: the left motor's leads are reversed, so its
-/// hardware output is the negation of the logical duty. Everything above this
-/// helper stays logical.
-const fn hardware_duty(track: Track, logical_per_mille: i16) -> i16 {
-    if LEFT_MOTOR_INVERTED && matches!(track, Track::Left) {
-        -logical_per_mille
-    } else {
-        logical_per_mille
-    }
-}
-
-/// Convert speed value to motor direction.
-const fn speed_to_direction(speed: i16) -> MotorDirection {
-    match speed {
-        s if s > 0 => MotorDirection::Forward,
-        s if s < 0 => MotorDirection::Backward,
-        _ => MotorDirection::Coast,
-    }
-}
 
 /// Minimum time between the motors becoming idle and a rail sample being
 /// trusted, so a sample taken while the rail is still recovering is rejected.
@@ -348,44 +427,64 @@ fn calculate_voltage_compensation(rail_voltage: f32) -> f32 {
 
 // ── Command processing ───────────────────────────────────────────────────────────
 
-/// Process a `SetTracks`-family command: resolve each track through the loaded
-/// curve when `apply_curve` is set, apply voltage compensation, hand the resolved
-/// target to the Motor Output Stage, publish the requested speeds to motion
-/// state, then write the shaped pair the stage returns.
+/// Process a track command: resolve each track through the loaded curve and
+/// trim `policy.calibration` selects, apply voltage compensation, hand the
+/// resolved targets to the Motor Output Stage under `policy.shaping`, publish
+/// the requested speeds to motion state, then write the pair the stage returns.
 ///
-/// Every upward change the guard sees is shaped at the Duty Slew Limit; a
-/// same-sign decrease and a zero target apply at once. The stage holds the
-/// resolved target, so the voltage compensation sampled for this command is held
-/// for the whole ramp and the tick never re-resolves it.
-async fn process_set_tracks(
+/// `Guarded` operations shape every upward change at the Duty Slew Limit; a
+/// same-sign decrease and a zero target apply at once. `CorrectionStep` is the
+/// explicit bypass: the stage applies its resolved targets immediately with no
+/// Start Ramp. The stage holds the resolved target, so the voltage compensation
+/// sampled for this command is held for the whole ramp and the tick never
+/// re-resolves it.
+async fn process_track_command(
     outputs: &mut Outputs<'_>,
     stage: &mut MotorOutputStage,
     voltage_comp: f32,
-    apply_curve: bool,
+    policy: TrackPolicy,
     left: i8,
     right: i8,
 ) {
-    // Copy the curve out of the leaf; the lock is released before motion state
-    // is touched, so the documented lock order is never inverted. A raw command
-    // never consults the curve at all, so a calibration sweep measures the
-    // drivetrain rather than the curve it is about to replace.
-    let curve = if apply_curve {
-        calibration::get_motor_curve().await
-    } else {
-        None
+    // Copy the calibration out of the leaves; the locks are released before
+    // motion state is touched, so the documented lock order is never inverted. A
+    // raw command never consults the curve or scales at all, and a motor-only
+    // command never consults the scales, so a calibration sweep or measurement
+    // never depends on distance trim.
+    let (curve, trim): (Option<Curve>, DirectionSpeedTrim) = match policy.calibration {
+        CalibrationLayers::Raw => (None, DirectionSpeedTrim::identity()),
+        CalibrationLayers::MotorOnly => (calibration::get_motor_curve().await, DirectionSpeedTrim::identity()),
+        CalibrationLayers::Trimmed => (
+            calibration::get_motor_curve().await,
+            calibration::get_direction_speed_trim().await,
+        ),
     };
-    let final_left = resolve_track_speed(curve.as_ref(), CurveTrack::Left, left, voltage_comp);
-    let final_right = resolve_track_speed(curve.as_ref(), CurveTrack::Right, right, voltage_comp);
+    let final_left = resolve_track_speed(curve.as_ref(), CurveTrack::Left, left, trim, voltage_comp);
+    let final_right = resolve_track_speed(curve.as_ref(), CurveTrack::Right, right, trim, voltage_comp);
 
     // The left leads are reversed relative to the right, so the physical output is
-    // the negation of the logically resolved command. The log's hardware duty uses
-    // the same `hardware_duty` helper as the hardware write, so the two cannot
-    // disagree; the stage keeps the logical duty.
-    let hardware_left = hardware_duty(Track::Left, final_left);
+    // the negation of the logically resolved command. The log's hardware duty goes
+    // through the same pure electrical mapping as the hardware write, so the two
+    // cannot disagree; the stage keeps the logical duty.
+    #[cfg(any(
+        feature = "telemetry_logs",
+        feature = "bench_motor_calibrate",
+        feature = "bench_motor_measure"
+    ))]
+    let hardware_left = electrical_output(TrackOutput::Duty(final_left), OutputTrack::Left, LEFT_MOTOR_INVERTED)
+        .signed_duty_per_mille();
 
-    debug!(
-        "SetTracks{}: logical [{}, {}] -> resolved_permille [{}, {}] (vcomp: {}); hardware_permille left {} (inverted={})",
-        if apply_curve { "" } else { " (raw)" },
+    #[cfg(feature = "telemetry_logs")]
+    info!(
+        "{}: logical [{}, {}] -> resolved_permille [{}, {}] (vcomp: {}); hardware_permille left {} (inverted={})",
+        match policy.shaping {
+            StageOperation::CorrectionStep => "CorrectionStep",
+            StageOperation::Guarded => match policy.calibration {
+                CalibrationLayers::Raw => "SetTracks (raw)",
+                CalibrationLayers::MotorOnly => "SetTracks (motor-only)",
+                CalibrationLayers::Trimmed => "SetTracks",
+            },
+        },
         left,
         right,
         final_left,
@@ -395,16 +494,22 @@ async fn process_set_tracks(
         LEFT_MOTOR_INVERTED
     );
     #[cfg(any(feature = "bench_motor_calibrate", feature = "bench_motor_measure"))]
-    info!(
-        "bench-motor: left requested={} resolved_permille={} hardware_permille={} inverted={}",
-        left, final_left, hardware_left, LEFT_MOTOR_INVERTED
-    );
+    if matches!(policy.shaping, StageOperation::Guarded) {
+        info!(
+            "bench-motor: left requested={} resolved_permille={} hardware_permille={} inverted={}",
+            left, final_left, hardware_left, LEFT_MOTOR_INVERTED
+        );
+    }
 
-    // The resolved target is what the stage shapes. It holds the logical duty and
-    // ramps every upward change from the currently applied duty, so a retarget
-    // mid-ramp continues rather than restarting. Setting targets also clears any
-    // latched stop.
-    let shaped = stage.set_targets(final_left, final_right);
+    // The resolved targets are what the stage applies. Guarded commands hold the
+    // logical duty and ramp every upward change from the currently applied duty,
+    // so a retarget mid-ramp continues rather than restarting; the correction-step
+    // operation is the explicit bypass and applies its targets immediately. Both
+    // clear any latched stop.
+    let shaped = match policy.shaping {
+        StageOperation::Guarded => stage.set_targets(final_left, final_right),
+        StageOperation::CorrectionStep => stage.correction_step(final_left, final_right),
+    };
 
     // Publish the requested (pre-correction) speeds to motion state so other
     // tasks (drive, orchestrator) see what was asked for, not the applied duty.
@@ -425,6 +530,22 @@ async fn stop_all(outputs: &mut Outputs<'_>, stage: &mut MotorOutputStage, kind:
     motion::set_track_speeds(0, 0).await;
 }
 
+/// Whether either track is still commanded non-zero after `command`.
+///
+/// `SetAllDriversEnable` keeps the prior active state when enabling and always
+/// clears it when disabling, matching the standby path's stop.
+const fn motors_active_after(was_active: bool, command: MotorCommand) -> bool {
+    match command {
+        MotorCommand::SetTracks {
+            left_speed,
+            right_speed,
+            ..
+        } => left_speed != 0 || right_speed != 0,
+        MotorCommand::BrakeAll | MotorCommand::CoastAll => false,
+        MotorCommand::SetAllDriversEnable { enabled } => enabled && was_active,
+    }
+}
+
 /// Process a motor command.
 #[allow(clippy::too_many_lines)]
 async fn process_command(
@@ -438,14 +559,9 @@ async fn process_command(
         MotorCommand::SetTracks {
             left_speed,
             right_speed,
+            policy,
         } => {
-            process_set_tracks(outputs, stage, voltage_comp, true, left_speed, right_speed).await;
-        }
-        MotorCommand::SetTracksRaw {
-            left_speed,
-            right_speed,
-        } => {
-            process_set_tracks(outputs, stage, voltage_comp, false, left_speed, right_speed).await;
+            process_track_command(outputs, stage, voltage_comp, policy, left_speed, right_speed).await;
         }
         MotorCommand::BrakeAll => {
             debug!("Braking all motors");
@@ -614,24 +730,7 @@ pub async fn motor_driver(
         };
 
         let was_motors_active = motors_active;
-        let next_motors_active = match &command {
-            MotorCommand::SetTracks {
-                left_speed,
-                right_speed,
-            }
-            | MotorCommand::SetTracksRaw {
-                left_speed,
-                right_speed,
-            } => *left_speed != 0 || *right_speed != 0,
-            MotorCommand::BrakeAll | MotorCommand::CoastAll => false,
-            MotorCommand::SetAllDriversEnable { enabled } => {
-                if *enabled {
-                    was_motors_active
-                } else {
-                    false
-                }
-            }
-        };
+        let next_motors_active = motors_active_after(was_motors_active, command);
 
         // Record when the motors last became idle. A rail sample older than
         // this timestamp was taken while they were loaded.

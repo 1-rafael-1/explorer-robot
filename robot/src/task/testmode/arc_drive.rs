@@ -24,7 +24,8 @@ use crate::{
     task::{
         drive::{
             CompletionStatus, CompletionTelemetry, DriveAction, DriveCommand, DriveDirection, DriveDistanceKind,
-            DriveQueueBuilder, DriveQueueCompletion, TurnDirection, types::DriveQueueBuildError,
+            DriveQueueBuilder, DriveQueueCompletion, TurnDirection,
+            types::{DriveCalibrationPath, DriveQueueBuildError},
         },
         procedure::Claim,
         sensors::imu::{DmpFusionMode, set_dmp_fusion_mode},
@@ -118,6 +119,7 @@ fn build_arc_queue() -> Result<DriveQueueBuilder, DriveQueueBuildError> {
         },
         direction: DriveDirection::Forward,
         speed: ARC_SPEED,
+        calibration: DriveCalibrationPath::Trimmed,
     }))?;
 
     Ok(queue)

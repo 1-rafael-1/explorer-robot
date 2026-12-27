@@ -58,7 +58,7 @@ HEADER_LEN: Final = 12
 # The envelope the probe speaks. A major mismatch is answered ``VERSION_MISMATCH`` and leaves
 # the robot streaming only its baseline, so this must track ``link-protocol``'s constants.
 PROTOCOL_MAJOR: Final = 2
-PROTOCOL_MINOR: Final = 2
+PROTOCOL_MINOR: Final = 3
 
 CLASS_STREAM: Final = 0
 CLASS_COMMAND: Final = 1

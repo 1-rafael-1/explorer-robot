@@ -498,7 +498,8 @@ fn catalogue_pages_round_trip_through_the_link() {
     let entries = [
         entry(ProcedureId::MOTOR_CALIBRATION, "Motor calibration"),
         entry(ProcedureId::MAG_CALIBRATION, "Mag calibration"),
-        entry(ProcedureId::DISTANCE_CALIBRATION, "Distance calib"),
+        entry(ProcedureId::DISTANCE_CALIBRATION, "Distance Fwd"),
+        entry(ProcedureId::DISTANCE_CALIBRATION_REVERSE, "Distance Rev"),
         entry(ProcedureId::COAST_AND_AVOID, "Coast and avoid"),
         entry(ProcedureId::ATTEMPT_STRAIGHT, "Attempt straight"),
         entry(ProcedureId::BASIC_MOTOR, "Basic motor"),
@@ -508,10 +509,10 @@ fn catalogue_pages_round_trip_through_the_link() {
         entry(ProcedureId::IMU_6_AXIS, "IMU 6-axis"),
         entry(ProcedureId::IMU_9_AXIS, "IMU 9-axis"),
     ];
-    assert_eq!(entries.len(), 11, "the fixture holds the whole catalogue");
+    assert_eq!(entries.len(), 12, "the fixture holds the whole catalogue");
 
     let (mut core, mut wire, mut remote) = harness();
-    for (page, expected_count) in [(0u8, 8usize), (1, 3), (2, 0)] {
+    for (page, expected_count) in [(0u8, 8usize), (1, 4), (2, 0)] {
         let Some(seq) = remote.send_command(&mut wire, Command::GetCatalogue, &[page]) else {
             return;
         };
@@ -531,7 +532,7 @@ fn catalogue_pages_round_trip_through_the_link() {
         let end = (start + CATALOGUE_PAGE_SIZE).min(entries.len());
         let page_entries = &entries[start.min(entries.len())..end];
         let mut result = [0u8; CataloguePage::ENCODED_LEN];
-        let Ok(written) = encode_catalogue_page(11, page, page_entries.iter().copied(), &mut result) else {
+        let Ok(written) = encode_catalogue_page(12, page, page_entries.iter().copied(), &mut result) else {
             return;
         };
         assert!(
@@ -552,7 +553,7 @@ fn catalogue_pages_round_trip_through_the_link() {
         let CommandMessage::CataloguePage(response) = message else {
             return;
         };
-        assert_eq!(response.total, 11, "total spans every page");
+        assert_eq!(response.total, 12, "total spans every page");
         assert_eq!(response.page, page, "the page echoes the request");
         assert_eq!(
             usize::from(response.count()),

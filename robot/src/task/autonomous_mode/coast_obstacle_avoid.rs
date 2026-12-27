@@ -52,7 +52,7 @@ use crate::{
         drive::{
             CompletionStatus, DriveAction, DriveCommand, DriveDirection, DriveDistanceKind, DriveQueueBuilder,
             DriveQueueCompletion, DriveQueueSubmitError,
-            types::{DriveQueueBuildError, RotationDirection, RotationMotion},
+            types::{DriveCalibrationPath, DriveQueueBuildError, RotationDirection, RotationMotion},
         },
         procedure::Claim,
         sensors::lidar,
@@ -323,6 +323,7 @@ fn build_manoeuvre(degrees: f32, direction: RotationDirection) -> Result<DriveQu
         },
         direction: DriveDirection::Reverse,
         speed: REVERSE_SPEED,
+        calibration: DriveCalibrationPath::Trimmed,
     }))?;
     queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::RotateExact {
         degrees,

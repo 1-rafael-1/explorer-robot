@@ -19,7 +19,8 @@ use touch_ui::Procedure;
 
 use crate::task::{
     drive::{
-        CompletionStatus, DriveQueueBuilder, DriveQueueCompletion, DriveQueueSubmitError, types::DriveQueueBuildError,
+        CompletionStatus, DriveAction, DriveCommand, DriveQueueBuilder, DriveQueueCompletion, DriveQueueSubmitError,
+        types::DriveQueueBuildError,
     },
     procedure::Claim,
 };
@@ -33,6 +34,7 @@ pub mod straight_drive;
 pub mod turns;
 
 mod imu_common;
+mod turns_observer;
 
 /// Command sent to the testmode controller, paired with the claim it runs under.
 #[derive(Clone, Copy)]
@@ -82,6 +84,7 @@ pub async fn start(claim: Claim, procedure: Procedure) {
         | Procedure::DmpCompassCalibration
         | Procedure::Attitude
         | Procedure::DistanceCalibration
+        | Procedure::DistanceCalibrationReverse
         | Procedure::CoastAndAvoid
         | Procedure::AttemptStraight => {
             defmt::warn!("testmode: {} is not a test", procedure.label());
@@ -101,8 +104,19 @@ pub async fn start(claim: Claim, procedure: Procedure) {
     if matches!(command, TestCommand::BasicMotor) {
         crate::system::state::motor_readout::clear().await;
     }
+    if matches!(command, TestCommand::StraightDrive | TestCommand::Turns) {
+        crate::system::state::drive_test_readout::clear().await;
+    }
 
     TESTMODE_COMMAND.send((command, claim)).await;
+}
+
+/// Build a brake-and-hold queue: Short Brake, then idle for `duration_ms`.
+pub(super) fn build_braked_rest(duration_ms: u64) -> Result<DriveQueueBuilder, DriveQueueBuildError> {
+    let mut queue = DriveQueueBuilder::new();
+    queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::Brake))?;
+    queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::Idle { duration_ms }))?;
+    Ok(queue)
 }
 
 /// Submit a built queue, mapping a build or submit failure to a short reason.

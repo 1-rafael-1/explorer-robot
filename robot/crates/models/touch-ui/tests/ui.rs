@@ -17,17 +17,18 @@ use link_state::{
     Presence, STALE_AFTER_MS, SetupCredentials, Station, StationSsid,
 };
 use motor_cal::{
-    DistanceScale, MotorCalibrationRecord, POWER_STEPS, RECORD_FORMAT_VERSION, SPROCKET_CIRCUMFERENCE_CM,
-    StepMeasurement, TEST_LEGS,
+    DirectionalDistanceScale, DistanceScale, MotorCalibrationRecord, NOMINAL_COUNTS_PER_CM, POWER_STEPS,
+    RECORD_FORMAT_VERSION, SPROCKET_CIRCUMFERENCE_CM, StepMeasurement, TEST_LEGS,
 };
 use touch_ui::{
-    AttitudeZeroSummary, BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, BuildIdentity,
-    CalibrationSummary, CorrectedCheck, CorrectedMax, Correction, Direction, DistanceCalibrationSummary,
-    DmpBiasSummary, DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint, FloorState, HeaderStatus, Hit,
-    InfoPage, InfoSection, Item, LinkAction, MotorCalibrationSummary, Procedure, PromptAction, PromptView,
-    ProtectionState, RangeStatusName, RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout,
-    ResetCause, ResetFlags, ScreenEntry, SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE,
-    TAP_MIN_DURATION_MS, TestLeg, Track, UNKNOWN, Ui,
+    AllLegMax, AttitudeZeroSummary, BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, BuildIdentity,
+    CalibrationSummary, CorrectedCheck, CorrectedMax, Correction, Direction, DirectionCalibrationSummary,
+    DistanceCalibrationResult, DistanceCalibrationSummary, DmpBiasSummary, DmpCalibrationSnapshot, DmpCheckFail,
+    DmpCheckState, DmpHint, FloorState, HeaderStatus, Hit, InfoPage, InfoSection, Item, LinkAction,
+    MotorCalibrationSummary, Procedure, PromptAction, PromptView, ProtectionState, RangeStatusName,
+    RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, ResetCause, ResetFlags, ScreenEntry,
+    SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS, TestLeg, Track,
+    UNKNOWN, Ui,
     basic_motor::{SUMMARY_POWERS, SUMMARY_TABLE_ROWS, SummaryRow},
     buffer::{TEXT_BUF_LEN, TextBuf},
     geometry::{
@@ -129,6 +130,10 @@ fn open_value_entry(flow: ValueFlow) -> Ui {
             tap_item(&mut ui, 1);
             tap_item(&mut ui, 3);
         }
+        ValueFlow::DistanceCalibrationReverse => {
+            tap_item(&mut ui, 1);
+            tap_item(&mut ui, 4);
+        }
         ValueFlow::AttemptStraight => {
             tap_item(&mut ui, 2);
             tap_item(&mut ui, 1);
@@ -196,6 +201,7 @@ fn the_menu_tree_matches_the_robot() {
             Item::Procedure(Procedure::DmpCompassCalibration),
             Item::Procedure(Procedure::Attitude),
             Item::Procedure(Procedure::DistanceCalibration),
+            Item::Procedure(Procedure::DistanceCalibrationReverse),
         ]
         .as_slice()
     );
@@ -249,7 +255,10 @@ fn the_menu_tree_matches_the_robot() {
         labels(Screen::MainMenu),
         ["System Info", "Calibrate", "Drive Mode", "Test Mode", "Link"]
     );
-    assert_eq!(labels(Screen::Calibrate), ["Motor", "DMP Mag", "Attitude", "Distance"]);
+    assert_eq!(
+        labels(Screen::Calibrate),
+        ["Motor", "DMP Mag", "Attitude", "Distance Fwd", "Distance Rev"]
+    );
     assert_eq!(labels(Screen::DriveMode), ["Coast & Avoid", "Attempt Straight"]);
     assert_eq!(
         labels(Screen::TestMode),
@@ -276,6 +285,7 @@ fn the_menu_tree_matches_the_robot() {
     assert_eq!(Screen::Link.items(), []);
     assert_eq!(Screen::InfoPage(InfoPage::Firmware).items(), []);
     assert_eq!(Screen::ValueEntry(ValueFlow::DistanceCalibration).items(), []);
+    assert_eq!(Screen::ValueEntry(ValueFlow::DistanceCalibrationReverse).items(), []);
 }
 
 /// Test that every list screen's entries are distinct and each one is labelled.
@@ -328,6 +338,7 @@ fn every_menu_entry_is_a_listed_item() {
             Item::Procedure(Procedure::DmpCompassCalibration),
             Item::Procedure(Procedure::Attitude),
             Item::Procedure(Procedure::DistanceCalibration),
+            Item::Procedure(Procedure::DistanceCalibrationReverse),
             Item::Procedure(Procedure::CoastAndAvoid),
             Item::Procedure(Procedure::AttemptStraight),
             Item::Procedure(Procedure::BasicMotor),
@@ -358,7 +369,7 @@ fn every_menu_entry_is_a_listed_item() {
     assert_eq!(Item::ScreenEntry(ScreenEntry::Link).label(), "Link");
 }
 
-/// Test that the menus list thirteen Procedures: the twelve the firmware runs
+/// Test that the menus list fourteen Procedures: the thirteen the firmware runs
 /// today plus the deferred attempt-straight, and no Procedure twice.
 #[test]
 fn the_menus_list_every_procedure_once() {
@@ -367,7 +378,7 @@ fn the_menus_list_every_procedure_once() {
         .flat_map(|screen| screen.items().iter().copied())
         .filter_map(Item::as_procedure)
         .collect();
-    assert_eq!(procedures.len(), 13);
+    assert_eq!(procedures.len(), 14);
     for (index, procedure) in procedures.iter().enumerate() {
         assert!(!procedure.label().is_empty(), "{procedure:?} is labelled");
         assert!(!procedures[..index].contains(procedure), "{procedure:?} is listed once");
@@ -422,7 +433,7 @@ fn back_returns_from_every_submenu() {
 #[test]
 fn every_entry_names_its_own_title_and_parent() {
     // Every entry the crate ships, with the parent it states for itself.
-    let expected: [(Item, Screen); 29] = [
+    let expected: [(Item, Screen); 30] = [
         (Item::ScreenEntry(ScreenEntry::SystemInfo), Screen::MainMenu),
         (Item::Submenu(Submenu::Calibrate), Screen::MainMenu),
         (Item::Submenu(Submenu::DriveMode), Screen::MainMenu),
@@ -432,6 +443,10 @@ fn every_entry_names_its_own_title_and_parent() {
         (Item::Procedure(Procedure::DmpCompassCalibration), Screen::Calibrate),
         (Item::Procedure(Procedure::Attitude), Screen::Calibrate),
         (Item::Procedure(Procedure::DistanceCalibration), Screen::Calibrate),
+        (
+            Item::Procedure(Procedure::DistanceCalibrationReverse),
+            Screen::Calibrate,
+        ),
         (Item::Procedure(Procedure::CoastAndAvoid), Screen::DriveMode),
         (Item::Procedure(Procedure::AttemptStraight), Screen::DriveMode),
         (Item::Procedure(Procedure::BasicMotor), Screen::TestMode),
@@ -534,6 +549,7 @@ fn interactive_procedures_match_their_producers() {
         Procedure::DmpCompassCalibration,
         Procedure::Attitude,
         Procedure::DistanceCalibration,
+        Procedure::DistanceCalibrationReverse,
         Procedure::BasicMotor,
         Procedure::AttemptStraight,
         Procedure::Turns,
@@ -637,6 +653,7 @@ fn a_procedure_supplies_its_running_views_title_and_parent() {
     for (procedure, parent) in [
         (Procedure::MotorCalibration, Screen::Calibrate),
         (Procedure::DistanceCalibration, Screen::Calibrate),
+        (Procedure::DistanceCalibrationReverse, Screen::Calibrate),
         (Procedure::CoastAndAvoid, Screen::DriveMode),
         (Procedure::AttemptStraight, Screen::DriveMode),
         (Procedure::BasicMotor, Screen::TestMode),
@@ -657,6 +674,7 @@ fn a_procedure_supplies_its_running_views_title_and_parent() {
         Procedure::DmpCompassCalibration,
         Procedure::Attitude,
         Procedure::DistanceCalibration,
+        Procedure::DistanceCalibrationReverse,
     ] {
         assert!(procedure.is_calibration(), "{procedure:?} is a calibration");
     }
@@ -1039,13 +1057,20 @@ fn sample_calibration() -> CalibrationSummary {
                 [Some(430), Some(630), Some(830), Some(1030)],
             ],
             corrections: [corrections; 4],
-            scale_counts_per_cm: Some(17.4),
-            scale_measured: true,
         },
         distance: DistanceCalibrationSummary {
-            counts_per_cm: Some(17.4),
-            counts_per_rev: Some(1740.0),
-            measured: true,
+            forward: DirectionCalibrationSummary {
+                counts_per_cm: Some(17.4),
+                counts_per_rev: Some(1740.0),
+                measured: true,
+                speed_trim: Some(17.4 / 17.6),
+            },
+            reverse: DirectionCalibrationSummary {
+                counts_per_cm: Some(17.6),
+                counts_per_rev: Some(1760.0),
+                measured: true,
+                speed_trim: Some(1.0),
+            },
             record_version: Some(RECORD_FORMAT_VERSION),
         },
         dmp: DmpBiasSummary {
@@ -1085,7 +1110,7 @@ fn sample_system_info() -> SystemInfo {
             build_unix: 1_731_239_999,
         }),
         protocol_major: 2,
-        protocol_minor: 2,
+        protocol_minor: 3,
         motor_calibration: CalibrationStatus::Loaded,
         distance_calibration: CalibrationStatus::Loaded,
         dmp_calibration: CalibrationStatus::Loaded,
@@ -1143,7 +1168,7 @@ fn firmware_page_names_both_builds() {
             ("Robot commit".to_owned(), "a1b2c3d4".to_owned()),
             ("Robot state".to_owned(), "dirty".to_owned()),
             ("Robot built".to_owned(), "1731234567".to_owned()),
-            ("Link ver".to_owned(), "2.2".to_owned()),
+            ("Link ver".to_owned(), "2.3".to_owned()),
             ("Bridge ver".to_owned(), "4.5.6".to_owned()),
             ("Bridge commit".to_owned(), "deadbeef".to_owned()),
             ("Bridge state".to_owned(), "clean".to_owned()),
@@ -1205,8 +1230,6 @@ fn motor_cal_page_names_the_applied_record() {
             ("Record ver".to_owned(), RECORD_FORMAT_VERSION.to_string()),
             ("Run id".to_owned(), "7".to_owned()),
             ("Floor".to_owned(), "20%".to_owned()),
-            ("Scale".to_owned(), "17.4/cm".to_owned()),
-            ("Measured".to_owned(), "measured".to_owned()),
             ("Brk L fwd".to_owned(), "20%".to_owned()),
             ("Brk L rev".to_owned(), "30%".to_owned()),
             ("Brk R fwd".to_owned(), "40%".to_owned()),
@@ -1231,7 +1254,7 @@ fn motor_curve_page_tabulates_counts_and_corrections() {
             ("L rev".to_owned(), " 1.000 0.970 0.960 0.950".to_owned()),
             ("R fwd".to_owned(), " 1.000 0.970 0.960 0.950".to_owned()),
             ("R rev".to_owned(), " 1.000 0.970 0.960 0.950".to_owned()),
-            ("Floor/scale".to_owned(), "Floor 20%  Scale 17.4/cm".to_owned()),
+            ("Floor".to_owned(), "Floor 20%".to_owned()),
         ]
     );
 }
@@ -1243,9 +1266,14 @@ fn distance_page_names_the_applied_scale() {
         info_rows(InfoPage::Distance, &sample_system_info()),
         vec![
             ("Status".to_owned(), "Loaded".to_owned()),
-            ("Counts/cm".to_owned(), "17.4".to_owned()),
-            ("Counts/rev".to_owned(), "1740".to_owned()),
-            ("Measured".to_owned(), "measured".to_owned()),
+            ("Fwd counts/cm".to_owned(), "17.4".to_owned()),
+            ("Fwd counts/rev".to_owned(), "1740".to_owned()),
+            ("Fwd measured".to_owned(), "measured".to_owned()),
+            ("Fwd trim".to_owned(), "0.989".to_owned()),
+            ("Rev counts/cm".to_owned(), "17.6".to_owned()),
+            ("Rev counts/rev".to_owned(), "1760".to_owned()),
+            ("Rev measured".to_owned(), "measured".to_owned()),
+            ("Rev trim".to_owned(), "1.000".to_owned()),
             ("Record ver".to_owned(), RECORD_FORMAT_VERSION.to_string()),
         ]
     );
@@ -1302,7 +1330,7 @@ fn runtime_page_names_the_running_build() {
             ("Reset cause".to_owned(), "Watchdog".to_owned()),
             ("Version".to_owned(), "1.2.3".to_owned()),
             ("Commit".to_owned(), "a1b2c3d4".to_owned()),
-            ("Link ver".to_owned(), "2.2".to_owned()),
+            ("Link ver".to_owned(), "2.3".to_owned()),
         ]
     );
 }
@@ -1470,7 +1498,7 @@ fn calibration_pages_show_unknown_values_without_a_summary() {
     }
 
     let curve = info_rows(InfoPage::MotorCurve, &info);
-    assert_eq!(curve[10], ("Floor/scale".to_owned(), "Floor —  Scale —".to_owned()));
+    assert_eq!(curve[10], ("Floor".to_owned(), "Floor —".to_owned()));
     for row in &curve[1..=4] {
         assert!(
             !row.1.chars().any(|character| character.is_ascii_digit()),
@@ -1569,12 +1597,24 @@ fn symmetric_leg() -> [StepMeasurement; POWER_STEPS] {
     steps
 }
 
-/// A record of the symmetric sweep under run id 7.
-fn symmetric_record(measured: bool) -> MotorCalibrationRecord {
-    match MotorCalibrationRecord::new(7, sample_scale(), [symmetric_leg(); TEST_LEGS], measured) {
+/// A record of the symmetric sweep under run id 7 with the given direction
+/// scales.
+fn symmetric_record_with(scales: DirectionalDistanceScale) -> MotorCalibrationRecord {
+    match MotorCalibrationRecord::new(7, scales, [symmetric_leg(); TEST_LEGS]) {
         Ok(record) => record,
         Err(error) => unreachable!("the symmetric sweep derives a curve: {error:?}"),
     }
+}
+
+/// A record of the symmetric sweep with both directions measured or both
+/// nominal.
+fn symmetric_record(measured: bool) -> MotorCalibrationRecord {
+    let scales = if measured {
+        DirectionalDistanceScale::new(Some(sample_scale()), Some(sample_scale()))
+    } else {
+        DirectionalDistanceScale::nominal()
+    };
+    symmetric_record_with(scales)
 }
 
 /// Test the record-to-summary mapping's counts, Breakaways, floor, scale and
@@ -1599,13 +1639,23 @@ fn calibration_summary_maps_a_symmetric_record() {
             "a symmetric sweep needs no correction"
         );
     }
-    assert_eq!(summary.motor.scale_counts_per_cm, Some(17.36));
-    assert!(!summary.motor.scale_measured, "the record carries a nominal scale");
-
     assert_eq!(summary.distance.record_version, Some(RECORD_FORMAT_VERSION));
-    assert!(!summary.distance.measured);
-    assert_eq!(summary.distance.counts_per_cm, None);
-    assert_eq!(summary.distance.counts_per_rev, None);
+    assert!(!summary.distance.forward.measured);
+    assert!(!summary.distance.reverse.measured);
+    assert!(!summary.distance.is_loaded());
+    assert_eq!(summary.distance.forward.counts_per_cm, Some(NOMINAL_COUNTS_PER_CM));
+    assert_eq!(
+        summary.distance.forward.counts_per_rev,
+        Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM),
+        "unmeasured counts per revolution use the nominal fallback"
+    );
+    assert_eq!(summary.distance.forward.speed_trim, Some(1.0));
+    assert_eq!(summary.distance.reverse.counts_per_cm, Some(NOMINAL_COUNTS_PER_CM));
+    assert_eq!(
+        summary.distance.reverse.counts_per_rev,
+        Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM)
+    );
+    assert_eq!(summary.distance.reverse.speed_trim, Some(1.0));
 
     assert_eq!(summary.dmp.snapshot_version, None);
     assert_eq!(summary.dmp.bias, None);
@@ -1618,14 +1668,68 @@ fn calibration_summary_maps_a_symmetric_record() {
 fn calibration_summary_maps_a_measured_scale() {
     let summary = CalibrationSummary::from_record(&symmetric_record(true));
 
-    assert!(summary.motor.scale_measured);
-    assert!(summary.distance.measured);
-    assert_eq!(summary.distance.counts_per_cm, Some(17.36));
+    assert!(summary.distance.forward.measured);
+    assert!(summary.distance.reverse.measured);
+    assert!(summary.distance.is_loaded(), "both directions are measured");
+    assert_eq!(summary.distance.forward.counts_per_cm, Some(17.36));
+    assert_eq!(summary.distance.reverse.counts_per_cm, Some(17.36));
     assert_eq!(
-        summary.distance.counts_per_rev,
+        summary.distance.forward.counts_per_rev,
         Some(17.36 * SPROCKET_CIRCUMFERENCE_CM),
         "counts per sprocket revolution"
     );
+    assert_eq!(
+        summary.distance.reverse.counts_per_rev,
+        Some(17.36 * SPROCKET_CIRCUMFERENCE_CM)
+    );
+    assert_eq!(summary.distance.forward.speed_trim, Some(1.0));
+    assert_eq!(summary.distance.reverse.speed_trim, Some(1.0));
+}
+
+/// Test that Forward and Reverse map independently and a one-direction record
+/// leaves the overall Distance calibration incomplete.
+#[test]
+fn calibration_summary_maps_each_direction_independently() {
+    let reverse = match DistanceScale::from_counts_per_cm(17.6) {
+        Ok(scale) => scale,
+        Err(error) => unreachable!("17.6 counts/cm is inside the band: {error:?}"),
+    };
+    let scales = DirectionalDistanceScale::new(Some(sample_scale()), Some(reverse));
+    let summary = CalibrationSummary::from_record(&symmetric_record_with(scales));
+
+    assert_eq!(summary.distance.forward.counts_per_cm, Some(17.36));
+    assert_eq!(summary.distance.reverse.counts_per_cm, Some(17.6));
+    assert_eq!(
+        summary.distance.reverse.counts_per_rev,
+        Some(17.6 * SPROCKET_CIRCUMFERENCE_CM)
+    );
+    assert!(summary.distance.is_loaded());
+
+    let only_forward = DirectionalDistanceScale::new(Some(sample_scale()), None);
+    let partial = CalibrationSummary::from_record(&symmetric_record_with(only_forward));
+    assert!(partial.distance.forward.measured);
+    assert!(!partial.distance.reverse.measured);
+    assert_eq!(partial.distance.reverse.counts_per_cm, Some(NOMINAL_COUNTS_PER_CM));
+    assert_eq!(
+        partial.distance.reverse.counts_per_rev,
+        Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM)
+    );
+    assert!(!partial.distance.is_loaded());
+
+    let only_reverse = DirectionalDistanceScale::new(None, Some(reverse));
+    let partial_reverse = CalibrationSummary::from_record(&symmetric_record_with(only_reverse));
+    assert!(!partial_reverse.distance.forward.measured);
+    assert_eq!(
+        partial_reverse.distance.forward.counts_per_cm,
+        Some(NOMINAL_COUNTS_PER_CM)
+    );
+    assert_eq!(
+        partial_reverse.distance.forward.counts_per_rev,
+        Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM)
+    );
+    assert!(partial_reverse.distance.reverse.measured);
+    assert_eq!(partial_reverse.distance.reverse.counts_per_cm, Some(17.6));
+    assert!(!partial_reverse.distance.is_loaded());
 }
 
 /// Test that a distance-only update changes the distance rows and leaves the
@@ -1637,12 +1741,18 @@ fn calibration_summary_maps_a_measured_scale() {
 #[test]
 fn a_distance_only_update_preserves_the_applied_motor_part() {
     let applied = CalibrationSummary::from_record(&symmetric_record(false));
-    assert!(!applied.distance.measured, "the nominal record has no measured scale");
+    assert!(
+        !applied.distance.is_loaded(),
+        "the nominal record has no measured scales"
+    );
 
     let saved = applied.with_distance_record(Some(&symmetric_record(true)));
     assert_eq!(saved.motor, applied.motor, "the applied curve is preserved");
-    assert!(saved.distance.measured, "the distance rows take the new scale");
-    assert_eq!(saved.distance.counts_per_cm, Some(17.36));
+    assert!(saved.distance.is_loaded(), "the distance rows take the new scales");
+    assert_eq!(saved.distance.forward.counts_per_cm, Some(17.36));
+    assert_eq!(saved.distance.reverse.counts_per_cm, Some(17.36));
+    assert_eq!(saved.distance.forward.speed_trim, Some(1.0));
+    assert_eq!(saved.distance.reverse.speed_trim, Some(1.0));
 
     let cleared = saved.with_distance_record(None);
     assert_eq!(cleared.motor, applied.motor, "a distance failure keeps the motor part");
@@ -1653,25 +1763,309 @@ fn a_distance_only_update_preserves_the_applied_motor_part() {
     );
 }
 
-/// Test that a scale-only record fills the scale but no curve, counts or
-/// Breakaways, and reads run id 0 as unknown.
+/// Test that a one-direction record marks only that direction measured.
 #[test]
-fn calibration_summary_maps_a_scale_only_record() {
-    let record = MotorCalibrationRecord::scale_only(0, sample_scale());
+fn calibration_summary_maps_a_one_direction_record() {
+    let record = symmetric_record_with(DirectionalDistanceScale::new(Some(sample_scale()), None));
     let summary = CalibrationSummary::from_record(&record);
 
     assert_eq!(summary.motor.record_version, Some(RECORD_FORMAT_VERSION));
-    assert_eq!(summary.motor.run_id, None, "run id 0 names no sweep");
-    assert_eq!(summary.motor.floor_percent, None);
-    assert_eq!(summary.motor.breakaways, [None; TEST_LEGS]);
-    for leg in 0..TEST_LEGS {
-        assert_eq!(summary.motor.counts[leg], [None; 4]);
-        assert_eq!(summary.motor.corrections[leg], [None; 4]);
-    }
-    assert_eq!(summary.motor.scale_counts_per_cm, Some(17.36));
-    assert!(summary.motor.scale_measured);
-    assert!(summary.distance.measured);
-    assert_eq!(summary.distance.counts_per_cm, Some(17.36));
+    assert_eq!(summary.motor.run_id, Some(7));
+    assert_eq!(summary.motor.floor_percent, Some(10));
+    assert_eq!(summary.motor.breakaways, [Some(10); TEST_LEGS]);
+    assert!(summary.distance.forward.measured);
+    assert_eq!(summary.distance.forward.counts_per_cm, Some(17.36));
+    assert!(!summary.distance.reverse.measured);
+    assert_eq!(summary.distance.reverse.counts_per_cm, Some(NOMINAL_COUNTS_PER_CM));
+    assert_eq!(
+        summary.distance.reverse.counts_per_rev,
+        Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM)
+    );
+    assert!(!summary.distance.is_loaded());
+}
+
+/// Test that the summary carries the derived Direction Speed Trim for both
+/// directions from the record's scales.
+#[test]
+fn calibration_summary_maps_direction_speed_trim() {
+    let forward = match DistanceScale::from_counts_per_cm(20.0) {
+        Ok(scale) => scale,
+        Err(error) => unreachable!("20.0 counts/cm is inside the band: {error:?}"),
+    };
+    let reverse = match DistanceScale::from_counts_per_cm(10.0) {
+        Ok(scale) => scale,
+        Err(error) => unreachable!("10.0 counts/cm is inside the band: {error:?}"),
+    };
+    let scales = DirectionalDistanceScale::new(Some(forward), Some(reverse));
+    let summary = CalibrationSummary::from_record(&symmetric_record_with(scales));
+
+    assert_eq!(summary.distance.forward.speed_trim, Some(1.0));
+    assert_eq!(summary.distance.reverse.speed_trim, Some(0.5));
+}
+
+/// Test that a partial record derives the unmeasured direction's trim from the
+/// nominal fallback rather than from the measured direction's scale.
+#[test]
+fn calibration_summary_maps_partial_direction_speed_trim_with_nominal_fallback() {
+    let forward = match DistanceScale::from_counts_per_cm(20.0) {
+        Ok(scale) => scale,
+        Err(error) => unreachable!("20.0 counts/cm is inside the band: {error:?}"),
+    };
+    let scales = DirectionalDistanceScale::new(Some(forward), None);
+    let summary = CalibrationSummary::from_record(&symmetric_record_with(scales));
+
+    assert_eq!(summary.distance.forward.speed_trim, Some(1.0));
+    let reverse_trim = summary.distance.reverse.speed_trim.unwrap_or(f32::NAN);
+    let expected = NOMINAL_COUNTS_PER_CM / 20.0;
+    assert!(
+        (reverse_trim - expected).abs() < 1e-6,
+        "expected {expected}, got {reverse_trim}"
+    );
+    assert_eq!(summary.distance.reverse.counts_per_cm, Some(NOMINAL_COUNTS_PER_CM));
+    assert_eq!(
+        summary.distance.reverse.counts_per_rev,
+        Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM)
+    );
+}
+
+/// Test that the Distance page reports Loaded only when both directions are
+/// measured, and a reverse-only record still leaves Forward Missing.
+#[test]
+fn distance_page_reports_loaded_only_when_both_directions_are_measured() {
+    let mut info = sample_system_info();
+    info.distance_calibration = CalibrationStatus::Missing;
+    info.calibration.distance.forward = DirectionCalibrationSummary {
+        counts_per_cm: Some(NOMINAL_COUNTS_PER_CM),
+        counts_per_rev: Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM),
+        measured: false,
+        speed_trim: Some(0.989),
+    };
+
+    let rows = info_rows(InfoPage::Distance, &info);
+    assert_eq!(rows[0], ("Status".to_owned(), "Missing".to_owned()));
+    assert_eq!(rows[3], ("Fwd measured".to_owned(), "Missing".to_owned()));
+    assert_eq!(rows[5], ("Rev counts/cm".to_owned(), "17.6".to_owned()));
+    assert_eq!(rows[7], ("Rev measured".to_owned(), "measured".to_owned()));
+
+    info.distance_calibration = CalibrationStatus::Loaded;
+    info.calibration.distance.forward = DirectionCalibrationSummary {
+        counts_per_cm: Some(17.4),
+        counts_per_rev: Some(1740.0),
+        measured: true,
+        speed_trim: Some(17.4 / 17.6),
+    };
+    let rows = info_rows(InfoPage::Distance, &info);
+    assert_eq!(rows[0], ("Status".to_owned(), "Loaded".to_owned()));
+    assert_eq!(rows[3], ("Fwd measured".to_owned(), "measured".to_owned()));
+    assert_eq!(rows[7], ("Rev measured".to_owned(), "measured".to_owned()));
+}
+
+/// Test the Distance page's separate Forward and Reverse rows when only one
+/// direction is measured: the overall status is Missing, the unmeasured
+/// direction reports Missing and renders the nominal fallback scale in force,
+/// and it never mirrors the measured direction.
+#[test]
+fn distance_page_shows_each_directions_measured_status() {
+    let mut info = sample_system_info();
+    info.distance_calibration = CalibrationStatus::Missing;
+    info.calibration.distance = DistanceCalibrationSummary {
+        forward: DirectionCalibrationSummary {
+            counts_per_cm: Some(17.36),
+            counts_per_rev: Some(330.0),
+            measured: true,
+            speed_trim: Some(1.0),
+        },
+        reverse: DirectionCalibrationSummary {
+            counts_per_cm: Some(NOMINAL_COUNTS_PER_CM),
+            counts_per_rev: Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM),
+            measured: false,
+            speed_trim: Some(1.0),
+        },
+        record_version: Some(RECORD_FORMAT_VERSION),
+    };
+
+    assert_eq!(
+        info_rows(InfoPage::Distance, &info),
+        vec![
+            ("Status".to_owned(), "Missing".to_owned()),
+            ("Fwd counts/cm".to_owned(), "17.4".to_owned()),
+            ("Fwd counts/rev".to_owned(), "330".to_owned()),
+            ("Fwd measured".to_owned(), "measured".to_owned()),
+            ("Fwd trim".to_owned(), "1.000".to_owned()),
+            ("Rev counts/cm".to_owned(), format!("{NOMINAL_COUNTS_PER_CM:.1}")),
+            (
+                "Rev counts/rev".to_owned(),
+                format!("{:.0}", NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM)
+            ),
+            ("Rev measured".to_owned(), "Missing".to_owned()),
+            ("Rev trim".to_owned(), "1.000".to_owned()),
+            ("Record ver".to_owned(), RECORD_FORMAT_VERSION.to_string()),
+        ]
+    );
+}
+
+/// Render the Distance page for a record carrying `scales`.
+fn distance_rows_for(scales: DirectionalDistanceScale) -> Vec<(String, String)> {
+    let mut info = sample_system_info();
+    info.distance_calibration = CalibrationStatus::Missing;
+    info.calibration = CalibrationSummary::from_record(&symmetric_record_with(scales));
+    info_rows(InfoPage::Distance, &info)
+}
+
+/// Test that an unmeasured direction renders the nominal scale and effective
+/// trim in either direction while its measured status reports Missing.
+#[test]
+fn distance_page_shows_nominal_fallback_for_unmeasured_direction() {
+    let measured = match DistanceScale::from_counts_per_cm(20.0) {
+        Ok(scale) => scale,
+        Err(error) => unreachable!("20.0 counts/cm is inside the band: {error:?}"),
+    };
+    let nominal_counts_cm = format!("{NOMINAL_COUNTS_PER_CM:.1}");
+    let nominal_counts_rev = format!("{:.0}", NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM);
+    let nominal_trim = format!("{:.3}", NOMINAL_COUNTS_PER_CM / 20.0);
+    let measured_counts_rev = format!("{:.0}", 20.0 * SPROCKET_CIRCUMFERENCE_CM);
+
+    let forward_measured = distance_rows_for(DirectionalDistanceScale::new(Some(measured), None));
+    assert_eq!(forward_measured[0], ("Status".to_owned(), "Missing".to_owned()));
+    assert_eq!(forward_measured[1], ("Fwd counts/cm".to_owned(), "20.0".to_owned()));
+    assert_eq!(
+        forward_measured[2],
+        ("Fwd counts/rev".to_owned(), measured_counts_rev.clone())
+    );
+    assert_eq!(forward_measured[3], ("Fwd measured".to_owned(), "measured".to_owned()));
+    assert_eq!(forward_measured[4], ("Fwd trim".to_owned(), "1.000".to_owned()));
+    assert_eq!(
+        forward_measured[5],
+        ("Rev counts/cm".to_owned(), nominal_counts_cm.clone())
+    );
+    assert_eq!(
+        forward_measured[6],
+        ("Rev counts/rev".to_owned(), nominal_counts_rev.clone())
+    );
+    assert_eq!(forward_measured[7], ("Rev measured".to_owned(), "Missing".to_owned()));
+    assert_eq!(forward_measured[8], ("Rev trim".to_owned(), nominal_trim.clone()));
+
+    let reverse_measured = distance_rows_for(DirectionalDistanceScale::new(None, Some(measured)));
+    assert_eq!(reverse_measured[0], ("Status".to_owned(), "Missing".to_owned()));
+    assert_eq!(reverse_measured[1], ("Fwd counts/cm".to_owned(), nominal_counts_cm));
+    assert_eq!(reverse_measured[2], ("Fwd counts/rev".to_owned(), nominal_counts_rev));
+    assert_eq!(reverse_measured[3], ("Fwd measured".to_owned(), "Missing".to_owned()));
+    assert_eq!(reverse_measured[4], ("Fwd trim".to_owned(), nominal_trim));
+    assert_eq!(reverse_measured[5], ("Rev counts/cm".to_owned(), "20.0".to_owned()));
+    assert_eq!(reverse_measured[6], ("Rev counts/rev".to_owned(), measured_counts_rev));
+    assert_eq!(reverse_measured[7], ("Rev measured".to_owned(), "measured".to_owned()));
+    assert_eq!(reverse_measured[8], ("Rev trim".to_owned(), "1.000".to_owned()));
+}
+
+/// Test the `Distance Fwd` Procedure identity: short menu label, full direction
+/// title, destination and hands-on metadata.
+#[test]
+fn distance_fwd_procedure_identity_is_labelled_with_direction() {
+    let procedure = Procedure::DistanceCalibration;
+    assert_eq!(procedure.label(), "Distance Fwd");
+    assert_eq!(procedure.title(), "Distance Calibration (Forward)");
+    assert_eq!(procedure.parent(), Some(Screen::Calibrate));
+    assert_eq!(procedure.landing_screen(), Screen::Calibrate);
+    assert!(procedure.is_calibration());
+    assert!(procedure.is_hands_on(), "distance calibration is panel-only");
+    assert!(!procedure.interactive());
+    assert_eq!(
+        procedure.destination(),
+        Screen::ValueEntry(ValueFlow::DistanceCalibration)
+    );
+    assert_eq!(
+        Screen::ValueEntry(ValueFlow::DistanceCalibration).title(),
+        "Distance Fwd",
+        "the value-entry screen names the direction being measured"
+    );
+}
+
+/// Test the `Distance Rev` Procedure identity: short menu label, full direction
+/// title, destination and the same hands-on metadata as Forward.
+#[test]
+fn distance_rev_procedure_identity_is_labelled_with_direction() {
+    let procedure = Procedure::DistanceCalibrationReverse;
+    assert_eq!(procedure.label(), "Distance Rev");
+    assert_eq!(procedure.title(), "Distance Calibration (Reverse)");
+    assert_eq!(procedure.parent(), Some(Screen::Calibrate));
+    assert_eq!(procedure.landing_screen(), Screen::Calibrate);
+    assert!(procedure.is_calibration());
+    assert!(procedure.is_hands_on(), "distance calibration is panel-only");
+    assert!(!procedure.interactive());
+    assert_eq!(
+        procedure.destination(),
+        Screen::ValueEntry(ValueFlow::DistanceCalibrationReverse)
+    );
+    assert_eq!(
+        Screen::ValueEntry(ValueFlow::DistanceCalibrationReverse).title(),
+        "Distance Rev",
+        "the value-entry screen names the direction being measured"
+    );
+
+    let ui = open_value_entry(ValueFlow::DistanceCalibrationReverse);
+    assert_eq!(ui.title(), "Distance Rev");
+    assert_eq!(ui.value(), 150);
+}
+
+/// Test that both distance entries stay grouped at the end of Calibrate, Forward
+/// then Reverse.
+#[test]
+fn calibrate_groups_distance_fwd_then_reverse_at_the_end() {
+    assert_eq!(&labels(Screen::Calibrate)[3..], &["Distance Fwd", "Distance Rev"]);
+}
+
+/// Test the Distance Calibration Result Report rows: direction, counts, taped
+/// distance, counts/cm, counts/rev and saved/not-saved status.
+#[test]
+fn distance_calibration_result_rows_show_direction_measurement_and_status() {
+    let saved = DistanceCalibrationResult::empty(Direction::Forward)
+        .with_measurement(2_604, 150, 17.36, 330.0)
+        .with_status(SummaryStatus::Saved);
+    assert_eq!(saved.row(0).as_str(), "Direction  Forward");
+    assert_eq!(saved.row(1).as_str(), "Counts  2604");
+    assert_eq!(saved.row(2).as_str(), "Measured  150 cm");
+    assert_eq!(saved.row(3).as_str(), "Counts/cm  17.36");
+    assert_eq!(saved.row(4).as_str(), "Counts/rev  330");
+    assert_eq!(saved.row(5).as_str(), "Saved");
+
+    let rejected = DistanceCalibrationResult::empty(Direction::Forward)
+        .with_measurement(2_604, 150, 17.36, 330.0)
+        .with_status(SummaryStatus::NotSaved("no measured distance"));
+    assert_eq!(rejected.row(5).as_str(), "Not saved: no measured distance");
+
+    let empty = DistanceCalibrationResult::empty(Direction::Reverse);
+    assert_eq!(empty.row(0).as_str(), "Direction  Reverse");
+    assert_eq!(empty.row(1).as_str(), "Counts  --");
+    assert_eq!(empty.row(2).as_str(), "Measured  --");
+    assert_eq!(empty.row(3).as_str(), "Counts/cm  --");
+    assert_eq!(empty.row(4).as_str(), "Counts/rev  --");
+    assert_eq!(empty.row(5).as_str(), "--");
+
+    let view = StatusView::for_procedure(Procedure::DistanceCalibration, "Calibration saved")
+        .with_readout(Readout::DistanceCalibration(saved))
+        .finished();
+    let mut ui = Ui::new();
+    assert!(ui.show_status(view));
+    assert_eq!(ui.title(), "Distance Calibration (Forward)");
+    render_ok(&ui);
+
+    let reverse = DistanceCalibrationResult::empty(Direction::Reverse)
+        .with_measurement(2_640, 150, 17.6, 334.6)
+        .with_status(SummaryStatus::Saved);
+    assert_eq!(reverse.row(0).as_str(), "Direction  Reverse");
+    assert_eq!(reverse.row(1).as_str(), "Counts  2640");
+    assert_eq!(reverse.row(2).as_str(), "Measured  150 cm");
+    assert_eq!(reverse.row(3).as_str(), "Counts/cm  17.60");
+    assert_eq!(reverse.row(4).as_str(), "Counts/rev  335");
+    assert_eq!(reverse.row(5).as_str(), "Saved");
+
+    let view = StatusView::for_procedure(Procedure::DistanceCalibrationReverse, "Calibration saved")
+        .with_readout(Readout::DistanceCalibration(reverse))
+        .finished();
+    let mut ui = Ui::new();
+    assert!(ui.show_status(view));
+    assert_eq!(ui.title(), "Distance Calibration (Reverse)");
+    render_ok(&ui);
 }
 
 /// Test the DMP part's version and nine words, and that the motor and distance
@@ -2364,6 +2758,7 @@ fn an_absent_bridge_leaves_every_other_screen_reachable() {
         Screen::RoomScan,
         Screen::Link,
         Screen::ValueEntry(ValueFlow::DistanceCalibration),
+        Screen::ValueEntry(ValueFlow::DistanceCalibrationReverse),
         Screen::ValueEntry(ValueFlow::AttemptStraight),
     ] {
         assert!(ui.show_screen(screen), "{screen:?} stays reachable");
@@ -3804,18 +4199,59 @@ fn a_corrected_pass_shows_each_directions_raw_breakaway() {
     assert_eq!(readout.rows()[3].1.as_str(), "L 30% R 30%");
 }
 
-/// Test that the Result Report's footer carries the corrected verification, and
-/// that the saved/not-saved status still wins when both are present.
+/// Test that the Result Report's footer carries both corrected verification
+/// lines, and that the saved/not-saved status still wins when both are present.
 #[test]
 fn the_result_report_footer_reports_the_corrected_max() {
-    let measured = healthy_summary().with_corrected_check(CorrectedCheck::Measured(CorrectedMax {
-        tenths: 16,
-        direction: Direction::Forward,
-        power: 90,
-    }));
+    let measured = healthy_summary().with_corrected_check(CorrectedCheck::Measured {
+        max: CorrectedMax {
+            tenths: 16,
+            direction: Direction::Forward,
+            power: 90,
+        },
+        all_leg: Some(AllLegMax {
+            tenths: 21,
+            direction: Direction::Forward,
+            power: 80,
+        }),
+    });
     assert_eq!(
         measured.footer_line().map(|line| line.as_str().to_owned()),
         Some("Corr max 1.6% Fwd 90%".to_owned())
+    );
+    assert_eq!(
+        measured.all_leg_line().map(|line| line.as_str().to_owned()),
+        Some("All-leg max 2.1% Fwd 80%".to_owned())
+    );
+
+    let reverse = healthy_summary().with_corrected_check(CorrectedCheck::Measured {
+        max: CorrectedMax {
+            tenths: 16,
+            direction: Direction::Forward,
+            power: 90,
+        },
+        all_leg: Some(AllLegMax {
+            tenths: 21,
+            direction: Direction::Reverse,
+            power: 80,
+        }),
+    });
+    assert_eq!(
+        reverse.all_leg_line().map(|line| line.as_str().to_owned()),
+        Some("All-leg max 2.1% Rev 80%".to_owned())
+    );
+
+    let track_only = healthy_summary().with_corrected_check(CorrectedCheck::Measured {
+        max: CorrectedMax {
+            tenths: 16,
+            direction: Direction::Forward,
+            power: 90,
+        },
+        all_leg: None,
+    });
+    assert_eq!(
+        track_only.all_leg_line().map(|line| line.as_str().to_owned()),
+        Some("All-leg max --".to_owned())
     );
 
     let no_curve = healthy_summary().with_corrected_check(CorrectedCheck::NoCurve);
@@ -3823,11 +4259,16 @@ fn the_result_report_footer_reports_the_corrected_max() {
         no_curve.footer_line().map(|line| line.as_str().to_owned()),
         Some("No curve - run Motor".to_owned())
     );
+    assert_eq!(no_curve.all_leg_line(), None);
 
     let unavailable = healthy_summary().with_corrected_check(CorrectedCheck::Unavailable);
     assert_eq!(
         unavailable.footer_line().map(|line| line.as_str().to_owned()),
         Some("Corr max --".to_owned())
+    );
+    assert_eq!(
+        unavailable.all_leg_line().map(|line| line.as_str().to_owned()),
+        Some("All-leg max --".to_owned())
     );
 
     let saved = measured.with_status(SummaryStatus::Saved);
@@ -3836,6 +4277,42 @@ fn the_result_report_footer_reports_the_corrected_max() {
         Some("Saved".to_owned()),
         "a Motor Calibration keeps its saved/not-saved footer"
     );
+    assert_eq!(saved.all_leg_line(), None);
+}
+
+/// Test that a measured corrected verification with both footer lines renders
+/// into the panel, and both lines fit the footer width at the six-pixel font.
+#[test]
+fn the_result_report_renders_both_corrected_footer_lines() {
+    let summary = healthy_summary().with_corrected_check(CorrectedCheck::Measured {
+        max: CorrectedMax {
+            tenths: 16,
+            direction: Direction::Forward,
+            power: 90,
+        },
+        all_leg: Some(AllLegMax {
+            tenths: 21,
+            direction: Direction::Forward,
+            power: 80,
+        }),
+    });
+    let view = StatusView::for_procedure(Procedure::BasicMotor, "Basic motor test")
+        .with_readout(Readout::BasicMotorSummary(summary))
+        .finished();
+    let mut ui = Ui::new();
+    assert!(ui.show_status(view));
+    render_ok(&ui);
+
+    for line in [summary.footer_line(), summary.all_leg_line()].into_iter().flatten() {
+        let width = u32::try_from(line.as_str().len()).unwrap_or(u32::MAX) * SMALL_FONT.character_size.width;
+        let rect = basic_motor_summary_row_rect(SUMMARY_TABLE_ROWS + 2);
+        assert!(
+            width <= rect.size.width,
+            "{} needs {width} px of {} px",
+            line.as_str(),
+            rect.size.width
+        );
+    }
 }
 
 /// Test that a running screen with the readout and the progress bar together
@@ -4171,9 +4648,9 @@ fn a_summary_footer_renders_and_redraws_only_when_it_changes() {
 /// Test that every summary row and every cell sits inside the panel and that no
 /// two rows or two cells in a row overlap.
 ///
-/// The summary area is 136 px high and now carries twelve rows: the two tables,
-/// the Floor/raw-spread line and the reserved footer. The shared
-/// row-pitch helper must compress the pitch so all twelve still fit.
+/// The summary area is 136 px high and now carries thirteen rows: the two tables,
+/// the Floor/raw-spread line and the two reserved footer lines. The shared
+/// row-pitch helper must compress the pitch so all thirteen still fit.
 #[test]
 fn every_summary_row_and_cell_fits_inside_the_panel() {
     let panel = panel_rect();
@@ -4181,10 +4658,10 @@ fn every_summary_row_and_cell_fits_inside_the_panel() {
     let summary = healthy_summary();
     assert_eq!(
         BASIC_MOTOR_SUMMARY_ROWS,
-        SUMMARY_TABLE_ROWS + 2,
-        "the tables, the Floor line and the footer"
+        SUMMARY_TABLE_ROWS + 3,
+        "the tables, the Floor line and two footer lines"
     );
-    assert_eq!(BASIC_MOTOR_SUMMARY_ROWS, 12);
+    assert_eq!(BASIC_MOTOR_SUMMARY_ROWS, 13);
     assert_eq!(area.size.height, 136);
 
     for index in 0..BASIC_MOTOR_SUMMARY_ROWS {
@@ -4698,11 +5175,12 @@ fn the_nine_axis_last_row_fits_inside_the_status_panel() {
 }
 
 /// Every Procedure the crate models.
-const ALL_PROCEDURES: [Procedure; 13] = [
+const ALL_PROCEDURES: [Procedure; 14] = [
     Procedure::MotorCalibration,
     Procedure::DmpCompassCalibration,
     Procedure::Attitude,
     Procedure::DistanceCalibration,
+    Procedure::DistanceCalibrationReverse,
     Procedure::CoastAndAvoid,
     Procedure::AttemptStraight,
     Procedure::BasicMotor,
@@ -4753,6 +5231,7 @@ fn the_dmp_compass_calibration_is_hands_on_and_listed_on_calibrate() {
             Item::Procedure(Procedure::DmpCompassCalibration),
             Item::Procedure(Procedure::Attitude),
             Item::Procedure(Procedure::DistanceCalibration),
+            Item::Procedure(Procedure::DistanceCalibrationReverse),
         ]
         .as_slice()
     );
@@ -4957,6 +5436,7 @@ fn the_hands_on_set_mirrors_the_firmware_availability_rule() {
         Procedure::DmpCompassCalibration,
         Procedure::Attitude,
         Procedure::DistanceCalibration,
+        Procedure::DistanceCalibrationReverse,
         Procedure::BasicMotor,
         Procedure::RangefinderTest,
         Procedure::AttemptStraight,

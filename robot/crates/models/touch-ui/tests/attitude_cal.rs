@@ -109,6 +109,7 @@ fn the_attitude_procedure_identity_matches_the_menu_model() {
             Item::Procedure(Procedure::DmpCompassCalibration),
             Item::Procedure(Procedure::Attitude),
             Item::Procedure(Procedure::DistanceCalibration),
+            Item::Procedure(Procedure::DistanceCalibrationReverse),
         ]
         .as_slice()
     );

@@ -23,7 +23,7 @@ use crate::{
             state::DriveLoop,
             types::{self, CompletionStatus, DriveAction, DriveCommand, DriveCompletion, IntentTeardown},
         },
-        motor_driver::{self, MotorCommand},
+        motor_driver::{self, MotorCommand, TrackPolicy},
     },
 };
 
@@ -81,8 +81,13 @@ impl DriveLoop {
                 self.handle_rotate_exact(degrees, direction, motion, completion_requested)
                     .await;
             }
-            DriveAction::DriveDistance { kind, direction, speed } => {
-                self.handle_drive_distance(kind, direction, speed, completion_requested)
+            DriveAction::DriveDistance {
+                kind,
+                direction,
+                speed,
+                calibration,
+            } => {
+                self.handle_drive_distance(kind, direction, speed, calibration, completion_requested)
                     .await;
             }
             DriveAction::DriveContinuous { direction, speed } => {
@@ -192,6 +197,7 @@ impl DriveLoop {
         motor_driver::send_motor_command(MotorCommand::SetTracks {
             left_speed: left_adjusted,
             right_speed: right_adjusted,
+            policy: TrackPolicy::TRIMMED,
         })
         .await;
         motion::set_track_speeds(left_adjusted, right_adjusted).await;
@@ -215,9 +221,10 @@ impl DriveLoop {
         kind: types::DriveDistanceKind,
         direction: types::DriveDirection,
         speed: u8,
+        calibration: types::DriveCalibrationPath,
         completion_requested: bool,
     ) {
-        if let Some(intent) = distance::init(kind, direction, speed, completion_requested).await {
+        if let Some(intent) = distance::init(kind, direction, speed, calibration, completion_requested).await {
             self.active_intent = Some(intent);
         }
     }
@@ -334,6 +341,14 @@ impl DriveLoop {
 pub(super) async fn execute_intent_teardown(teardown: IntentTeardown) {
     match teardown {
         IntentTeardown::RotationImu => {
+            #[cfg(feature = "telemetry_logs")]
+            {
+                if !lifecycle::rotation_imu_held() {
+                    lifecycle::stop_rotation_imu();
+                }
+                lifecycle::stop_encoder_sampling().await;
+            }
+            #[cfg(not(feature = "telemetry_logs"))]
             lifecycle::stop_rotation_imu();
         }
         IntentTeardown::DistanceImuAndMotors => {
@@ -342,6 +357,7 @@ pub(super) async fn execute_intent_teardown(teardown: IntentTeardown) {
             motor_driver::send_motor_command(MotorCommand::SetTracks {
                 left_speed: 0,
                 right_speed: 0,
+                policy: TrackPolicy::TRIMMED,
             })
             .await;
             motion::set_track_speeds(0, 0).await;
@@ -401,21 +417,33 @@ fn preflight_gate() -> Result<(), GateRefusal> {
     )
 }
 
-/// Ensure the IMU is streaming stabilised data.
+/// DMP filter settling wait after a fresh IMU start, in milliseconds.
+const DMP_SETTLING_MS: u64 = 150;
+
+/// Ensure the IMU is streaming settled data.
 ///
 /// On first call (and after every IMU stop): starts the IMU with default fusion
 /// mode, waits for the first DMP FIFO sample (1 s timeout), waits 150 ms for DMP
-/// filter stabilisation, drains stale samples. Returns `true` if the IMU is ready;
-/// `false` on timeout. If the IMU is already streaming, returns `true` immediately.
+/// Settling, drains stale samples. Returns `true` if the IMU is ready; `false` on
+/// timeout. If the IMU is already streaming, returns `true` immediately.
 async fn ensure_imu_ready() -> bool {
     use embassy_time::{Duration, Instant, Timer};
 
-    const IMU_STABILISE_MS: u64 = 150;
     const IMU_WAIT_TIMEOUT_MS: u64 = 1000;
 
     if crate::task::sensors::imu::IMU_READY.load(core::sync::atomic::Ordering::Relaxed) {
         return true;
     }
+
+    // Telemetry captures the fresh-start transient, so start from an empty
+    // feedback queue instead of treating the previous stream's tail as fresh.
+    #[cfg(feature = "telemetry_logs")]
+    while IMU_FEEDBACK_CHANNEL.receiver().try_receive().is_ok() {}
+
+    #[cfg(feature = "telemetry_logs")]
+    let started_ms = Instant::now().as_millis();
+    #[cfg(feature = "telemetry_logs")]
+    let mut first_imu = None;
 
     lifecycle::start_distance_imu(&types::DriveDistanceKind::Straight { distance_cm: 0.0 });
 
@@ -423,7 +451,13 @@ async fn ensure_imu_ready() -> bool {
     let deadline = Instant::now() + Duration::from_millis(IMU_WAIT_TIMEOUT_MS);
     let mut got_sample = false;
     while Instant::now() < deadline {
-        while IMU_FEEDBACK_CHANNEL.receiver().try_receive().is_ok() {
+        while let Ok(measurement) = IMU_FEEDBACK_CHANNEL.receiver().try_receive() {
+            #[cfg(feature = "telemetry_logs")]
+            if first_imu.is_none() {
+                first_imu = Some(measurement);
+            }
+            #[cfg(not(feature = "telemetry_logs"))]
+            let _ = measurement;
             got_sample = true;
         }
         if got_sample {
@@ -437,11 +471,68 @@ async fn ensure_imu_ready() -> bool {
         return false;
     }
 
-    // DMP filter stabilisation.
-    Timer::after(Duration::from_millis(IMU_STABILISE_MS)).await;
+    #[cfg(feature = "telemetry_logs")]
+    log_imu_fresh_start_yaw(
+        "first",
+        started_ms,
+        first_imu.map(|measurement| (measurement.orientation.yaw, measurement.timestamp_ms)),
+    );
 
-    // Drain any stale samples accumulated during stabilise.
+    // DMP Settling.
+    #[cfg(feature = "telemetry_logs")]
+    let stable = wait_dmp_settling(started_ms).await;
+    #[cfg(not(feature = "telemetry_logs"))]
+    Timer::after(Duration::from_millis(DMP_SETTLING_MS)).await;
+
+    // Drain any stale samples accumulated during settling.
     while IMU_FEEDBACK_CHANNEL.receiver().try_receive().is_ok() {}
 
+    #[cfg(feature = "telemetry_logs")]
+    log_imu_fresh_start_yaw("stable", started_ms, stable);
+
     true
+}
+
+/// Wait out DMP Settling while logging yaw at a fixed cadence.
+#[cfg(feature = "telemetry_logs")]
+async fn wait_dmp_settling(started_ms: u64) -> Option<(f32, u64)> {
+    use embassy_time::{Duration, Instant, Timer};
+
+    const SETTLING_SAMPLE_MS: u64 = 50;
+    let deadline = Instant::now() + Duration::from_millis(DMP_SETTLING_MS);
+    let mut latest = None;
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        Timer::after(remaining.min(Duration::from_millis(SETTLING_SAMPLE_MS))).await;
+        latest = latest_imu_yaw_sample().await;
+        log_imu_fresh_start_yaw("settling", started_ms, latest);
+    }
+    latest
+}
+
+/// The newest corrected IMU yaw and its acquisition time.
+#[cfg(feature = "telemetry_logs")]
+async fn latest_imu_yaw_sample() -> Option<(f32, u64)> {
+    crate::task::sensors::imu::get_latest_readings()
+        .await
+        .orientation
+        .map(|reading| (reading.value.yaw, reading.at_ms))
+}
+
+/// Log one fresh-start DMP yaw observation.
+#[cfg(feature = "telemetry_logs")]
+fn log_imu_fresh_start_yaw(phase: &'static str, started_ms: u64, yaw: Option<(f32, u64)>) {
+    let (yaw_deg, sample_ms) = yaw.map_or((None, None), |(yaw_deg, sample_ms)| (Some(yaw_deg), Some(sample_ms)));
+    info!(
+        "imu: fresh_start phase={=str} started_ms={=u64} elapsed_ms={=u64} yaw={=?} sample_ms={=?}",
+        phase,
+        started_ms,
+        embassy_time::Instant::now().as_millis().saturating_sub(started_ms),
+        yaw_deg,
+        sample_ms,
+    );
 }

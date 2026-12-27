@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 attitude-cal = { path = "../attitude-cal" }
 dmp-cal = { path = "../dmp-cal" }
+drive-geometry = { path = "../drive-geometry" }
 embedded-graphics = { version = "0.8.1", default-features = false }
 libm = "0.2"
 link-state = { path = "../link-state" }
@@ -31,4 +32,12 @@ required-features = ["std"]
 
 [[test]]
 name = "distance_entry"
+required-features = ["std"]
+
+[[test]]
+name = "straight_drive"
+required-features = ["std"]
+
+[[test]]
+name = "turns_test"
 required-features = ["std"]

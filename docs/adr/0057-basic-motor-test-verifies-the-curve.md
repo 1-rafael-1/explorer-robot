@@ -16,6 +16,8 @@ feature build and two boots.
 
 **Status:** accepted. Partly supersedes ADR-0055 (the test is no longer one
 cycle) and extends ADR-0056 (the corrected verification uses the pair curve).
+Extended by ADR-0066: the verification also reports All-Leg Divergence and runs
+against the motor-only curve path.
 
 **Considered Options**
 
@@ -37,7 +39,8 @@ cycle) and extends ADR-0056 (the corrected verification uses the pair curve).
 - The Basic Motor Test runs the raw 20-step pair cycle exactly as before. Its
   Result Report tables are headed `Raw cnt` and `Corr`.
 - When a Motor Calibration Curve is loaded, the test then runs **two** full
-  20-step pair cycles through normal `SetTracks`, so the curve is applied. Each
+  20-step pair cycles through the motor-only `SetTracksMotorOnly` command, so the
+  curve is applied with Direction Speed Trim skipped. Each
   point is the mean of its two repeats, but only when both repeats produced a
   sustained-motion window; a gated point missing a repeat makes the verification
   incomplete and the footer reads `Corr max --`. The worst mean over **30–100 %**

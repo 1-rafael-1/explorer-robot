@@ -5,8 +5,8 @@
 //! never a re-run of the aggregation the module does.
 
 use motor_cal::{
-    Direction, POWER_STEP_PERCENTS, VERIFICATION_MIN_POWER, VERIFICATION_REPEATS, Verification, VerificationMax,
-    divergence_percent, divergence_tenths,
+    AllLegMax, Direction, POWER_STEP_PERCENTS, VERIFICATION_MIN_POWER, VERIFICATION_REPEATS, Verification,
+    VerificationMax, all_leg_divergence_percent, complete_leg_counts, divergence_percent, divergence_tenths,
 };
 
 /// The index of a Power Step in [`POWER_STEP_PERCENTS`], for readable assertions.
@@ -33,6 +33,19 @@ fn fill_gated_zero(verification: &mut Verification, skip: &[(Direction, u8)]) {
                 continue;
             }
             full_repeats(verification, direction, power, 100, 100);
+        }
+    }
+}
+
+/// Fill every gated point's All-Leg Divergence with equal four-leg counts,
+/// skipping the listed powers so the caller can record them differently.
+fn fill_all_leg_zero(verification: &mut Verification, skip: &[u8]) {
+    for &power in &POWER_STEP_PERCENTS {
+        if power < VERIFICATION_MIN_POWER || skip.contains(&power) {
+            continue;
+        }
+        for _ in 0..VERIFICATION_REPEATS {
+            verification.record_all_legs(power, [100, 100, 100, 100]);
         }
     }
 }
@@ -196,4 +209,228 @@ fn no_records_is_incomplete_and_has_no_max() {
     assert_eq!(report.max, None);
     assert!(report.means.iter().flatten().all(Option::is_none));
     assert_eq!(report.low_power_means, [None, None]);
+    assert!(!report.all_leg_complete);
+    assert_eq!(report.all_leg_max, None);
+    assert!(report.all_leg_means.iter().all(Option::is_none));
+    assert_eq!(report.all_leg_low_power_mean, None);
+}
+
+#[test]
+fn all_leg_divergence_is_the_range_over_the_four_counts() {
+    assert_eq!(all_leg_divergence_percent([100, 120, 110, 150]), Some(50.0));
+    assert_eq!(all_leg_divergence_percent([150, 100, 120, 110]), Some(50.0));
+    assert!(all_leg_divergence_percent([100, 100, 100, 100]).is_some_and(|divergence| divergence.abs() < 1e-6));
+    assert_eq!(all_leg_divergence_percent([0, 100, 100, 100]), None);
+    assert_eq!(all_leg_divergence_percent([0, 0, 0, 0]), None);
+}
+
+#[test]
+fn all_leg_repeats_average_and_the_worst_gated_power_is_the_headline() {
+    let mut verification = Verification::new();
+    fill_all_leg_zero(&mut verification, &[50]);
+
+    // 30 % and 50 % at 50 % average to 40 %.
+    verification.record_all_legs(50, [100, 110, 120, 130]);
+    verification.record_all_legs(50, [100, 120, 130, 150]);
+    verification.record_all_legs(20, [100, 150, 200, 150]);
+
+    let report = verification.finish();
+    assert!(report.all_leg_complete);
+    assert_eq!(
+        report.all_leg_max,
+        Some(AllLegMax {
+            tenths: 400,
+            direction: Direction::Forward,
+            power: 50,
+        })
+    );
+    assert!(
+        report.all_leg_means[step(50)].is_some_and(|mean| (mean - 40.0).abs() < 1e-3),
+        "the repeats at 50 % average to 40 %"
+    );
+    assert!(
+        report
+            .all_leg_low_power_mean
+            .is_some_and(|mean| (mean - 100.0).abs() < 1e-3),
+        "20 % is informational only"
+    );
+    assert_eq!(report.all_leg_means[step(20)], None, "20 % never gates the headline");
+}
+
+#[test]
+fn an_all_leg_gated_point_measured_once_makes_that_report_incomplete() {
+    let mut verification = Verification::new();
+    fill_all_leg_zero(&mut verification, &[70]);
+
+    verification.record_all_legs(70, [100, 100, 100, 150]);
+
+    let report = verification.finish();
+    assert!(!report.all_leg_complete);
+    assert_eq!(report.all_leg_max, None);
+    // The single sample is still averaged and reported, but cannot headline.
+    assert!(report.all_leg_means[step(70)].is_some());
+}
+
+#[test]
+fn a_zero_count_all_leg_repeat_is_not_a_sample() {
+    let mut verification = Verification::new();
+    fill_all_leg_zero(&mut verification, &[40]);
+
+    verification.record_all_legs(40, [0, 100, 100, 100]);
+    verification.record_all_legs(45, [100, 100, 100, 100]);
+
+    let report = verification.finish();
+    assert!(!report.all_leg_complete);
+    assert_eq!(report.all_leg_max, None);
+    assert_eq!(report.all_leg_means[step(40)], None);
+}
+
+#[test]
+fn a_four_leg_repeat_records_both_axes() {
+    let mut verification = Verification::new();
+    for &power in &POWER_STEP_PERCENTS {
+        if power < VERIFICATION_MIN_POWER {
+            continue;
+        }
+        for _ in 0..VERIFICATION_REPEATS {
+            let counts = if power == 60 {
+                // Both reverse legs are 50 % slower than both forward legs: the
+                // directions match left to right, so only All-Leg Divergence sees it.
+                [Some(100), Some(50), Some(100), Some(50)]
+            } else {
+                [Some(100), Some(100), Some(100), Some(100)]
+            };
+            verification.record_repeat(power, counts);
+        }
+    }
+
+    let report = verification.finish();
+    assert!(report.complete);
+    assert!(report.all_leg_complete);
+    // Every direction matches left to right, so Track Divergence stays zero.
+    assert_eq!(
+        report.max,
+        Some(VerificationMax {
+            tenths: 0,
+            direction: Direction::Forward,
+            power: 30,
+        })
+    );
+    assert_eq!(
+        report.all_leg_max,
+        Some(AllLegMax {
+            tenths: 1000,
+            direction: Direction::Reverse,
+            power: 60,
+        })
+    );
+}
+
+#[test]
+fn all_leg_direction_is_the_slowest_leg_at_the_worst_gated_power() {
+    let mut verification = Verification::new();
+    fill_all_leg_zero(&mut verification, &[80]);
+
+    // Left reverse is the slowest leg, and 130 against 100 is 30 %.
+    for _ in 0..VERIFICATION_REPEATS {
+        verification.record_all_legs(80, [110, 100, 130, 120]);
+    }
+
+    let report = verification.finish();
+    assert!(report.all_leg_complete);
+    assert_eq!(
+        report.all_leg_max,
+        Some(AllLegMax {
+            tenths: 300,
+            direction: Direction::Reverse,
+            power: 80,
+        })
+    );
+}
+
+#[test]
+fn all_leg_direction_uses_each_legs_mean_across_repeats() {
+    let mut verification = Verification::new();
+    fill_all_leg_zero(&mut verification, &[60]);
+
+    // Per-repeat slowest legs differ, but the means are LF 120, LR 110, RF 120,
+    // RR 120, so left reverse is the slowest across the repeats.
+    verification.record_all_legs(60, [100, 120, 120, 120]);
+    verification.record_all_legs(60, [140, 100, 120, 120]);
+
+    let report = verification.finish();
+    assert!(report.all_leg_complete);
+    assert_eq!(
+        report.all_leg_max,
+        Some(AllLegMax {
+            tenths: 300,
+            direction: Direction::Reverse,
+            power: 60,
+        })
+    );
+}
+
+#[test]
+fn all_leg_direction_ties_resolve_in_leg_order() {
+    // Left forward and left reverse tie: LEG_ORDER picks left forward (Forward).
+    let mut forward_tie = Verification::new();
+    fill_all_leg_zero(&mut forward_tie, &[70]);
+    for _ in 0..VERIFICATION_REPEATS {
+        forward_tie.record_all_legs(70, [100, 100, 120, 130]);
+    }
+    assert_eq!(
+        forward_tie.finish().all_leg_max,
+        Some(AllLegMax {
+            tenths: 300,
+            direction: Direction::Forward,
+            power: 70,
+        })
+    );
+
+    // Left reverse and right forward tie: LEG_ORDER picks left reverse (Reverse).
+    let mut reverse_tie = Verification::new();
+    fill_all_leg_zero(&mut reverse_tie, &[70]);
+    for _ in 0..VERIFICATION_REPEATS {
+        reverse_tie.record_all_legs(70, [120, 100, 100, 130]);
+    }
+    assert_eq!(
+        reverse_tie.finish().all_leg_max,
+        Some(AllLegMax {
+            tenths: 300,
+            direction: Direction::Reverse,
+            power: 70,
+        })
+    );
+}
+
+#[test]
+fn complete_leg_counts_need_all_four_legs_in_leg_order() {
+    assert_eq!(
+        complete_leg_counts([Some(11), Some(22), Some(33), Some(44)]),
+        Some([11, 22, 33, 44])
+    );
+    assert_eq!(complete_leg_counts([Some(11), None, Some(33), Some(44)]), None);
+    assert_eq!(complete_leg_counts([None, None, None, None]), None);
+}
+
+#[test]
+fn an_incomplete_four_leg_repeat_still_records_its_present_direction() {
+    let mut verification = Verification::new();
+    verification.record_repeat(40, [Some(100), Some(150), Some(100), None]);
+
+    let report = verification.finish();
+    assert!(
+        report.means[Direction::Forward.index()][step(40)].is_some(),
+        "the forward pair was complete"
+    );
+    assert_eq!(
+        report.means[Direction::Reverse.index()][step(40)],
+        None,
+        "the reverse pair was missing a leg"
+    );
+    assert_eq!(
+        report.all_leg_means[step(40)],
+        None,
+        "all four legs are required for All-Leg Divergence"
+    );
 }

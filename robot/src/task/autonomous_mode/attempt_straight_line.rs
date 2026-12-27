@@ -40,7 +40,7 @@ use crate::{
         drive::{
             CompletionStatus, CompletionTelemetry, DriveAction, DriveCommand, DriveDirection, DriveDistanceKind,
             DriveQueueBuilder, DriveQueueSubmitError, send_drive_command,
-            types::{RotationDirection, RotationMotion, SPROCKET_CIRCUMFERENCE_CM},
+            types::{DriveCalibrationPath, RotationDirection, RotationMotion, SPROCKET_CIRCUMFERENCE_CM},
         },
         ui::{UiEvent, send_ui_event},
     },
@@ -265,6 +265,7 @@ pub async fn attempt_straight_line_task(target_distance_cm: u16) {
                         },
                         direction: DriveDirection::Forward,
                         speed: DRIVE_SPEED,
+                        calibration: DriveCalibrationPath::Trimmed,
                     }))
                     .is_err()
                 {

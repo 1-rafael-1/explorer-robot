@@ -11,30 +11,35 @@
 //!   The calibration's `release_idle` stops the motors before the Result Report,
 //!   so nothing drives once the report is visible.
 //! - `bench_motor_measure` starts from the menu with no Procedure or report
-//!   active, waits for initialization (the second boot loads the saved v4 record),
+//!   active, waits for initialization (the second boot loads the saved v5 record),
 //!   and runs the corrected-divergence regression in `measure`. It logs
 //!   `bench-precision: ...` lines and one final `bench-precision: max=<pct>
-//!   PASS|FAIL`.
+//!   all-leg=<pct> PASS|FAIL`.
 //!
 //! Both phases share the boot helpers in `shared`: waiting for the saved
 //! calibration, settling at the menu, the discarded warm-up sweep, and the final
 //! hold.
 //!
 //! The regression commands both tracks at the same requested power through
-//! [`crate::task::motor_driver::MotorCommand::SetTracks`], so the Motor Calibration
-//! Curve is applied just as it is in normal driving. For each direction and each
-//! power it brakes, waits for **Quiescence**, resets both counters, discards a
-//! 500 ms settle interval, and measures both encoder deltas over 2 000 ms. The
-//! divergence is `|left − right| / min(left, right)`.
+//! [`crate::task::motor_driver::MotorCommand::SetTracks`] with
+//! [`crate::task::motor_driver::TrackPolicy::MOTOR_ONLY`], so the Motor
+//! Calibration Curve is applied with Direction Speed Trim skipped and the gate
+//! measures the curve alone. For each power and repeat it
+//! measures both directions: each point brakes, waits for **Quiescence**, resets
+//! both counters, discards a 500 ms settle interval, and measures both encoder
+//! deltas over 2 000 ms. The per-pair divergence is `|left − right| / min(left,
+//! right)`; the four corrected Test Leg counts give the All-Leg Divergence
+//! `(max − min) / min`, averaged over repeats at each power.
 //!
 //! It measures 20–90 %, but gates the pass at 30–90 %. The 20 % band is
 //! stiction-limited, so its result is logged for information only; see
 //! `measure::PASS_MIN_POWER`.
 //!
-//! The pass criterion is a maximum divergence below 5 % across the gated powers.
-//! The harness logs exactly one final line, `bench-precision: max=<pct> PASS` or
-//! `bench-precision: max=<pct> FAIL`, which `scripts/motor-bench-precision.sh`
-//! greps.
+//! The pass criterion is both the worst observed Track Divergence and the worst
+//! All-Leg Divergence mean below 5 % across the gated powers. The harness logs
+//! exactly one final line, `bench-precision: max=<pct> all-leg=<pct> PASS` or
+//! `bench-precision: max=<pct> all-leg=<pct> FAIL`, which
+//! `scripts/motor-bench-precision.sh` greps.
 //!
 //! The regression stops at 90 %: both tracks at 100 % need a supply rated for
 //! **≥ 2 A**. A full-power variant can add `100` to `measure::BENCH_POWERS` once
