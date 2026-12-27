@@ -5,16 +5,19 @@
 *The assembled robot running **Turns Test** on the floor, then the Remote App showing the **Room Scan** LiDAR view.*
 
 A hand-built tracked robot: a 3D-printed chassis and track pods from my own CAD, a
-hand-designed RP2350B PCB (v0.1), Rust/Embassy firmware, an ESP32-C3 network bridge
-and a browser Remote App.
+hand-designed RP2350B PCB (v0.1), Rust firmware on [Embassy](https://embassy.dev/),
+an ESP32-C3 Wi-Fi bridge and a browser app that shows the LiDAR scan.
 
-The robot is assembled and drives on the floor. **Straight Drive** and **Turns
-Test** are Test Mode Procedures, tuned and operator-verified: about **1 cm
-distance accuracy over a 150 cm leg** and **under 0.5° turn accuracy**, measured
-on hardwood, tiles and carpet. A 360° LiDAR, two VL53L1X rangefinders, an
-ICM-20948 IMU, an ST7789 touch panel and an RGB LED are mounted and working, and
-the network link works down to −79 dBm. The next milestone is collision control
-tuned for the LiDAR's position, then **Coast-and-Avoid**.
+The robot is assembled and drives on the floor. Its two tested movements are
+**Straight Drive** (a 150 cm straight leg forward and back) and **Turns Test**
+(four 90° turns one way, then four the other way): about **1 cm distance
+precision over the 150 cm leg** and **under 0.5° turn precision**, measured by
+hand with tape and an external heading check on hardwood, tiles and carpet (the
+test procedure is in the [operator runbook](docs/operate.md)). A 360° COIN-D6
+LiDAR, two VL53L1X rangefinders, an ICM-20948 IMU, an ST7789 touch panel and an
+RGB LED are mounted and working, and the Wi-Fi link works down to −79 dBm. The
+next milestone is collision control tuned for the LiDAR's position, then
+**Coast-and-Avoid** (drive forward until an obstacle is seen, back up and turn).
 
 ## What I find interesting
 
@@ -25,23 +28,26 @@ tuned for the LiDAR's position, then **Coast-and-Avoid**.
   Bridge firmware in Rust, the Link Protocol, the host daemon and the browser app
   live in one repository. The app is plain browser JavaScript modules, with no
   framework, bundler or build step.
+- The RP2350B has no radio, so a separate ESP32-C3 is the Wi-Fi bridge over the
+  robot's UART1 Link Port. Two VL53L1X rangefinders cover front and rear
+  floor-drop detection; the 360° LiDAR is the obstacle sensor.
 - The decisions are written down in [ADRs](docs/adr/) and the vocabulary in the
   [domain glossary](CONTEXT.md); behaviour is checked by host tests and bench
   measurements, and the [hardware page](hardware/README.md) has the BOM, print
   notes and electrical safety.
 - What is not done yet is listed below.
 
+**Straight Drive**, **Turns Test**, **Room Scan** and the other capitalized names
+are the panel menu's own labels; the [operator runbook](docs/operate.md) explains
+what each does.
+
 ## State
 
 | Area | Works today | Not yet |
 |---|---|---|
-| Robot | Assembled and integrated: PCB v0.1, touch panel, LiDAR, two VL53L1X rangefinders, ICM-20948 IMU, RGB LED, battery and C3 bridge. **Straight Drive** ≈ 1 cm per 150 cm leg and **Turns Test** < 0.5° on hardwood, tiles and carpet (operator-measured). LiDAR clouds stream over the Link; the link was verified on two networks down to −79 dBm. | **Coast-and-Avoid** has not yet been run on the assembled robot — the next step is collision control tuned for the LiDAR's position. **Attempt Straight Line**, **Gap Analysis**, room exploration and the AI camera driver are not implemented. Straight Drive still shows an occasional heading wobble (open tuning item). |
+| Robot | Assembled and integrated: PCB v0.1, touch panel, LiDAR, two VL53L1X rangefinders, ICM-20948 IMU, RGB LED, battery and C3 bridge. **Straight Drive** ≈ 1 cm per 150 cm leg and **Turns Test** < 0.5° on hardwood, tiles and carpet (measured by hand with tape and an external heading check). LiDAR clouds stream over the Link; the link was verified on two networks down to −79 dBm. | **Coast-and-Avoid** has not yet been run on the assembled robot — the next step is collision control tuned for the LiDAR's position. **Attempt Straight Line**, **Gap Analysis**, room exploration and the Grove Vision AI V2 camera driver are not implemented. Straight Drive still shows an occasional heading wobble (open tuning item). |
 | Remote | The daemon connects over the Bridge, pairs with the panel's Pairing Token, shows telemetry and the LiDAR room scan, and can send Stop. | Remote drive UI (point-and-go / Manual Drive) is developed against the bench stub but is not yet part of the verified robot workflow; the manual phone pass is unfinished and the phone app is still an idea. |
-| Hardware | PCB v0.1, chassis, track pods and print files are in [`hardware/`](hardware/README.md). | The AI camera is not mounted or integrated; its bay is reserved. |
-
-**Next milestone:** tune collision control for the LiDAR's position and get
-**Coast-and-Avoid** running on the assembled robot; then **Attempt Straight Line**
-and room exploration.
+| Hardware | PCB v0.1, chassis, track pods and print files are in [`hardware/`](hardware/README.md). | The Grove Vision AI V2 camera is not mounted or integrated; its bay is reserved. |
 
 ## Hardware, PCB and Remote App
 
@@ -74,8 +80,9 @@ robot follows this design.*
 
 ![Remote App showing the live Room Scan LiDAR view, robot pose and link status](docs/images/remote-app-room-scan.png)
 
-*Remote App showing the live LiDAR scan from **Room Scan**, robot pose and link
-status.*
+*Remote App showing the live LiDAR scan from **Room Scan** — blue measured
+returns, dotted red occlusion edges, dark unseen space — with the robot pose and
+link status on the right.*
 
 ## Run the assembled robot
 
@@ -83,12 +90,27 @@ If you have the assembled, flashed robot, start with
 [Run the assembled robot](docs/operate.md): power-on, Bridge Wi-Fi provisioning,
 the daemon, pairing, a Test Mode run and the LiDAR scan in the Remote App.
 
+## Build one
+
+The hardware sources are in [`hardware/`](hardware/README.md): the SolidCraft CAD,
+the KiCad schematic and PCB, the `.3mf` print files under `hardware/cad/print files/`,
+the mechanical parts list and the [electronic BOM](hardware/eda/explorer-robot/production/bom.csv)
+(with LCSC part numbers). The `0.1.0` release gathers the generated fabrication
+files (gerbers and drill, BOM, print files, STEP).
+
+The firmware is Rust only — there is no Arduino or MicroPython port — and the PCB
+is a hand-designed SMD board. The [hardware page](hardware/README.md) has the
+parts, print notes and assembly; the component pages cover the firmware.
+
+**Safety:** 2S LiPo, 8.4 V maximum; never power from USB and `J9` at once. See the
+[hardware safety notes](hardware/README.md#safety).
+
 ## Aim
 
 The target is a tracked robot that explores a room, keeps its own map and pose,
 and executes multi-stage drive paths sent from the web app. The robot owns the
 map and localisation; the web app is the display and supervision surface. Once
-the AI camera is integrated, the next extension is item search: the camera is
+the Grove Vision AI V2 camera is integrated, the next extension is item search: the camera is
 loaded with a model for an object, and the robot drives until it finds the object
 or counts the instances it finds.
 
@@ -115,7 +137,8 @@ README](robot/README.md) for the bucket map.
 ## Quickstart
 
 For the assembled robot, the operator path is
-[Run the assembled robot](docs/operate.md). To build and test from source:
+[Run the assembled robot](docs/operate.md); to build the hardware, see
+[Build one](#build-one). To build and test the software from source:
 
 | Part | Start here | First command |
 |---|---|---|
@@ -145,11 +168,11 @@ For the assembled robot, the operator path is
   to the newer xarxa-based `embassy-net` once the matching Espressif release is
   available; the reasoning is in
   [the Bridge dependency pin](docs/components/bridge.md#dependency-pin).
-- **No software is packaged.** There are no published binaries, OTA updates or
-  installers; the repository's `0.1.0` release carries hardware design files only
-  ([ADR-0069](docs/adr/0069-hardware-design-files-under-mit.md)). Build from
-  source: `probe-rs` and SWD for the robot, `espflash` for the Bridge, `cargo`
-  for the Remote.
+- **Firmware is source-only; hardware files are in the release.** There are no
+  published binaries, OTA updates or installers. Build from source: `probe-rs`
+  and SWD for the robot, `espflash` for the Bridge, `cargo` for the Remote. The
+  `0.1.0` release carries the hardware design files only
+  ([ADR-0069](docs/adr/0069-hardware-design-files-under-mit.md)).
 
 ## How this was built
 
@@ -199,7 +222,24 @@ in ERP consulting and software development management (20+ years); my degree is
 in earth sciences. I'm an autodidact in electronics, embedded Rust and mechanical
 design. I love this hobby because it has so many facets, and I rediscovered the
 joy of learning. Contact: [rafael.koch@gmx.net](mailto:rafael.koch@gmx.net) or
-GitHub issues.
+GitHub issues. This is a solo spare-time project: issues and pull requests are
+welcome, though replies may be slow.
+
+## Thanks
+
+This stands on a lot of open-source work. The firmware runs on
+[Embassy](https://embassy.dev/) (`embassy-rp`, `embassy-executor`,
+`embassy-time`, `embassy-sync`, `embassy-embedded-hal`, `embassy-futures`); the
+Bridge on [`esp-hal`](https://github.com/esp-rs/esp-hal), `esp-radio`, `esp-rtos`
+and `embassy-net` (with `smoltcp`); the Remote daemon on
+[`tokio`](https://tokio.rs/) and [`axum`](https://github.com/tokio-rs/axum).
+`defmt`, `heapless`, `sequential-storage`, `embedded-graphics`, `nalgebra`,
+`micromath`, `nanorand`, `icm20948-rs`, `vl53l1x-simple`, `serde` and `clap` do a
+lot of the everyday work, and `probe-rs` and `espflash` do the flashing.
+
+The `rp235xb` footprints and 3D models are derived from the Raspberry Pi RP2350B
+Minimal reference design, and some footprints and symbols come from the EasyEDA
+library; see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 ## License
 

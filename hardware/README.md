@@ -28,6 +28,10 @@ Printed:
 - 64× track links (32 per track)
 - 64× track link pins
 
+The electronic BOM, with LCSC part numbers, is the KiCad production export:
+[`eda/explorer-robot/production/bom.csv`](eda/explorer-robot/production/bom.csv).
+The schematic, PCB and footprints are in the same KiCad project.
+
 ## Print notes
 
 The chassis and running gear are my first CAD design at this level of
