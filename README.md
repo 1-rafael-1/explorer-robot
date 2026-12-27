@@ -1,6 +1,6 @@
 # explorer-robot
 
-![The assembled robot running Turns Test on the floor, then the Remote App showing the Room Scan LiDAR view](docs/images/hero.gif)
+![The assembled robot running Turns Test on the floor, then the Remote App showing the Room Scan LiDAR view](docs/images/robot-demo.gif)
 
 *The assembled robot running **Turns Test** on the floor, then the Remote App showing the **Room Scan** LiDAR view.*
 
