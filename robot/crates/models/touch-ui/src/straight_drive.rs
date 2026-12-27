@@ -15,7 +15,7 @@
 //! # Live readout
 //!
 //! [`StraightDriveReadout`] carries the current [`StraightDrivePhase`], which
-//! names the countdown, either leg, its settle and the final coast, and its
+//! names the countdown, either leg, its braked rest and the final coast, and its
 //! progress percentage. The running screen draws the same phase and percent in
 //! the Activity state and its progress bar.
 //!
@@ -29,7 +29,10 @@
 //! line compares the reverse leg's final yaw with the forward leg's reference
 //! yaw, normalised into (−180, 180].
 
-use crate::buffer::TextBuf;
+use crate::{
+    buffer::TextBuf,
+    format::{display_zero, finite, line, normalize_angle_deg, placeholder},
+};
 
 /// The number of rows the live Straight Drive readout draws.
 pub const LIVE_ROWS: usize = 2;
@@ -48,12 +51,12 @@ pub enum StraightDrivePhase {
     Countdown,
     /// The forward 150 cm leg.
     Forward,
-    /// The brake and settle after the forward leg.
-    SettleForward,
+    /// The brake and braked rest after the forward leg.
+    BrakedRestForward,
     /// The reverse 150 cm leg.
     Reverse,
-    /// The brake and settle after the reverse leg.
-    SettleReverse,
+    /// The brake and braked rest after the reverse leg.
+    BrakedRestReverse,
     /// The final coast that leaves the robot freewheel.
     Coast,
 }
@@ -65,9 +68,9 @@ impl StraightDrivePhase {
         match self {
             Self::Countdown => "Countdown",
             Self::Forward => "Forward 150 cm",
-            Self::SettleForward => "Settle after forward",
+            Self::BrakedRestForward => "Braked rest after forward",
             Self::Reverse => "Reverse 150 cm",
-            Self::SettleReverse => "Settle after reverse",
+            Self::BrakedRestReverse => "Braked rest after reverse",
             Self::Coast => "Coasting",
         }
     }
@@ -78,9 +81,9 @@ impl StraightDrivePhase {
         match self {
             Self::Countdown => 0,
             Self::Forward => 20,
-            Self::SettleForward => 40,
+            Self::BrakedRestForward => 40,
             Self::Reverse => 60,
-            Self::SettleReverse => 80,
+            Self::BrakedRestReverse => 80,
             Self::Coast => 100,
         }
     }
@@ -321,31 +324,6 @@ impl StraightDriveSummary {
     }
 }
 
-/// A finite value, or `None` when it is absent or not a usable number.
-const fn finite(value: Option<f32>) -> Option<f32> {
-    match value {
-        Some(number) if number.is_finite() => Some(number),
-        _ => None,
-    }
-}
-
-/// Normalise an angle in degrees into (−180, 180].
-fn normalize_angle_deg(degrees: f32) -> f32 {
-    let mut normalized = degrees % 360.0;
-    if normalized > 180.0 {
-        normalized -= 360.0;
-    } else if normalized <= -180.0 {
-        normalized += 360.0;
-    }
-    if normalized == 0.0 { 0.0 } else { normalized }
-}
-
-/// Collapse values that round to zero at one decimal place into positive zero,
-/// so a tiny negative residual never prints as `-0.0`.
-fn display_zero(value: f32) -> f32 {
-    if value.abs() < 0.05 { 0.0 } else { value }
-}
-
 /// Format a distance in centimetres with one decimal, or `--` when absent.
 fn cm(value: Option<f32>) -> TextBuf {
     finite(value).map(display_zero).map_or_else(placeholder, |value| {
@@ -398,16 +376,4 @@ fn duration(duration_ms: Option<u64>) -> TextBuf {
         cell.fill(format_args!("{seconds:.1} s"));
         cell
     })
-}
-
-/// Format `args` into a row cell.
-fn line(args: core::fmt::Arguments<'_>) -> TextBuf {
-    let mut row = TextBuf::new();
-    row.fill(args);
-    row
-}
-
-/// The placeholder for a value that is not known.
-fn placeholder() -> TextBuf {
-    line(format_args!("--"))
 }

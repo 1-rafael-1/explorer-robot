@@ -35,7 +35,7 @@ use crate::{
                 data::{self as feedback, IMU_FEEDBACK_CHANNEL},
             },
             state::ActiveIntent,
-            types::{CompletionStatus, DriveCompletion},
+            types::{CompletionStatus, DriveCalibrationPath, DriveCompletion},
         },
         sensors::imu::ImuMeasurement,
     },
@@ -71,7 +71,7 @@ pub(super) async fn init(
     kind: DriveDistanceKind,
     direction: DriveDirection,
     speed: u8,
-    motor_only: bool,
+    calibration: DriveCalibrationPath,
     completion_requested: bool,
 ) -> Option<ActiveIntent> {
     let scales = drive_scales(direction).await;
@@ -104,7 +104,7 @@ pub(super) async fn init(
     Some(ActiveIntent::DriveDistance {
         model,
         completion_requested,
-        motor_only,
+        calibration,
     })
 }
 
@@ -127,9 +127,9 @@ pub(super) async fn init_continuous(direction: DriveDirection, speed: u8, comple
 
 /// Run the model until it finishes, fails or an interrupt preempts a wait.
 ///
-/// `motor_only` selects the motor-only `SetTracksMotorOnly` path for this intent's
-/// track commands; normal distance travel and continuous drive pass `false`.
-pub(super) async fn run_distance_poll(model: &mut Intent, motor_only: bool) -> IntentPoll {
+/// `calibration` selects the calibration path for this intent's track commands;
+/// normal distance travel and continuous drive use `Trimmed`.
+pub(super) async fn run_distance_poll(model: &mut Intent, calibration: DriveCalibrationPath) -> IntentPoll {
     // A distance drive starts from the first observation the sensors can give;
     // the model captures the heading reference or waits its 50 ms bound.
     let mut observation = build_observation().await;
@@ -171,7 +171,7 @@ pub(super) async fn run_distance_poll(model: &mut Intent, motor_only: bool) -> I
                 return IntentPoll::Step(adapter::terminal(model, OUTCOME_MISSING_LABEL));
             }
             action => {
-                adapter::execute_non_blocking(action, motor_only).await;
+                adapter::execute_non_blocking(action, calibration).await;
                 if !guard.record() {
                     return IntentPoll::Step(adapter::adapter_failure(model, ACTION_LOOP_LABEL));
                 }

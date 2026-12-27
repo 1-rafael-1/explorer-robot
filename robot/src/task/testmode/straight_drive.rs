@@ -6,13 +6,13 @@
 //!
 //! 1. Load calibration from flash (if available)
 //! 2. Wait five seconds
-//! 3. Drive forward 150 cm at speed 80, brake, settle 500 ms
-//! 4. Drive in reverse 150 cm at speed 80, brake, settle 500 ms, coast
+//! 3. Drive forward 150 cm at speed 80, brake, Braked Rest 500 ms
+//! 4. Drive in reverse 150 cm at speed 80, brake, Braked Rest 500 ms, coast
 //!
 //! Each direction is its own queue, so the running screen's phase and progress
 //! follow the test and each leg's completion telemetry is reported
-//! independently. The settle is a separate queue, so the operator's Stop
-//! cancels the countdown, a leg or a settle without raising a completion event.
+//! independently. The braked rest is a separate queue, so the operator's Stop
+//! cancels the countdown, a leg or a braked rest without raising a completion event.
 //!
 //! The panel-only live readout names the current phase and progress. On success
 //! the task maps both legs' completion telemetry into the neutral
@@ -27,7 +27,7 @@ use defmt::{error, info, warn};
 use embassy_executor::Spawner;
 use touch_ui::{StraightDriveLegResult, StraightDrivePhase, StraightDriveReadout, StraightDriveSummary};
 
-use super::{status_label, submit};
+use super::{build_braked_rest, status_label, submit};
 use crate::{
     system::{
         event::{Events, raise_event},
@@ -40,7 +40,7 @@ use crate::{
         drive::{
             CompletionStatus, CompletionTelemetry, DriveAction, DriveCommand, DriveDirection, DriveDistanceKind,
             DriveQueueBuilder, DriveQueueCompletion, send_drive_command,
-            types::{DriveQueueBuildError, SPROCKET_CIRCUMFERENCE_CM},
+            types::{DriveCalibrationPath, DriveQueueBuildError, SPROCKET_CIRCUMFERENCE_CM},
         },
         procedure::Claim,
         sensors::imu::{DmpFusionMode, set_dmp_fusion_mode},
@@ -56,16 +56,16 @@ const LEG_SPEED: u8 = 80;
 /// Countdown before the first leg, in milliseconds.
 const COUNTDOWN_MS: u64 = 5_000;
 
-/// Settle time after a brake, in milliseconds.
-const SETTLE_MS: u64 = 500;
+/// Braked rest time after a brake, in milliseconds.
+const BRAKED_REST_MS: u64 = 500;
 
 /// How the Straight Drive run ended.
 enum StraightDriveOutcome {
-    /// Both legs and their settles ran, and the final coast was sent.
+    /// Both legs and their braked rests ran, and the final coast was sent.
     Complete(StraightDriveSummary),
-    /// The operator stopped during the countdown, a leg or a settle.
+    /// The operator stopped during the countdown, a leg or a braked rest.
     Stopped,
-    /// A leg or settle failed with the reason to show the operator.
+    /// A leg or braked rest failed with the reason to show the operator.
     Failed(&'static str),
 }
 
@@ -138,7 +138,7 @@ async fn run_straight_drive_test(claim: &Claim) -> StraightDriveOutcome {
         claim,
         DriveDirection::Forward,
         StraightDrivePhase::Forward,
-        StraightDrivePhase::SettleForward,
+        StraightDrivePhase::BrakedRestForward,
     )
     .await
     {
@@ -149,7 +149,7 @@ async fn run_straight_drive_test(claim: &Claim) -> StraightDriveOutcome {
         claim,
         DriveDirection::Reverse,
         StraightDrivePhase::Reverse,
-        StraightDrivePhase::SettleReverse,
+        StraightDrivePhase::BrakedRestReverse,
     )
     .await
     {
@@ -168,16 +168,16 @@ async fn run_straight_drive_test(claim: &Claim) -> StraightDriveOutcome {
     StraightDriveOutcome::Complete(summary)
 }
 
-/// Run one direction's leg and its brake/settle queue.
+/// Run one direction's leg and its brake/braked-rest queue.
 ///
 /// Each leg is its own queue so its completion carries that leg's telemetry; the
-/// settle is a separate queue so Stop can cancel it. A failed or cancelled
-/// completion returns the matching outcome instead of running the settle.
+/// braked rest is a separate queue so Stop can cancel it. A failed or cancelled
+/// completion returns the matching outcome instead of running the braked rest.
 async fn run_leg(
     claim: &Claim,
     direction: DriveDirection,
     leg_phase: StraightDrivePhase,
-    settle_phase: StraightDrivePhase,
+    rest_phase: StraightDrivePhase,
 ) -> Result<StraightDriveLegResult, StraightDriveOutcome> {
     if claim.is_stop_requested() {
         return Err(StraightDriveOutcome::Stopped);
@@ -198,12 +198,12 @@ async fn run_leg(
         return Err(StraightDriveOutcome::Stopped);
     }
 
-    enter_phase(claim, settle_phase).await;
-    let settle = match submit(build_settle()).await {
+    enter_phase(claim, rest_phase).await;
+    let braked_rest = match submit(build_braked_rest(BRAKED_REST_MS)).await {
         Ok(completion) => completion,
         Err(reason) => return Err(StraightDriveOutcome::Failed(reason)),
     };
-    match settle.status {
+    match braked_rest.status {
         CompletionStatus::Success => {}
         CompletionStatus::Cancelled => return Err(StraightDriveOutcome::Stopped),
         CompletionStatus::Failed(reason) => return Err(StraightDriveOutcome::Failed(reason)),
@@ -238,16 +238,8 @@ fn build_leg(direction: DriveDirection) -> Result<DriveQueueBuilder, DriveQueueB
         },
         direction,
         speed: LEG_SPEED,
-        motor_only: false,
+        calibration: DriveCalibrationPath::Trimmed,
     }))?;
-    Ok(queue)
-}
-
-/// Build the settle queue: brake, then idle for the settle time.
-fn build_settle() -> Result<DriveQueueBuilder, DriveQueueBuildError> {
-    let mut queue = DriveQueueBuilder::new();
-    queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::Brake))?;
-    queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::Idle { duration_ms: SETTLE_MS }))?;
     Ok(queue)
 }
 

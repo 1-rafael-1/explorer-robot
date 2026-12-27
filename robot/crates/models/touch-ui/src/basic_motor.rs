@@ -183,6 +183,19 @@ pub enum SummaryStatus {
     Unconfirmed(&'static str),
 }
 
+impl SummaryStatus {
+    /// The saved/not-saved footer line, shared by the Motor Calibration and
+    /// Distance Calibration Result Reports.
+    #[must_use]
+    pub fn line(self) -> TextBuf {
+        match self {
+            Self::Saved => line_text(format_args!("Saved")),
+            Self::NotSaved(reason) => line_text(format_args!("Not saved: {reason}")),
+            Self::Unconfirmed(reason) => line_text(format_args!("Unconfirmed: {reason}")),
+        }
+    }
+}
+
 /// Where the Basic Motor Test's curve-applied verification cycle found its worst
 /// Track Divergence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1097,15 +1110,7 @@ impl BasicMotorSummary {
     /// [`footer_line`](Self::footer_line) and [`all_leg_line`](Self::all_leg_line).
     #[must_use]
     pub fn status_line(&self) -> Option<TextBuf> {
-        self.status.map(|status| {
-            let mut line = TextBuf::new();
-            match status {
-                SummaryStatus::Saved => line.fill(format_args!("Saved")),
-                SummaryStatus::NotSaved(reason) => line.fill(format_args!("Not saved: {reason}")),
-                SummaryStatus::Unconfirmed(reason) => line.fill(format_args!("Unconfirmed: {reason}")),
-            }
-            line
-        })
+        self.status.map(SummaryStatus::line)
     }
 }
 

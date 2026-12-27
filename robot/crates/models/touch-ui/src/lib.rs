@@ -74,6 +74,7 @@ pub mod buffer;
 pub mod calibration;
 pub mod distance_cal;
 pub mod dmp_cal;
+mod format;
 pub mod geometry;
 pub mod hit;
 pub mod imu;

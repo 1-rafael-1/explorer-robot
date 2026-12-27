@@ -19,7 +19,8 @@ use touch_ui::Procedure;
 
 use crate::task::{
     drive::{
-        CompletionStatus, DriveQueueBuilder, DriveQueueCompletion, DriveQueueSubmitError, types::DriveQueueBuildError,
+        CompletionStatus, DriveAction, DriveCommand, DriveQueueBuilder, DriveQueueCompletion, DriveQueueSubmitError,
+        types::DriveQueueBuildError,
     },
     procedure::Claim,
 };
@@ -107,6 +108,14 @@ pub async fn start(claim: Claim, procedure: Procedure) {
     }
 
     TESTMODE_COMMAND.send((command, claim)).await;
+}
+
+/// Build a brake-and-hold queue: Short Brake, then idle for `duration_ms`.
+pub(super) fn build_braked_rest(duration_ms: u64) -> Result<DriveQueueBuilder, DriveQueueBuildError> {
+    let mut queue = DriveQueueBuilder::new();
+    queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::Brake))?;
+    queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::Idle { duration_ms }))?;
+    Ok(queue)
 }
 
 /// Submit a built queue, mapping a build or submit failure to a short reason.

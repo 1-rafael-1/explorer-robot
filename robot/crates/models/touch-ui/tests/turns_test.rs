@@ -262,19 +262,19 @@ fn a_turns_live_readout_shows_the_current_step_and_progress() {
             Some(TurnsTestDirection::Right),
         ),
         (
-            TurnsTestPhase::settle(1),
-            "Settle after step 1/8",
+            TurnsTestPhase::braked_rest(1),
+            "Braked rest after step 1/8",
             12,
             Some(TurnsTestDirection::Left),
         ),
         (
-            TurnsTestPhase::settle(8),
-            "Settle after step 8/8",
+            TurnsTestPhase::braked_rest(8),
+            "Braked rest after step 8/8",
             100,
             Some(TurnsTestDirection::Right),
         ),
         (TurnsTestPhase::Pause, "Pause 5 s", 50, None),
-        (TurnsTestPhase::FinalSettle, "Final settle", 100, None),
+        (TurnsTestPhase::FinalBrakedRest, "Final braked rest", 100, None),
     ] {
         let readout = TurnsTestReadout::with_phase(phase);
         assert_eq!(readout.row(0).as_str(), row0);
@@ -284,15 +284,15 @@ fn a_turns_live_readout_shows_the_current_step_and_progress() {
     }
 
     assert_eq!(TurnsTestPhase::turn(1).step(), Some(1));
-    assert_eq!(TurnsTestPhase::settle(8).step(), Some(8));
+    assert_eq!(TurnsTestPhase::braked_rest(8).step(), Some(8));
     assert_eq!(TurnsTestPhase::Pause.step(), None);
     assert_eq!(TurnsTestPhase::Countdown.label(), "Countdown");
     assert_eq!(TurnsTestPhase::turn(1).label(), "Left 90 turn");
     assert_eq!(TurnsTestPhase::turn(5).label(), "Right 90 turn");
-    assert_eq!(TurnsTestPhase::settle(1).label(), "Left settle");
-    assert_eq!(TurnsTestPhase::settle(5).label(), "Right settle");
+    assert_eq!(TurnsTestPhase::braked_rest(1).label(), "Left braked rest");
+    assert_eq!(TurnsTestPhase::braked_rest(5).label(), "Right braked rest");
     assert_eq!(TurnsTestPhase::Pause.label(), "Pause");
-    assert_eq!(TurnsTestPhase::FinalSettle.label(), "Final settle");
+    assert_eq!(TurnsTestPhase::FinalBrakedRest.label(), "Final braked rest");
 }
 
 /// Test that the report is explicitly unjudged and that no row carries a

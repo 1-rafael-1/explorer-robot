@@ -85,9 +85,9 @@ impl DriveLoop {
                 kind,
                 direction,
                 speed,
-                motor_only,
+                calibration,
             } => {
-                self.handle_drive_distance(kind, direction, speed, motor_only, completion_requested)
+                self.handle_drive_distance(kind, direction, speed, calibration, completion_requested)
                     .await;
             }
             DriveAction::DriveContinuous { direction, speed } => {
@@ -220,10 +220,10 @@ impl DriveLoop {
         kind: types::DriveDistanceKind,
         direction: types::DriveDirection,
         speed: u8,
-        motor_only: bool,
+        calibration: types::DriveCalibrationPath,
         completion_requested: bool,
     ) {
-        if let Some(intent) = distance::init(kind, direction, speed, motor_only, completion_requested).await {
+        if let Some(intent) = distance::init(kind, direction, speed, calibration, completion_requested).await {
             self.active_intent = Some(intent);
         }
     }

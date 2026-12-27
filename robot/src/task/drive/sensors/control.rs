@@ -39,8 +39,8 @@ static ROTATION_IMU_HELD: AtomicBool = AtomicBool::new(false);
 
 /// Set whether the rotation IMU stays streaming across rotation teardown.
 ///
-/// Used only under `telemetry_logs` by the Turns Test settle-yaw observer so one
-/// DMP session spans the turn and its Brake/Idle settle.
+/// Used only under `telemetry_logs` by the Turns Test rest-yaw observer so one
+/// DMP session spans the turn and its Brake/Idle braked rest.
 #[cfg(feature = "telemetry_logs")]
 pub fn hold_rotation_imu(hold: bool) {
     ROTATION_IMU_HELD.store(hold, Ordering::Relaxed);

@@ -215,7 +215,7 @@ pub enum MotorCommand {
     /// drivetrain, not the loaded curve it is about to replace.
     SetTracksRaw { left_speed: i8, right_speed: i8 },
 
-    /// Short-brake all motors (emergency stop).
+    /// Short-brake all motors (Latched Stop).
     BrakeAll,
 
     /// Coast all motors (freewheeling).

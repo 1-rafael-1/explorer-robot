@@ -35,8 +35,8 @@ use defmt::info;
 use drive_core::{
     RotationDirection, YawSample,
     yaw_bench::{
-        MotionOnsetTracker, REST_DELTA_DEG, REST_HOLD_MS, SAMPLE_INTERVAL_MS, SETTLE_TIMEOUT_MS, STEP_DUTY,
-        STEP_ONSET_DEG, STEP_PULSE_MS, STEP_REPEATS, STOP_DELTA_DEG, STOP_DUTY, STOP_HOLD_MS, STOP_TIMEOUT_MS,
+        MotionOnsetTracker, REST_DELTA_DEG, REST_HOLD_MS, REST_TIMEOUT_MS, SAMPLE_INTERVAL_MS, STEP_DURATION_MS,
+        STEP_DUTY, STEP_ONSET_DEG, STEP_REPEATS, STOP_DELTA_DEG, STOP_DUTY, STOP_HOLD_MS, STOP_TIMEOUT_MS,
         SWEEP_POINT_COUNT, SWEEP_POINTS, SWEEP_SPINUP_MS, SWEEP_WINDOW_MS, SteadyStateTracker, StopMode, StopTracker,
         direction_label, rotation_tracks, yaw_delta_deg,
     },
@@ -62,9 +62,8 @@ use crate::{
 /// Time to wait for the boot calibration load before aborting, in milliseconds.
 const CALIBRATION_WAIT_MS: u64 = 10_000;
 
-/// Settle interval after calibration before the first motor command, in
-/// milliseconds.
-const SETTLE_AT_MENU_MS: u64 = 3_000;
+/// Delay after calibration before the first motor command, in milliseconds.
+const BOOT_DELAY_MS: u64 = 3_000;
 
 /// Time to wait for a motor-rail sample before aborting, in milliseconds.
 const RAIL_WAIT_MS: u64 = 5_000;
@@ -89,8 +88,8 @@ const ROLLING_RATE_MIN_DEG_PER_S: f32 = 1.0;
 /// milliseconds.
 const DRIVER_ENABLE_DELAY_MS: u64 = 10;
 
-/// Settling delay around the sampler stop, reset and start, in milliseconds.
-const SAMPLER_SETTLE_MS: u64 = 100;
+/// Delay around the sampler stop, reset and start, in milliseconds.
+const SAMPLER_DELAY_MS: u64 = 100;
 
 // ── Runtime data ──────────────────────────────────────────────────────────────
 
@@ -157,7 +156,7 @@ async fn bench_yaw_step_task() {
 /// Wait for the boot calibration load, rail sample, IMU stream and sampler.
 async fn prepare() -> Result<RunContext, &'static str> {
     wait_for_calibration().await?;
-    Timer::after(Duration::from_millis(SETTLE_AT_MENU_MS)).await;
+    Timer::after(Duration::from_millis(BOOT_DELAY_MS)).await;
     let (rail_v, _) = wait_for_rail().await?;
     let vcomp = voltage_compensation(rail_v);
     let motor_run_id = calibration::get_motor_run_id().await;
@@ -229,15 +228,15 @@ async fn start_sampling() {
     Timer::after(Duration::from_millis(DRIVER_ENABLE_DELAY_MS)).await;
 
     encoders::send_command(EncoderCommand::Stop).await;
-    Timer::after(Duration::from_millis(SAMPLER_SETTLE_MS)).await;
+    Timer::after(Duration::from_millis(SAMPLER_DELAY_MS)).await;
     encoders::send_command(EncoderCommand::Reset).await;
-    Timer::after(Duration::from_millis(SAMPLER_SETTLE_MS)).await;
+    Timer::after(Duration::from_millis(SAMPLER_DELAY_MS)).await;
     clear_encoder_measurement().await;
     encoders::send_command(EncoderCommand::Start {
         interval_ms: SAMPLE_INTERVAL_MS,
     })
     .await;
-    Timer::after(Duration::from_millis(SAMPLER_SETTLE_MS)).await;
+    Timer::after(Duration::from_millis(SAMPLER_DELAY_MS)).await;
 }
 
 /// Stop both tracks, stop the sampler and stop the IMU stream.
@@ -295,8 +294,8 @@ fn log_schedule() {
     for direction in [RotationDirection::Clockwise, RotationDirection::CounterClockwise] {
         let label = direction_label(direction);
         info!(
-            "bench-yaw: schedule kind=step dir={=str} duty={=u8} pulse_ms={=u64} repeats={=u8} onset_deg={=f32}",
-            label, STEP_DUTY, STEP_PULSE_MS, STEP_REPEATS, STEP_ONSET_DEG
+            "bench-yaw: schedule kind=step dir={=str} duty={=u8} duration_ms={=u64} repeats={=u8} onset_deg={=f32}",
+            label, STEP_DUTY, STEP_DURATION_MS, STEP_REPEATS, STEP_ONSET_DEG
         );
         for mode in StopMode::ALL {
             info!(
@@ -324,7 +323,7 @@ async fn run_bench() {
 async fn run_steady_sweep() {
     for point in SWEEP_POINTS {
         let direction = direction_label(point.direction);
-        let _ = brake_and_settle("pre_sweep", direction, point.duty, 0).await;
+        let _ = brake_to_rest("pre_sweep", direction, point.duty, 0).await;
 
         let (left, right) = rotation_tracks(point.direction, point.duty);
         motor_driver::send_motor_command(MotorCommand::SetTracksRaw {
@@ -410,7 +409,7 @@ async fn run_short_steps() {
     for direction in [RotationDirection::Clockwise, RotationDirection::CounterClockwise] {
         let direction_name = direction_label(direction);
         for rep in 1..=STEP_REPEATS {
-            let (start_yaw, pre_rest_ok) = brake_and_settle("step_pre", direction_name, STEP_DUTY, rep).await;
+            let (start_yaw, pre_rest_ok) = brake_to_rest("step_pre", direction_name, STEP_DUTY, rep).await;
             let Some(start_yaw) = start_yaw else {
                 info!(
                     "bench-yaw: step dir={=str} duty={=u8} rep={=u8} moved=false rest_ok=false pre_rest_ok={=bool} reason=no_rest",
@@ -428,7 +427,7 @@ async fn run_short_steps() {
             .await;
             let command_ms = now_ms();
             let mut onset = MotionOnsetTracker::new(command_ms, start_yaw, STEP_ONSET_DEG);
-            sample_window("step_pulse", direction_name, STEP_DUTY, rep, STEP_PULSE_MS, |sample| {
+            sample_window("step_run", direction_name, STEP_DUTY, rep, STEP_DURATION_MS, |sample| {
                 if let Some(yaw) = sample.yaw {
                     onset.observe(yaw);
                 }
@@ -447,7 +446,7 @@ async fn run_short_steps() {
             let end_encoder = get_latest_encoder_measurement().await;
             let (encoder_ok, left_delta, right_delta) = encoder_delta(start_encoder, end_encoder);
             info!(
-                "bench-yaw: step dir={=str} duty={=u8} rep={=u8} moved={=bool} delay_ms={=u64} rest_delta_deg={=f32} rest_ok={=bool} pre_rest_ok={=bool} start_yaw={=f32} rest_yaw={=f32} pulse_ms={=u64} enc_ok={=bool} left_delta={=u16} right_delta={=u16}",
+                "bench-yaw: step dir={=str} duty={=u8} rep={=u8} moved={=bool} delay_ms={=u64} rest_delta_deg={=f32} rest_ok={=bool} pre_rest_ok={=bool} start_yaw={=f32} rest_yaw={=f32} duration_ms={=u64} enc_ok={=bool} left_delta={=u16} right_delta={=u16}",
                 direction_name,
                 STEP_DUTY,
                 rep,
@@ -458,7 +457,7 @@ async fn run_short_steps() {
                 pre_rest_ok,
                 start_yaw,
                 rest_yaw_deg,
-                STEP_PULSE_MS,
+                STEP_DURATION_MS,
                 encoder_ok,
                 left_delta,
                 right_delta
@@ -472,7 +471,7 @@ async fn run_stop_comparison() {
     for direction in [RotationDirection::Clockwise, RotationDirection::CounterClockwise] {
         let direction_name = direction_label(direction);
         for mode in StopMode::ALL {
-            let _ = brake_and_settle("stop_pre", direction_name, STOP_DUTY, 0).await;
+            let _ = brake_to_rest("stop_pre", direction_name, STOP_DUTY, 0).await;
 
             let (left, right) = rotation_tracks(direction, STOP_DUTY);
             motor_driver::send_motor_command(MotorCommand::SetTracksRaw {
@@ -542,13 +541,13 @@ async fn run_stop_comparison() {
 // ── Braked rest and sampling ──────────────────────────────────────────────────
 
 /// Brake both tracks and wait for confirmed braked rest.
-async fn brake_and_settle(phase: &'static str, direction: &'static str, duty: u8, rep: u8) -> (Option<f32>, bool) {
+async fn brake_to_rest(phase: &'static str, direction: &'static str, duty: u8, rep: u8) -> (Option<f32>, bool) {
     motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
     let brake_ms = now_ms();
     observe_rest(phase, direction, duty, rep, brake_ms).await
 }
 
-/// Observe yaw until rest is confirmed or [`SETTLE_TIMEOUT_MS`] expires.
+/// Observe yaw until rest is confirmed or [`REST_TIMEOUT_MS`] expires.
 async fn observe_rest(
     phase: &'static str,
     direction: &'static str,
@@ -556,7 +555,7 @@ async fn observe_rest(
     rep: u8,
     since_ms: u64,
 ) -> (Option<f32>, bool) {
-    let deadline = since_ms.saturating_add(SETTLE_TIMEOUT_MS);
+    let deadline = since_ms.saturating_add(REST_TIMEOUT_MS);
     let mut tracker: Option<StopTracker> = None;
     loop {
         let sample = tick_sample(phase, direction, duty, rep).await;
@@ -582,7 +581,7 @@ async fn observe_rest(
             let rest_yaw = tracker.map_or(0.0, |tracker| tracker.rest_yaw_deg());
             info!(
                 "bench-yaw: rest phase={=str} dir={=str} duty={=u8} rep={=u8} ok=false yaw={=f32} elapsed_ms={=u64}",
-                phase, direction, duty, rep, rest_yaw, SETTLE_TIMEOUT_MS
+                phase, direction, duty, rep, rest_yaw, REST_TIMEOUT_MS
             );
             return (None, false);
         }

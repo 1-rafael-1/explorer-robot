@@ -269,7 +269,7 @@ pub enum DriveFault {
     RotationTimeout,
     /// The correction phase overshot the target more times than allowed.
     CorrectionLimit,
-    /// The correction phase ran past its timeout or could not settle to rest.
+    /// The correction phase ran past its timeout or could not reach Braked Rest.
     CorrectionTimeout,
     /// Every correction iteration was used without reaching tolerance.
     CorrectionExhausted,

@@ -30,6 +30,16 @@ pub enum DriveCommand {
     Drive(DriveAction),
 }
 
+/// Which calibration layers a `DriveDistance` intent's track commands apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriveCalibrationPath {
+    /// The Motor Calibration Curve and Direction Speed Trim (`SetTracks`).
+    Trimmed,
+    /// The Motor Calibration Curve with Direction Speed Trim skipped
+    /// (`SetTracksMotorOnly`).
+    MotorOnly,
+}
+
 /// Motion control commands with associated parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DriveAction {
@@ -56,11 +66,12 @@ pub enum DriveAction {
         direction: DriveDirection,
         /// Target speed magnitude (0-100).
         speed: u8,
-        /// Apply the Motor Calibration Curve with Direction Speed Trim skipped.
+        /// Calibration layers applied to this intent's track commands.
         ///
-        /// Distance Calibration legs set this so the scales being measured cannot
-        /// alter the calibration drive; normal distance travel leaves it false.
-        motor_only: bool,
+        /// Distance Calibration legs select `MotorOnly` so the scales being
+        /// measured cannot alter the calibration drive; normal distance travel
+        /// uses `Trimmed`.
+        calibration: DriveCalibrationPath,
     },
     /// Drive at a speed and hold a heading until interrupted.
     ///

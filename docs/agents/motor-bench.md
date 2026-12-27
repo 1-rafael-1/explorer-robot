@@ -567,7 +567,7 @@ exit of `124` is normal for the session.
 2. **Steady-state yaw rate versus duty** — drives ordinary `SetTracksRaw` in
    place at duties **25, 35, 45, 55, 65, 75 %**, clockwise and counter-clockwise
    interleaved at each duty. Each point discards a 400 ms spin-up and measures a
-   600 ms steady window, then brakes and settles to rest.
+   600 ms steady window, then brakes and confirms Braked Rest.
 3. **Short Correction Step from rest** — drives the guard-bypassing
    `CorrectionStep` command at 60 % for 200 ms, three repeats per direction, from
    confirmed braked rest. It reports the breakaway delay from the command to the
@@ -592,7 +592,7 @@ All output has the stable prefix `bench-yaw:` and `key=value` fields:
 - `bench-yaw: sample phase=<tag> dir=<CW|CCW> duty=<pct> rep=<n> t_ms=<u64>
   yaw_ok=<bool> yaw=<deg> yaw_ms=<u64> enc_ok=<bool> left=<u16> right=<u16>
   enc_ms=<u64>` — high-rate raw per-sample yaw and encoder data at 10 ms.
-  Phase tags include `pre_sweep`, `spinup`, `steady`, `step_pre`, `step_pulse`,
+  Phase tags include `pre_sweep`, `spinup`, `steady`, `step_pre`, `step_run`,
   `step_rest`, `stop_pre`, `stop_spinup`, `stop_roll`, `stop_cmd`, `stop_brake`
   and `stop_coast`.
 - `bench-yaw: rest phase=... dir=... duty=... rep=... ok=<bool> yaw=<deg> elapsed_ms=<u64>`
@@ -602,7 +602,7 @@ All output has the stable prefix `bench-yaw:` and `key=value` fields:
   left_delta=<u16> right_delta=<u16>` — one steady-state sweep summary.
 - `bench-yaw: step dir=... duty=... rep=... moved=<bool> delay_ms=<u64>
   rest_delta_deg=<f32> rest_ok=<bool> pre_rest_ok=<bool> start_yaw=<f32>
-  rest_yaw=<f32> pulse_ms=<u64> enc_ok=<bool> left_delta=<u16> right_delta=<u16>`
+  rest_yaw=<f32> duration_ms=<u64> enc_ok=<bool> left_delta=<u16> right_delta=<u16>`
   — one short Correction Step summary.
 - `bench-yaw: stop mode=<brake|coast> dir=... duty=... roll_rate_dps=<f32>
   stop_time_ms=<u64> stop_delta_deg=<f32> rest_ok=<bool> stop_yaw_valid=<bool>

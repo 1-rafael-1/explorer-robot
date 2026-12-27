@@ -34,7 +34,7 @@ const START_MS: u64 = 1_000;
 /// How many leading actions each run keeps for sequence assertions.
 const ACTION_PREFIX: usize = 32;
 /// How many non-zero track commands each run keeps for torque-ladder assertions.
-const PULSE_LOG: usize = 32;
+const TRACK_COMMAND_LOG: usize = 32;
 /// Upper bound on emitted actions before a scenario is declared stuck.
 const ACTION_GUARD: u32 = 20_000;
 
@@ -101,8 +101,8 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: rotate_correction_predicted_rest,
     },
     Scenario {
-        name: "rotate_correction_after_settle",
-        run: rotate_correction_after_settle,
+        name: "rotate_correction_after_rest",
+        run: rotate_correction_after_rest,
     },
     Scenario {
         name: "rotate_correction_motion_onset",
@@ -258,7 +258,7 @@ struct RunResult {
     actions: Vec<IntentAction, ACTION_PREFIX>,
     /// Every non-zero track command (`SetTracks` or `CorrectionStep`), in order:
     /// the turn ramps and correction steps.
-    pulses: Vec<(i8, i8), PULSE_LOG>,
+    track_commands: Vec<(i8, i8), TRACK_COMMAND_LOG>,
     /// The total number of actions, including any beyond the prefix.
     count: usize,
     /// The last two actions, so long runs can still check their teardown.
@@ -351,7 +351,7 @@ fn run_sim_inner(
 ) -> Result<RunResult, &'static str> {
     let mut intent = Intent::new(params, start_ms);
     let mut actions = Vec::new();
-    let mut pulses = Vec::new();
+    let mut track_commands = Vec::new();
     let mut count = 0_usize;
     let mut last_two = [None, None];
     let mut guard = 0_u32;
@@ -368,7 +368,7 @@ fn run_sim_inner(
         match step.action {
             IntentAction::SetTracks { left, right } | IntentAction::CorrectionStep { left, right } => {
                 if left != 0 || right != 0 {
-                    let _ = pulses.push((left, right));
+                    let _ = track_commands.push((left, right));
                 }
             }
             IntentAction::BrakeAll | IntentAction::CoastAll => {}
@@ -384,7 +384,7 @@ fn run_sim_inner(
                 };
                 return Ok(RunResult {
                     actions,
-                    pulses,
+                    track_commands,
                     count,
                     last_two,
                     end_ms: observation.now_ms,
@@ -398,7 +398,7 @@ fn run_sim_inner(
         {
             return Ok(RunResult {
                 actions,
-                pulses,
+                track_commands,
                 count,
                 last_two,
                 end_ms: observation.now_ms,
@@ -563,13 +563,13 @@ fn expect_prefix(run: &RunResult, expected: &[IntentAction]) -> Result<(), &'sta
 }
 
 /// Assert the run's non-zero track commands are exactly `expected`.
-fn expect_pulses(run: &RunResult, expected: &[(i8, i8)]) -> Result<(), &'static str> {
-    if run.pulses.len() != expected.len() {
-        return Err("unexpected pulse count");
+fn expect_track_commands(run: &RunResult, expected: &[(i8, i8)]) -> Result<(), &'static str> {
+    if run.track_commands.len() != expected.len() {
+        return Err("unexpected track_command count");
     }
-    for (actual, &want) in run.pulses.iter().zip(expected) {
+    for (actual, &want) in run.track_commands.iter().zip(expected) {
         if *actual != want {
-            return Err("unexpected pulse");
+            return Err("unexpected track_command");
         }
     }
     Ok(())
@@ -1153,7 +1153,7 @@ fn rotate_overshoot_reverse() -> Result<(), &'static str> {
             FINISHED,
         ],
     )?;
-    expect_pulses(&run, &[(60, -60)])?;
+    expect_track_commands(&run, &[(60, -60)])?;
     expect_completed(&run, -10.2, 0.2, 240)
 }
 
@@ -1269,8 +1269,8 @@ fn rotate_correction_predicted_rest() -> Result<(), &'static str> {
     expect_completed(&run, -10.0, 0.0, 480)
 }
 
-/// A move during the braked rest window restarts the settle.
-fn rotate_correction_after_settle() -> Result<(), &'static str> {
+/// A move during the braked rest window restarts the braked rest.
+fn rotate_correction_after_rest() -> Result<(), &'static str> {
     const SAMPLES: &[(u64, f32)] = &[(1_020, 0.0), (1_040, -2.0), (1_060, -9.5), (1_180, -9.8)];
     let run = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(SAMPLES))?;
 
@@ -1325,7 +1325,7 @@ fn rotate_correction_motion_onset() -> Result<(), &'static str> {
     if run.end_ms != 1_810 {
         return Err("unexpected motion-onset end time");
     }
-    expect_pulses(&run, &[(60, -60), (55, -55), (65, -65)])?;
+    expect_track_commands(&run, &[(60, -60), (55, -55), (65, -65)])?;
     expect_completed(&run, -10.0, 0.0, 810)
 }
 
@@ -1361,7 +1361,7 @@ fn rotate_correction_low_rate_onset() -> Result<(), &'static str> {
     if run.end_ms != 1_700 {
         return Err("unexpected low-rate onset end time");
     }
-    expect_pulses(&run, &[(60, -60), (55, -55)])?;
+    expect_track_commands(&run, &[(60, -60), (55, -55)])?;
     expect_completed(&run, -10.0, 0.0, 700)
 }
 
@@ -1379,7 +1379,7 @@ fn rotate_correction_sign_flip() -> Result<(), &'static str> {
     if run.end_ms != 1_460 {
         return Err("unexpected sign-flip end time");
     }
-    expect_pulses(&run, &[(60, -60), (-55, 55)])?;
+    expect_track_commands(&run, &[(60, -60), (-55, 55)])?;
     expect_completed(&run, -10.1, 0.1, 460)
 }
 
@@ -1388,7 +1388,7 @@ fn rotate_correction_exhausted() -> Result<(), &'static str> {
     const SAMPLES: &[(u64, f32)] = &[(1_020, 0.0), (1_040, -90.0), (1_060, -80.0)];
     let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, sampled_table(SAMPLES))?;
 
-    expect_pulses(&run, &[(60, -60), (55, -55), (65, -65), (75, -75), (80, -80)])?;
+    expect_track_commands(&run, &[(60, -60), (55, -55), (65, -65), (75, -75), (80, -80)])?;
     if run.end_ms != 2_640 {
         return Err("unexpected exhaustion end time");
     }
@@ -1406,7 +1406,7 @@ fn rotate_correction_stall_retry() -> Result<(), &'static str> {
     ];
     let run = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(SAMPLES))?;
 
-    expect_pulses(&run, &[(60, -60), (55, -55), (65, -65)])?;
+    expect_track_commands(&run, &[(60, -60), (55, -55), (65, -65)])?;
     if run.end_ms != 1_810 {
         return Err("unexpected stalled-retry end time");
     }
@@ -1418,7 +1418,7 @@ fn rotate_correction_stall_rest_tolerance() -> Result<(), &'static str> {
     const SAMPLES: &[(u64, f32)] = &[(1_020, 0.0), (1_040, -2.0), (1_060, -8.0), (1_490, -9.7)];
     let run = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(SAMPLES))?;
 
-    expect_pulses(&run, &[(60, -60), (55, -55)])?;
+    expect_track_commands(&run, &[(60, -60), (55, -55)])?;
     if run.end_ms != 1_640 {
         return Err("unexpected stalled-rest-tolerance end time");
     }
@@ -1430,7 +1430,7 @@ fn rotate_correction_stall_bound_tolerance() -> Result<(), &'static str> {
     const SAMPLES: &[(u64, f32)] = &[(1_020, 0.0), (1_040, -90.0), (1_060, -80.0), (2_540, -89.7)];
     let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, sampled_table(SAMPLES))?;
 
-    expect_pulses(&run, &[(60, -60), (55, -55), (65, -65), (75, -75), (80, -80)])?;
+    expect_track_commands(&run, &[(60, -60), (55, -55), (65, -65), (75, -75), (80, -80)])?;
     if run.end_ms != 2_690 {
         return Err("unexpected stalled-bound-tolerance end time");
     }
@@ -1467,7 +1467,7 @@ fn rotate_correction_overshoot_tolerance() -> Result<(), &'static str> {
             FINISHED,
         ],
     )?;
-    expect_pulses(&run, &[(60, -60), (55, -55)])?;
+    expect_track_commands(&run, &[(60, -60), (55, -55)])?;
     expect_completed(&run, -10.3, 0.3, 460)
 }
 
@@ -1484,7 +1484,7 @@ fn rotate_correction_adaptation() -> Result<(), &'static str> {
         (1_510, -10.0),
     ];
     let run_a = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(samples_a))?;
-    expect_pulses(&run_a, &[(60, -60), (55, -55), (-45, 45)])?;
+    expect_track_commands(&run_a, &[(60, -60), (55, -55), (-45, 45)])?;
     if run_a.end_ms != 1_700 {
         return Err("unexpected run-A adaptation end time");
     }
@@ -1502,7 +1502,7 @@ fn rotate_correction_adaptation() -> Result<(), &'static str> {
         (1_530, -10.0),
     ];
     let run_b = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(samples_b))?;
-    expect_pulses(&run_b, &[(60, -60), (55, -55), (-45, 45)])?;
+    expect_track_commands(&run_b, &[(60, -60), (55, -55), (-45, 45)])?;
     if run_b.end_ms != 1_700 {
         return Err("unexpected run-B adaptation end time");
     }
@@ -1525,10 +1525,10 @@ fn rotate_correction_iteration_exhausted() -> Result<(), &'static str> {
 
     let mut expected = [(0_i8, 0_i8); 16];
     expected[0] = (60, -60);
-    for (index, pulse) in expected[1..].iter_mut().enumerate() {
-        *pulse = if index % 2 == 0 { (55, -55) } else { (-55, 55) };
+    for (index, track_command) in expected[1..].iter_mut().enumerate() {
+        *track_command = if index % 2 == 0 { (55, -55) } else { (-55, 55) };
     }
-    expect_pulses(&run, &expected)?;
+    expect_track_commands(&run, &expected)?;
     if run.end_ms != 4_540 {
         return Err("unexpected iteration-exhaustion end time");
     }
@@ -1550,7 +1550,7 @@ fn rotate_correction_step_timeout() -> Result<(), &'static str> {
     samples.push((1_660, -89.8)).map_err(|_| "sample table overflow")?;
     let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, sampled_table(&samples))?;
 
-    expect_pulses(&run, &[(60, -60), (55, -55)])?;
+    expect_track_commands(&run, &[(60, -60), (55, -55)])?;
     if run.end_ms != 1_845 {
         return Err("unexpected step-timeout end time");
     }
@@ -1571,7 +1571,7 @@ fn rotate_correction_turn_timeout() -> Result<(), &'static str> {
     }
     let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, sampled_table(&samples))?;
 
-    expect_pulses(
+    expect_track_commands(
         &run,
         &[
             (60, -60),
@@ -1753,7 +1753,7 @@ fn distance_stale_sample() -> Result<(), &'static str> {
             wait(1_100),
         ],
     )?;
-    expect_pulses(&run, &[(60, 60), (60, 60)])
+    expect_track_commands(&run, &[(60, 60), (60, 60)])
 }
 
 /// No fresh encoder sample fails with the encoder-timeout label.
@@ -1947,7 +1947,7 @@ fn continuous_hold() -> Result<(), &'static str> {
             set_tracks(60, 60),
         ],
     )?;
-    expect_pulses(&run, &[(60, 60), (60, 60), (60, 60), (60, 60)]).and_then(|()| {
+    expect_track_commands(&run, &[(60, 60), (60, 60), (60, 60), (60, 60)]).and_then(|()| {
         if run.outcome.is_none() {
             Ok(())
         } else {

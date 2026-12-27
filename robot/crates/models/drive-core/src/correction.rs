@@ -33,7 +33,7 @@
 //!    reversal happens only when the resting error has crossed the target. When
 //!    an earlier step's measured rest delta exceeded its predicted delta, the
 //!    response gain shrinks the next step's heading target short of the final
-//!    target so every step approaches from one side, and the slip response
+//!    target so every step approaches from one side, and the Step Response
 //!    scales the step effort down from [`STEP_SPEED_START`] toward
 //!    [`STEP_SPEED_MIN`] (a high-friction floor that matches its prediction
 //!    keeps the full breakaway effort).
@@ -83,15 +83,15 @@ const REST_WINDOW_MS: u64 = 150;
 const STEP_SPEED_START: u8 = 55;
 /// Lowest Correction Step effort after a skidding Step Response (0-100 %).
 ///
-/// A measured response ratio at or above [`SLIP_RATIO_FULL_REDUCTION`] lowers
+/// A measured Step Response at or above [`STEP_RESPONSE_FULL_REDUCTION`] lowers
 /// the next step's start effort to this floor; a high-friction floor whose rest
 /// delta matches its prediction keeps [`STEP_SPEED_START`].
 const STEP_SPEED_MIN: u8 = 45;
-/// Step-response ratio at or below which the full breakaway effort is kept.
-const SLIP_RATIO_KEEP_EFFORT: f32 = 1.25;
-/// Step-response ratio at or above which the step effort falls to
+/// Step Response at or below which the full breakaway effort is kept.
+const STEP_RESPONSE_KEEP_EFFORT: f32 = 1.25;
+/// Step Response at or above which the step effort falls to
 /// [`STEP_SPEED_MIN`].
-const SLIP_RATIO_FULL_REDUCTION: f32 = 1.5;
+const STEP_RESPONSE_FULL_REDUCTION: f32 = 1.5;
 /// Effort increase for each stalled-step retry (percentage points).
 const STEP_SPEED_RETRY_STEP: u8 = 10;
 /// Maximum effort a stalled-step retry ladder may reach (0-100 %).
@@ -626,24 +626,24 @@ impl Correction {
         if !response.adapt || response.expected_delta < MIN_PREDICTED_STEP_DELTA_DEG {
             return;
         }
-        let slip_ratio = rest_delta / response.expected_delta;
-        let ratio = slip_ratio.clamp(MIN_RESPONSE_GAIN, MAX_RESPONSE_GAIN);
+        let step_response = rest_delta / response.expected_delta;
+        let ratio = step_response.clamp(MIN_RESPONSE_GAIN, MAX_RESPONSE_GAIN);
         let blended = self.response_gain + RESPONSE_GAIN_ALPHA * (ratio - self.response_gain);
         self.response_gain = blended.clamp(MIN_RESPONSE_GAIN, MAX_RESPONSE_GAIN);
-        self.update_step_effort(slip_ratio);
+        self.update_step_effort(step_response);
     }
 
     /// Adapt the next step's start effort from the observed rest response.
     ///
-    /// A response ratio at or below [`SLIP_RATIO_KEEP_EFFORT`] is treated as a
-    /// high-friction floor and keeps the full breakaway effort; a ratio at or
-    /// above [`SLIP_RATIO_FULL_REDUCTION`] reduces the effort to
+    /// A Step Response at or below [`STEP_RESPONSE_KEEP_EFFORT`] is treated as a
+    /// high-friction floor and keeps the full breakaway effort; a Step Response at
+    /// or above [`STEP_RESPONSE_FULL_REDUCTION`] reduces the effort to
     /// [`STEP_SPEED_MIN`], linearly in between. Reductions apply immediately;
     /// recovery toward full effort advances halfway toward the target per
-    /// observed response so a single sticky sample does not jump the pulse back
+    /// observed response so a single sticky sample does not jump the step back
     /// to full aggressiveness.
     fn update_step_effort(&mut self, ratio: f32) {
-        let target = start_effort_for_slip_ratio(ratio);
+        let target = start_effort_for_step_response(ratio);
         if target < self.step_start_effort {
             self.step_start_effort = target;
         } else if target > self.step_start_effort {
@@ -831,17 +831,17 @@ impl Correction {
     }
 }
 
-/// Map a measured rest-delta-to-predicted-delta ratio to a start effort.
+/// Map a measured Step Response to a start effort.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn start_effort_for_slip_ratio(ratio: f32) -> u8 {
-    if !ratio.is_finite() || ratio <= SLIP_RATIO_KEEP_EFFORT {
+fn start_effort_for_step_response(response_ratio: f32) -> u8 {
+    if !response_ratio.is_finite() || response_ratio <= STEP_RESPONSE_KEEP_EFFORT {
         return STEP_SPEED_START;
     }
-    if ratio >= SLIP_RATIO_FULL_REDUCTION {
+    if response_ratio >= STEP_RESPONSE_FULL_REDUCTION {
         return STEP_SPEED_MIN;
     }
-    let span = SLIP_RATIO_FULL_REDUCTION - SLIP_RATIO_KEEP_EFFORT;
-    let fraction = (ratio - SLIP_RATIO_KEEP_EFFORT) / span;
+    let span = STEP_RESPONSE_FULL_REDUCTION - STEP_RESPONSE_KEEP_EFFORT;
+    let fraction = (response_ratio - STEP_RESPONSE_KEEP_EFFORT) / span;
     let range = f32::from(STEP_SPEED_START - STEP_SPEED_MIN);
     let rounded = (f32::from(STEP_SPEED_START) - fraction * range + 0.5) as u8;
     rounded.clamp(STEP_SPEED_MIN, STEP_SPEED_START)

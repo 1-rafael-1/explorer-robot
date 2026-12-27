@@ -83,15 +83,14 @@ impl ActionGuard {
 
 /// Execute one non-blocking model action.
 ///
-/// `motor_only` selects the motor-only `SetTracksMotorOnly` path (curve with
-/// Direction Speed Trim skipped) for the track commands this action emits. A
-/// `CorrectionStep` always routes to the dedicated trimmed correction-step
-/// command, never the motor-only path. `WaitUntil` and `Finished` are
-/// observation boundaries the caller handles; if either reaches this function it
-/// is ignored.
-pub(super) async fn execute_non_blocking(action: IntentAction, motor_only: bool) {
+/// `calibration` selects the calibration path for the track commands this action
+/// emits. A `CorrectionStep` always routes to the dedicated trimmed
+/// correction-step command, never the motor-only path. `WaitUntil` and
+/// `Finished` are observation boundaries the caller handles; if either reaches
+/// this function it is ignored.
+pub(super) async fn execute_non_blocking(action: IntentAction, calibration: types::DriveCalibrationPath) {
     match action {
-        IntentAction::SetTracks { left, right } => send_tracks(left, right, motor_only).await,
+        IntentAction::SetTracks { left, right } => send_tracks(left, right, calibration).await,
         IntentAction::CorrectionStep { left, right } => {
             send_track_command(
                 MotorCommand::CorrectionStep {
@@ -151,17 +150,16 @@ pub(super) fn adapter_failure(model: &Intent, reason: &'static str) -> IntentSte
 }
 
 /// Send a calibrated track command and publish the logical speeds.
-async fn send_tracks(left: i8, right: i8, motor_only: bool) {
-    let command = if motor_only {
-        MotorCommand::SetTracksMotorOnly {
+async fn send_tracks(left: i8, right: i8, calibration: types::DriveCalibrationPath) {
+    let command = match calibration {
+        types::DriveCalibrationPath::MotorOnly => MotorCommand::SetTracksMotorOnly {
             left_speed: left,
             right_speed: right,
-        }
-    } else {
-        MotorCommand::SetTracks {
+        },
+        types::DriveCalibrationPath::Trimmed => MotorCommand::SetTracks {
             left_speed: left,
             right_speed: right,
-        }
+        },
     };
     send_track_command(command, left, right).await;
 }

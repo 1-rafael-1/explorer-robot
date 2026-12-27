@@ -32,6 +32,8 @@
 use drive_core::Intent;
 use embassy_time::Instant;
 
+use super::types::DriveCalibrationPath;
+
 /// The drive intent currently being executed by the drive task.
 pub(super) enum ActiveIntent {
     /// An in-place or while-moving rotation towards a target angle.
@@ -49,8 +51,8 @@ pub(super) enum ActiveIntent {
         model: Intent,
         /// Whether this intent should emit a completion event when finished.
         completion_requested: bool,
-        /// Whether its `SetTracks` actions use the motor-only calibration path.
-        motor_only: bool,
+        /// Which calibration layers its track commands apply.
+        calibration: DriveCalibrationPath,
     },
     /// A continuous drive: a speed and heading held until interrupted.
     DriveContinuous {

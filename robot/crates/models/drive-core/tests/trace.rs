@@ -523,7 +523,7 @@ fn a_rest_delta_adaptation_moves_the_next_step_target() {
     // delta. A −14° rest is a 6° rest delta: the ratio 6/2.31 = 2.597 blends
     // the gain to 1.799, leaving a 1.776° shortfall, so the reversed step
     // targets −11.776° instead of the −10° final target; the same ratio is in
-    // the slip band and lowers the next step effort to 45%.
+    // the step-response band and lowers the next step effort to 45%.
     let far = next_correction_step_trace(-14.0);
     assert_eq!(far.correction_step, Some(1));
     assert_eq!(far.step_outcome, Some(StepOutcome::Running));
@@ -542,8 +542,9 @@ fn a_rest_delta_adaptation_moves_the_next_step_target() {
     assert_eq!(near.correction_effort, Some(55));
     assert_close(near.correction_step_target_yaw_deg.expect("a step target"), -10.076_712);
 
-    // A −11° rest is a 3.0° rest delta: the ratio 1.299 sits inside the slip
-    // band, giving a rounded 53% effort between the 55% start and 45% floor.
+    // A −11° rest is a 3.0° rest delta: the ratio 1.299 sits inside the
+    // step-response band, giving a rounded 53% effort between the 55% start and
+    // 45% floor.
     let middle = next_correction_step_trace(-11.0);
     assert_close(middle.correction_rest_delta_deg.expect("a rest delta"), 3.0);
     assert_eq!(middle.correction_effort, Some(53));

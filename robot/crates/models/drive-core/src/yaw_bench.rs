@@ -67,8 +67,8 @@ pub const STEP_DUTY: u8 = 60;
 /// How many times each direction repeats the short Correction Step.
 pub const STEP_REPEATS: u8 = 3;
 
-/// The short Correction Step pulse duration, in milliseconds.
-pub const STEP_PULSE_MS: u64 = 200;
+/// The short Correction Step duration, in milliseconds.
+pub const STEP_DURATION_MS: u64 = 200;
 
 /// The yaw displacement from the step start that counts as motion onset.
 pub const STEP_ONSET_DEG: f32 = 0.2;
@@ -97,7 +97,7 @@ pub const REST_DELTA_DEG: f32 = 0.2;
 pub const REST_HOLD_MS: u64 = 200;
 
 /// Maximum time to wait for braked rest during the routine, in milliseconds.
-pub const SETTLE_TIMEOUT_MS: u64 = 1_500;
+pub const REST_TIMEOUT_MS: u64 = 1_500;
 
 /// The total yaw drift allowed inside the stop hold window, in degrees.
 pub const STOP_DELTA_DEG: f32 = 0.2;
@@ -347,7 +347,7 @@ impl MotionOnsetTracker {
 
 /// Tracks yaw after a stop command until it rests inside a hold window.
 ///
-/// Rest is confirmed when the yaw stays within `settle_delta_deg` of a moving
+/// Rest is confirmed when the yaw stays within `rest_delta_deg` of a moving
 /// anchor for `hold_ms`. A sample that moves beyond the window resets the anchor
 /// and the last-movement time, so a coasting robot is not accepted as stopped
 /// early. The reported stop time is the last movement sample relative to the
@@ -360,7 +360,7 @@ pub struct StopTracker {
     /// Yaw at the stop command, in degrees.
     stop_yaw_deg: f32,
     /// Total yaw drift allowed inside the hold window, in degrees.
-    settle_delta_deg: f32,
+    rest_delta_deg: f32,
     /// Time the yaw must stay inside the window to confirm rest, in
     /// milliseconds.
     hold_ms: u64,
@@ -381,11 +381,11 @@ pub struct StopTracker {
 impl StopTracker {
     /// Start tracking a stop commanded at `stop_ms` from `stop_yaw_deg`.
     #[must_use]
-    pub const fn new(stop_ms: u64, stop_yaw_deg: f32, settle_delta_deg: f32, hold_ms: u64) -> Self {
+    pub const fn new(stop_ms: u64, stop_yaw_deg: f32, rest_delta_deg: f32, hold_ms: u64) -> Self {
         Self {
             stop_ms,
             stop_yaw_deg,
-            settle_delta_deg,
+            rest_delta_deg,
             hold_ms,
             anchor_yaw_deg: stop_yaw_deg,
             anchor_ms: stop_ms,
@@ -405,7 +405,7 @@ impl StopTracker {
             return false;
         }
         let drift = yaw_delta_deg(self.anchor_yaw_deg, sample.yaw_deg).abs();
-        if drift > self.settle_delta_deg {
+        if drift > self.rest_delta_deg {
             self.anchor_yaw_deg = sample.yaw_deg;
             self.anchor_ms = sample.timestamp_ms;
             self.last_move_ms = sample.timestamp_ms;

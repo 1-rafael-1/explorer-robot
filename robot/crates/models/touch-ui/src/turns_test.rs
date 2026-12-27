@@ -1,7 +1,7 @@
 //! The neutral Turns Test readout and Result Report formatting.
 //!
 //! The Turns Test task publishes one [`TurnsTestReadout`] while its countdown,
-//! eight 90° turns, settles and pause run, and one [`TurnsTestSummary`] when the
+//! eight 90° turns, braked rests and pause run, and one [`TurnsTestSummary`] when the
 //! run completes and the panel holds its Result Report. This module owns the
 //! labels, units, placeholders, derived sums and row formatting; the firmware
 //! only maps completion telemetry into these neutral values. No display string
@@ -17,7 +17,7 @@
 //! # Live readout
 //!
 //! [`TurnsTestReadout`] carries the current [`TurnsTestPhase`] (countdown, one of
-//! the eight 90° turns, its settle, the inter-block pause or the final settle)
+//! the eight 90° turns, its braked rest, the inter-block pause or the final braked rest)
 //! and its progress percentage through all eight turns. Left turns are steps 1–4
 //! and right turns are steps 5–8; step numbers in the row are 1-based.
 //!
@@ -29,7 +29,10 @@
 //! initial heading compares the first turn's anchored start yaw with the last
 //! turn's final yaw, normalised into (−180, 180].
 
-use crate::buffer::TextBuf;
+use crate::{
+    buffer::TextBuf,
+    format::{display_zero, finite, line, normalize_angle_deg, placeholder},
+};
 
 /// The number of rows the live Turns Test readout draws.
 pub const LIVE_ROWS: usize = 2;
@@ -79,15 +82,15 @@ pub enum TurnsTestPhase {
         /// Global turn number, 1 through 8.
         step: u8,
     },
-    /// The brake and settle after global turn `step`.
-    Settle {
+    /// The brake and braked rest after global turn `step`.
+    BrakedRest {
         /// Global turn number, 1 through 8.
         step: u8,
     },
     /// The five-second pause between the left and right blocks.
     Pause,
-    /// The one-second final settle after the last turn.
-    FinalSettle,
+    /// The one-second final braked rest after the last turn.
+    FinalBrakedRest,
 }
 
 impl TurnsTestPhase {
@@ -97,18 +100,18 @@ impl TurnsTestPhase {
         Self::Turn { step }
     }
 
-    /// A settle phase after global step `step` (1 through 8).
+    /// A braked rest phase after global step `step` (1 through 8).
     #[must_use]
-    pub const fn settle(step: u8) -> Self {
-        Self::Settle { step }
+    pub const fn braked_rest(step: u8) -> Self {
+        Self::BrakedRest { step }
     }
 
     /// The global turn number this phase names, or `None` for the fixed phases.
     #[must_use]
     pub const fn step(self) -> Option<u8> {
         match self {
-            Self::Turn { step } | Self::Settle { step } => Some(step),
-            Self::Countdown | Self::Pause | Self::FinalSettle => None,
+            Self::Turn { step } | Self::BrakedRest { step } => Some(step),
+            Self::Countdown | Self::Pause | Self::FinalBrakedRest => None,
         }
     }
 
@@ -116,7 +119,7 @@ impl TurnsTestPhase {
     #[must_use]
     pub const fn direction(self) -> Option<TurnsTestDirection> {
         match self {
-            Self::Turn { step } | Self::Settle { step } if step >= 1 && step <= TOTAL_TURNS => {
+            Self::Turn { step } | Self::BrakedRest { step } if step >= 1 && step <= TOTAL_TURNS => {
                 Some(if step <= TURNS_PER_BLOCK {
                     TurnsTestDirection::Left
                 } else {
@@ -134,10 +137,10 @@ impl TurnsTestPhase {
             Self::Countdown => "Countdown",
             Self::Turn { step } if step <= TURNS_PER_BLOCK => "Left 90 turn",
             Self::Turn { .. } => "Right 90 turn",
-            Self::Settle { step } if step <= TURNS_PER_BLOCK => "Left settle",
-            Self::Settle { .. } => "Right settle",
+            Self::BrakedRest { step } if step <= TURNS_PER_BLOCK => "Left braked rest",
+            Self::BrakedRest { .. } => "Right braked rest",
             Self::Pause => "Pause",
-            Self::FinalSettle => "Final settle",
+            Self::FinalBrakedRest => "Final braked rest",
         }
     }
 
@@ -146,12 +149,12 @@ impl TurnsTestPhase {
     pub const fn progress_percent(self) -> u8 {
         match self {
             Self::Countdown => 0,
-            Self::Turn { step } | Self::Settle { step } => {
+            Self::Turn { step } | Self::BrakedRest { step } => {
                 let clamped = if step > TOTAL_TURNS { TOTAL_TURNS } else { step };
                 ((clamped as u16 * 100) / TOTAL_TURNS as u16) as u8
             }
             Self::Pause => 50,
-            Self::FinalSettle => 100,
+            Self::FinalBrakedRest => 100,
         }
     }
 }
@@ -199,11 +202,11 @@ impl TurnsTestReadout {
                     let direction = if step <= TURNS_PER_BLOCK { "Left" } else { "Right" };
                     row.fill(format_args!("Step {step}/{TOTAL_TURNS}  {direction} 90 deg"));
                 }
-                TurnsTestPhase::Settle { step } => {
-                    row.fill(format_args!("Settle after step {step}/{TOTAL_TURNS}"));
+                TurnsTestPhase::BrakedRest { step } => {
+                    row.fill(format_args!("Braked rest after step {step}/{TOTAL_TURNS}"));
                 }
                 TurnsTestPhase::Pause => row.fill(format_args!("Pause 5 s")),
-                TurnsTestPhase::FinalSettle => row.fill(format_args!("Final settle")),
+                TurnsTestPhase::FinalBrakedRest => row.fill(format_args!("Final braked rest")),
             },
             (Some(phase), 1) => row.fill(format_args!("Progress  {}%", phase.progress_percent())),
             (None, 0) => row.fill(format_args!("Step  --")),
@@ -472,31 +475,6 @@ impl TurnsTestSummary {
     }
 }
 
-/// A finite value, or `None` when it is absent or not a usable number.
-const fn finite(value: Option<f32>) -> Option<f32> {
-    match value {
-        Some(number) if number.is_finite() => Some(number),
-        _ => None,
-    }
-}
-
-/// Normalise an angle in degrees into (−180, 180].
-fn normalize_angle_deg(degrees: f32) -> f32 {
-    let mut normalized = degrees % 360.0;
-    if normalized > 180.0 {
-        normalized -= 360.0;
-    } else if normalized <= -180.0 {
-        normalized += 360.0;
-    }
-    if normalized == 0.0 { 0.0 } else { normalized }
-}
-
-/// Collapse values that round to zero at one decimal place into positive zero,
-/// so a tiny negative residual never prints as `-0.0`.
-fn display_zero(value: f32) -> f32 {
-    if value.abs() < 0.05 { 0.0 } else { value }
-}
-
 /// Format an angle in degrees with one decimal, or `--` when absent.
 fn deg(value: Option<f32>) -> TextBuf {
     finite(value).map(display_zero).map_or_else(placeholder, |value| {
@@ -549,16 +527,4 @@ fn seconds(duration_ms: Option<u64>) -> TextBuf {
         cell.fill(format_args!("{seconds:.1}s"));
         cell
     })
-}
-
-/// Format `args` into a row cell.
-fn line(args: core::fmt::Arguments<'_>) -> TextBuf {
-    let mut row = TextBuf::new();
-    row.fill(args);
-    row
-}
-
-/// The placeholder for a value that is not known.
-fn placeholder() -> TextBuf {
-    line(format_args!("--"))
 }

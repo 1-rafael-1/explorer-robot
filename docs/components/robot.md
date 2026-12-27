@@ -76,7 +76,7 @@ tick in the documented lock order: the power accessor first, then
 boot, LiDAR and rangefinder leaves. No lock is held across an await. It maps the
 compiled stamp and the retained link snapshot, drops the Bridge identity when it
 is absent or stale, and reads the link-protocol version from the compiled
-constants (`2.2`).
+constants (`2.3`).
 
 **The `BootInfo` leaf.** `system/state/boot.rs` reads the `POWMAN` reset-cause
 flags once at startup into a compact flag bag (power-on, brown-out, glitch,
@@ -169,7 +169,7 @@ A cold cache compiles the whole workspace; a warm cache compiles only what
 changed. Either way the last line is the invariant:
 
 ```text
-   Compiling link-protocol v2.0.0 (...)
+   Compiling link-protocol v2.3.0 (...)
    Compiling link-core v0.1.0 (...)
     Finished `release` profile [optimized + debuginfo] target(s) in 0.61s
 ```
@@ -281,10 +281,10 @@ cargo run -p explorer-robot --release --features telemetry_logs
 Turns Test also carries the telemetry-gated DMP lifecycle A/B. The baseline
 `--features telemetry_logs` build stops and restarts the DMP between turns;
 `--features telemetry_logs_dmp_continuous` holds one stream across all turns,
-settles and the inter-block pause. The captures identify the arm with
+braked rests and the inter-block pause. The captures identify the arm with
 `turns: dmp_ab mode=...` (plus build identity and start time), log fresh-start
 transient and stable yaw with `imu: fresh_start`, and log per-phase zero-motion
-yaw under `turns: settle_yaw`. Default builds keep the per-turn lifecycle and
+yaw under `turns: rest_yaw`. Default builds keep the per-turn lifecycle and
 emit none of these logs; cold-start DMP Settling is unchanged.
 
 ### Recovery

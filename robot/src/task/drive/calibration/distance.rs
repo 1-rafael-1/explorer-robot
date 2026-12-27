@@ -47,7 +47,8 @@ use crate::{
     task::{
         drive::{
             CompletionStatus, CompletionTelemetry, DriveAction, DriveCommand, DriveDirection, DriveDistanceKind,
-            DriveQueueBuilder, DriveQueueCompletion, send_drive_command, types::DriveQueueBuildError,
+            DriveQueueBuilder, DriveQueueCompletion, send_drive_command,
+            types::{DriveCalibrationPath, DriveQueueBuildError},
         },
         io::flash_storage,
         procedure::Claim,
@@ -403,7 +404,7 @@ fn build_drive_queue(direction: DriveDirection) -> Result<DriveQueueBuilder, Dri
         },
         direction,
         speed: DRIVE_SPEED,
-        motor_only: true,
+        calibration: DriveCalibrationPath::MotorOnly,
     }))?;
     Ok(queue)
 }

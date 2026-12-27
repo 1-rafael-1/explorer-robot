@@ -13,7 +13,7 @@ repository = "https://github.com/1-rafael-1/explorer-robot"
 # Turning it on also compiles `drive-core`'s decision trace so the adapter can log it.
 telemetry_logs = ["drive-core/trace"]
 # Turns Test DMP A/B experiment: with `telemetry_logs`, hold one DMP stream
-# running across all turns, settles and the inter-block pause instead of
+# running across all turns, braked rests and the inter-block pause instead of
 # stopping and restarting per turn. Off by default; default and plain
 # `telemetry_logs` builds keep the per-turn stop/start baseline.
 telemetry_logs_dmp_continuous = ["telemetry_logs"]

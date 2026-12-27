@@ -10,6 +10,7 @@
 use crate::{
     basic_motor::{Direction, SummaryStatus},
     buffer::TextBuf,
+    format::{line, placeholder},
 };
 
 /// The number of rows the Distance Calibration Result Report draws.
@@ -107,29 +108,8 @@ impl DistanceCalibrationResult {
                 });
                 line(format_args!("Counts/rev  {}", per_rev.as_str()))
             }
-            5 => self.status.map_or_else(placeholder, status_line),
+            5 => self.status.map_or_else(placeholder, SummaryStatus::line),
             _ => TextBuf::new(),
         }
     }
-}
-
-/// The saved/not-saved status line, matching the Motor Calibration footer.
-fn status_line(status: SummaryStatus) -> TextBuf {
-    match status {
-        SummaryStatus::Saved => line(format_args!("Saved")),
-        SummaryStatus::NotSaved(reason) => line(format_args!("Not saved: {reason}")),
-        SummaryStatus::Unconfirmed(reason) => line(format_args!("Unconfirmed: {reason}")),
-    }
-}
-
-/// Format `args` into a row cell.
-fn line(args: core::fmt::Arguments<'_>) -> TextBuf {
-    let mut row = TextBuf::new();
-    row.fill(args);
-    row
-}
-
-/// The placeholder for a value that is not known.
-fn placeholder() -> TextBuf {
-    line(format_args!("--"))
 }

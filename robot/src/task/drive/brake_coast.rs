@@ -19,6 +19,7 @@ use crate::task::drive::{
     adapter::{self, ActionGuard, IntentPoll},
     sensors::{control as lifecycle, data as feedback},
     state::ActiveIntent,
+    types::DriveCalibrationPath,
 };
 
 /// Encoder sampling interval while a brake/coast settle is in progress.
@@ -104,7 +105,7 @@ async fn run_model_poll(model: &mut Intent, watch_encoder: bool, label: &'static
                 return IntentPoll::Step(adapter::terminal(model, OUTCOME_MISSING_LABEL));
             }
             action => {
-                adapter::execute_non_blocking(action, false).await;
+                adapter::execute_non_blocking(action, DriveCalibrationPath::Trimmed).await;
                 if !guard.record() {
                     return IntentPoll::Step(adapter::adapter_failure(model, ACTION_LOOP_LABEL));
                 }

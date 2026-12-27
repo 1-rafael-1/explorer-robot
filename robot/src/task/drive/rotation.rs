@@ -33,6 +33,7 @@ use crate::{
                 control as lifecycle,
                 data::{self as feedback, IMU_FEEDBACK_CHANNEL},
             },
+            types::DriveCalibrationPath,
         },
         motor_driver::{self, MotorCommand},
         sensors::imu::ImuMeasurement,
@@ -169,7 +170,7 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
                 return IntentPoll::Step(adapter::terminal(model, DriveFault::RotationTimeout.label()));
             }
             action => {
-                adapter::execute_non_blocking(action, false).await;
+                adapter::execute_non_blocking(action, DriveCalibrationPath::Trimmed).await;
                 if !guard.record() {
                     defmt::error!(
                         "rotate_exact: more than {} non-blocking actions per observation",

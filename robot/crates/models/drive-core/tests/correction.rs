@@ -191,7 +191,7 @@ fn assert_failed(
 
 /// The non-zero track commands: the turn ramps (`SetTracks`) and the Correction
 /// Steps (`CorrectionStep`).
-fn pulses(actions: &[IntentAction]) -> Vec<(i8, i8)> {
+fn track_commands(actions: &[IntentAction]) -> Vec<(i8, i8)> {
     actions
         .iter()
         .filter_map(|action| match action {
@@ -283,7 +283,7 @@ fn convergence_at_braked_rest_finishes_without_a_step() {
 }
 
 #[test]
-fn a_move_during_the_braked_rest_window_restarts_the_settle() {
+fn a_move_during_the_braked_rest_window_restarts_the_rest() {
     // The rest anchor starts at −9.5° at 1 080, but the 1 180 sample moves to
     // −9.8° and restarts the window. Only 1 340 confirms 150 ms at that yaw,
     // where the intent finishes at the resting yaw.
@@ -500,7 +500,7 @@ fn a_stalled_step_fails_at_the_effort_bound() {
     let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
 
     assert_eq!(
-        pulses(&actions),
+        track_commands(&actions),
         vec![(60, -60), (55, -55), (65, -65), (75, -75), (80, -80)]
     );
     assert_eq!(finished_at, 2_640);
@@ -620,7 +620,7 @@ fn the_overall_turn_timeout_bounds_the_correction_phase() {
     let (actions, finished_at) = run(&mut intent, START_MS, sampled(&samples));
 
     assert_eq!(
-        pulses(&actions),
+        track_commands(&actions),
         vec![
             (60, -60),
             (55, -55),
@@ -670,7 +670,7 @@ fn steps_approach_from_one_side_and_reverse_only_after_overshoot() {
 fn rest_delta_adaptation_changes_the_next_step_trigger() {
     // Both runs take the same first step and end it at −8.84° on Predicted Rest.
     // Run A rests at −14° (6° rest delta): the gain blends to 1.799 with a
-    // 1.776° shortfall, and the slip response ratio 2.597 drops the next step
+    // 1.776° shortfall, and the Step Response ratio 2.597 drops the next step
     // effort to 45%. Run B rests at −16° (8° rest delta): ratio 3.463 blends
     // the gain to 2.232 with a 3.311° shortfall, also dropping to 45%. Both
     // reversed steps end on their first 1 500 sample and rest at −10°.
@@ -730,7 +730,7 @@ fn rest_delta_adaptation_changes_the_next_step_trigger() {
 }
 
 #[test]
-fn a_slippery_step_lowers_the_effort_and_a_stall_retries_upward_from_it() {
+fn a_skidding_step_lowers_the_effort_and_a_stall_retries_upward_from_it() {
     // The first step skids to −14° (ratio 2.597), lowering the next step's
     // start effort to 45%. That reversed step sees no motion, stalls, and its
     // retry adds the usual 10 points from 45% instead of restarting at 55%.

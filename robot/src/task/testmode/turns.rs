@@ -8,14 +8,14 @@
 //! 1. Load calibration from flash (if available)
 //! 2. Count down five seconds
 //! 3. Four separate 90° left (counter-clockwise) turns at speed 80, each followed
-//!    by a Brake plus 500 ms Idle settle
+//!    by a Brake plus 500 ms Idle Braked Rest
 //! 4. Pause five seconds
 //! 5. Four separate 90° right (clockwise) turns at speed 80, each followed by the
-//!    same Brake plus 500 ms Idle settle
-//! 6. Settle for one second
+//!    same Brake plus 500 ms Idle Braked Rest
+//! 6. Final Braked Rest for one second
 //!
 //! Each 90° turn is its own queue, so its completion telemetry is the queue's
-//! last step, and the settle is a separate queue, so Stop can cancel it. The
+//! last step, and the braked rest is a separate queue, so Stop can cancel it. The
 //! running screen follows the current 90° step and progress from the panel-only
 //! readout leaf. On success the task maps all eight turns into the neutral
 //! [`touch_ui::TurnsTestSummary`] and publishes it before completing; the Result
@@ -25,10 +25,10 @@
 //! and test phase transitions stay behind `telemetry_logs`.
 //!
 //! Under `telemetry_logs`, the rotation IMU is held streaming across each turn
-//! into its Brake/Idle settle so the same DMP session observes the settle and
-//! resting yaw. The baseline stops the stream between turns so the normal
+//! into its Brake/Idle braked rest so the same DMP session observes the braked
+//! rest and resting yaw. The baseline stops the stream between turns so the normal
 //! stop/restart boundary remains observable; `telemetry_logs_dmp_continuous`
-//! keeps one DMP stream running across all turns, settles and the inter-block
+//! keeps one DMP stream running across all turns, braked rests and the inter-block
 //! pause for the continuous-stream A/B arm. A mode/build metadata line and
 //! per-phase yaw samples separate the two arms. Default builds have no hold,
 //! sampling or new logs, and cold-start DMP Settling stays on the drive
@@ -48,7 +48,7 @@ use touch_ui::{
     turns_test::TURNS_PER_BLOCK,
 };
 
-use super::submit;
+use super::{build_braked_rest, submit};
 #[cfg(feature = "telemetry_logs")]
 use crate::{
     build_identity,
@@ -84,16 +84,16 @@ const TURN_SPEED: u8 = 80;
 /// Countdown before the first turn, in milliseconds.
 const COUNTDOWN_MS: u64 = 5_000;
 
-/// Settle time after each turn's brake, in milliseconds.
-const SETTLE_MS: u64 = 500;
+/// Braked rest time after each turn's brake, in milliseconds.
+const BRAKED_REST_MS: u64 = 500;
 
 /// Pause between the left and right blocks, in milliseconds.
 const PAUSE_MS: u64 = 5_000;
 
-/// Final settle after the last turn, in milliseconds.
-const FINAL_SETTLE_MS: u64 = 1_000;
+/// Final braked rest after the last turn, in milliseconds.
+const FINAL_BRAKED_REST_MS: u64 = 1_000;
 
-/// Interval between settle-yaw observation logs under `telemetry_logs`.
+/// Interval between rest-yaw observation logs under `telemetry_logs`.
 #[cfg(feature = "telemetry_logs")]
 const YAW_LOG_INTERVAL_MS: u64 = 50;
 
@@ -110,11 +110,11 @@ const DMP_STREAM_MODE: &str = "per_turn";
 
 /// How the Turns Test run ended.
 enum TurnsTestOutcome {
-    /// All eight turns, their settles, the pause and the final settle ran.
+    /// All eight turns, their braked rests, the pause and the final braked rest ran.
     Complete(TurnsTestSummary),
-    /// The operator stopped during the countdown, a turn, a settle or the pause.
+    /// The operator stopped during the countdown, a turn, a braked rest or the pause.
     Stopped,
-    /// A turn or settle failed with the reason to show the operator.
+    /// A turn or braked rest failed with the reason to show the operator.
     Failed(&'static str),
 }
 
@@ -217,22 +217,22 @@ async fn run_turns_test(claim: &Claim) -> TurnsTestOutcome {
         summary = summary.with_right_step(usize::from(index), result);
     }
 
-    enter_phase(claim, TurnsTestPhase::FinalSettle).await;
+    enter_phase(claim, TurnsTestPhase::FinalBrakedRest).await;
     #[cfg(feature = "telemetry_logs")]
-    let stopped = wait_with_yaw_log(claim, FINAL_SETTLE_MS, "final_settle", "final_resting").await;
+    let stopped = wait_with_yaw_log(claim, FINAL_BRAKED_REST_MS, "final_braked_rest", "final_resting").await;
     #[cfg(not(feature = "telemetry_logs"))]
-    let stopped = claim.wait_or_stop(FINAL_SETTLE_MS).await;
+    let stopped = claim.wait_or_stop(FINAL_BRAKED_REST_MS).await;
     if stopped {
         return TurnsTestOutcome::Stopped;
     }
     TurnsTestOutcome::Complete(summary)
 }
 
-/// Run one 90° turn and its brake/settle queue.
+/// Run one 90° turn and its brake/braked-rest queue.
 ///
 /// The turn is its own queue so its completion carries that turn's telemetry;
-/// the settle is a separate queue so Stop can cancel it. A failed or cancelled
-/// completion returns the matching outcome instead of running the settle.
+/// the braked rest is a separate queue so Stop can cancel it. A failed or cancelled
+/// completion returns the matching outcome instead of running the braked rest.
 async fn run_turn(
     claim: &Claim,
     direction: RotationDirection,
@@ -259,12 +259,12 @@ async fn run_turn(
         return Err(TurnsTestOutcome::Stopped);
     }
 
-    enter_phase(claim, TurnsTestPhase::settle(step)).await;
-    let settle = match submit_settle(step, build_settle(), result.final_yaw_deg).await {
+    enter_phase(claim, TurnsTestPhase::braked_rest(step)).await;
+    let braked_rest = match submit_braked_rest(step, build_braked_rest(BRAKED_REST_MS), result.final_yaw_deg).await {
         Ok(completion) => completion,
         Err(reason) => return Err(TurnsTestOutcome::Failed(reason)),
     };
-    match settle.status {
+    match braked_rest.status {
         CompletionStatus::Success => {}
         CompletionStatus::Cancelled => return Err(TurnsTestOutcome::Stopped),
         CompletionStatus::Failed(reason) => return Err(TurnsTestOutcome::Failed(reason)),
@@ -274,7 +274,7 @@ async fn run_turn(
     }
     // Baseline stops between turns so the next turn sees the normal DMP
     // stop/restart boundary. The continuous A/B arm keeps one stream running
-    // through the pause and final settle; the final baseline turn does too.
+    // through the pause and final braked rest; the final baseline turn does too.
     #[cfg(all(feature = "telemetry_logs", not(feature = "telemetry_logs_dmp_continuous")))]
     if step < TURNS_PER_BLOCK * 2 {
         stop_yaw_stream().await;
@@ -308,23 +308,16 @@ fn build_turn_queue(direction: RotationDirection) -> Result<DriveQueueBuilder, D
     Ok(queue)
 }
 
-/// Build the settle queue: brake, then idle for the settle time.
-fn build_settle() -> Result<DriveQueueBuilder, DriveQueueBuildError> {
-    let mut queue = DriveQueueBuilder::new();
-    queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::Brake))?;
-    queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::Idle { duration_ms: SETTLE_MS }))?;
-    Ok(queue)
-}
-
-/// Submit the settle queue, logging settle and resting yaw under `telemetry_logs`.
-async fn submit_settle(
+/// Submit the braked rest queue, logging braked rest and resting yaw under
+/// `telemetry_logs`.
+async fn submit_braked_rest(
     step: u8,
     queue: Result<DriveQueueBuilder, DriveQueueBuildError>,
     final_yaw_deg: Option<f32>,
 ) -> Result<DriveQueueCompletion, &'static str> {
     #[cfg(feature = "telemetry_logs")]
     {
-        submit_settle_with_yaw_log(step, queue, final_yaw_deg).await
+        submit_braked_rest_with_yaw_log(step, queue, final_yaw_deg).await
     }
     #[cfg(not(feature = "telemetry_logs"))]
     {
@@ -419,18 +412,18 @@ fn report_turn(step_index: u8, completion: &DriveQueueCompletion) -> TurnsTestSt
     result
 }
 
-/// Submit the settle queue while observing the IMU yaw at a fixed cadence.
+/// Submit the braked rest queue while observing the IMU yaw at a fixed cadence.
 #[cfg(feature = "telemetry_logs")]
-async fn submit_settle_with_yaw_log(
+async fn submit_braked_rest_with_yaw_log(
     step: u8,
     queue: Result<DriveQueueBuilder, DriveQueueBuildError>,
     final_yaw_deg: Option<f32>,
 ) -> Result<DriveQueueCompletion, &'static str> {
-    log_turn_settle_yaw(step, "settle", Instant::now().as_millis(), latest_yaw().await);
-    let mut settle = core::pin::pin!(submit(queue));
+    log_turn_rest_yaw(step, "braked_rest", Instant::now().as_millis(), latest_yaw().await);
+    let mut braked_rest = core::pin::pin!(submit(queue));
     loop {
         match select(
-            settle.as_mut(),
+            braked_rest.as_mut(),
             Timer::after(Duration::from_millis(YAW_LOG_INTERVAL_MS)),
         )
         .await
@@ -442,7 +435,7 @@ async fn submit_settle_with_yaw_log(
             }
             Either::Second(()) => {
                 let yaw = latest_yaw().await;
-                log_turn_settle_yaw(step, "settle", Instant::now().as_millis(), yaw);
+                log_turn_rest_yaw(step, "braked_rest", Instant::now().as_millis(), yaw);
             }
         }
     }
@@ -494,12 +487,12 @@ fn normalize_yaw_delta(deg: f32) -> f32 {
     }
 }
 
-/// Log one per-turn settle yaw sample.
+/// Log one per-turn rest yaw sample.
 #[cfg(feature = "telemetry_logs")]
-fn log_turn_settle_yaw(step: u8, phase: &'static str, now_ms: u64, yaw: Option<(f32, u64)>) {
+fn log_turn_rest_yaw(step: u8, phase: &'static str, now_ms: u64, yaw: Option<(f32, u64)>) {
     let (yaw_deg, sample_ms) = yaw_fields(yaw);
     info!(
-        "turns: settle_yaw step={=u8} phase={=str} now_ms={=u64} yaw={=?} sample_ms={=?}",
+        "turns: rest_yaw step={=u8} phase={=str} now_ms={=u64} yaw={=?} sample_ms={=?}",
         step, phase, now_ms, yaw_deg, sample_ms
     );
 }
@@ -513,7 +506,7 @@ fn log_turn_resting_yaw(step: u8, now_ms: u64, yaw: Option<(f32, u64)>, final_ya
         _ => None,
     };
     info!(
-        "turns: settle_yaw step={=u8} phase=resting now_ms={=u64} yaw={=?} sample_ms={=?} final_yaw={=?} delta_deg={=?}",
+        "turns: rest_yaw step={=u8} phase=resting now_ms={=u64} yaw={=?} sample_ms={=?} final_yaw={=?} delta_deg={=?}",
         step, now_ms, yaw_deg, sample_ms, final_yaw_deg, delta_deg
     );
 }
@@ -558,7 +551,7 @@ async fn wait_with_yaw_log(claim: &Claim, duration_ms: u64, phase: &'static str,
 fn log_phase_yaw(phase: &'static str, now_ms: u64, yaw: Option<(f32, u64)>) {
     let (yaw_deg, sample_ms) = yaw_fields(yaw);
     info!(
-        "turns: settle_yaw phase={=str} now_ms={=u64} yaw={=?} sample_ms={=?}",
+        "turns: rest_yaw phase={=str} now_ms={=u64} yaw={=?} sample_ms={=?}",
         phase, now_ms, yaw_deg, sample_ms
     );
 }

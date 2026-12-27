@@ -722,7 +722,7 @@ fn an_overshoot_in_the_main_phase_brakes_without_reversing() {
     );
     assert_eq!(tick(&mut intent, 1_040, -15.0), IntentAction::BrakeAll);
 
-    // The scripted braked rest settles at −10.2°, inside tolerance.
+    // The scripted braked rest comes to rest at −10.2°, inside tolerance.
     assert_eq!(
         intent.step(&observation(1_040, None)).action,
         IntentAction::WaitUntil { deadline_ms: 1_090 }

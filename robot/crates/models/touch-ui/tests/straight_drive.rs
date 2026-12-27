@@ -240,9 +240,9 @@ fn a_straight_drive_live_readout_shows_the_current_phase_and_progress() {
     for (phase, label, progress) in [
         (StraightDrivePhase::Countdown, "Countdown", 0),
         (StraightDrivePhase::Forward, "Forward 150 cm", 20),
-        (StraightDrivePhase::SettleForward, "Settle after forward", 40),
+        (StraightDrivePhase::BrakedRestForward, "Braked rest after forward", 40),
         (StraightDrivePhase::Reverse, "Reverse 150 cm", 60),
-        (StraightDrivePhase::SettleReverse, "Settle after reverse", 80),
+        (StraightDrivePhase::BrakedRestReverse, "Braked rest after reverse", 80),
         (StraightDrivePhase::Coast, "Coasting", 100),
     ] {
         let readout = StraightDriveReadout::with_phase(phase);

@@ -1110,7 +1110,7 @@ fn sample_system_info() -> SystemInfo {
             build_unix: 1_731_239_999,
         }),
         protocol_major: 2,
-        protocol_minor: 2,
+        protocol_minor: 3,
         motor_calibration: CalibrationStatus::Loaded,
         distance_calibration: CalibrationStatus::Loaded,
         dmp_calibration: CalibrationStatus::Loaded,
@@ -1168,7 +1168,7 @@ fn firmware_page_names_both_builds() {
             ("Robot commit".to_owned(), "a1b2c3d4".to_owned()),
             ("Robot state".to_owned(), "dirty".to_owned()),
             ("Robot built".to_owned(), "1731234567".to_owned()),
-            ("Link ver".to_owned(), "2.2".to_owned()),
+            ("Link ver".to_owned(), "2.3".to_owned()),
             ("Bridge ver".to_owned(), "4.5.6".to_owned()),
             ("Bridge commit".to_owned(), "deadbeef".to_owned()),
             ("Bridge state".to_owned(), "clean".to_owned()),
@@ -1330,7 +1330,7 @@ fn runtime_page_names_the_running_build() {
             ("Reset cause".to_owned(), "Watchdog".to_owned()),
             ("Version".to_owned(), "1.2.3".to_owned()),
             ("Commit".to_owned(), "a1b2c3d4".to_owned()),
-            ("Link ver".to_owned(), "2.2".to_owned()),
+            ("Link ver".to_owned(), "2.3".to_owned()),
         ]
     );
 }
