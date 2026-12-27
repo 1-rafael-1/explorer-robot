@@ -117,6 +117,30 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: rotate_correction_exhausted,
     },
     Scenario {
+        name: "rotate_correction_stall_retry",
+        run: rotate_correction_stall_retry,
+    },
+    Scenario {
+        name: "rotate_correction_overshoot_tolerance",
+        run: rotate_correction_overshoot_tolerance,
+    },
+    Scenario {
+        name: "rotate_correction_adaptation",
+        run: rotate_correction_adaptation,
+    },
+    Scenario {
+        name: "rotate_correction_iteration_exhausted",
+        run: rotate_correction_iteration_exhausted,
+    },
+    Scenario {
+        name: "rotate_correction_step_timeout",
+        run: rotate_correction_step_timeout,
+    },
+    Scenario {
+        name: "rotate_correction_turn_timeout",
+        run: rotate_correction_turn_timeout,
+    },
+    Scenario {
         name: "distance_straight_forward",
         run: distance_straight_forward,
     },
@@ -1258,7 +1282,7 @@ fn rotate_correction_after_settle() -> Result<(), &'static str> {
     expect_completed(&run, -9.8, -0.2, 340)
 }
 
-/// A low-rate step does not end on Predicted Rest before motion onset.
+/// A low-rate step stalls instead of ending on Predicted Rest, then its 70 % retry converges.
 fn rotate_correction_motion_onset() -> Result<(), &'static str> {
     const SAMPLES: &[(u64, f32)] = &[
         (1_020, 0.0),
@@ -1266,7 +1290,8 @@ fn rotate_correction_motion_onset() -> Result<(), &'static str> {
         (1_060, -9.0),
         (1_260, -9.3),
         (1_280, -9.55),
-        (1_660, -9.8),
+        (1_600, -9.97),
+        (1_620, -10.0),
     ];
     let run = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(SAMPLES))?;
 
@@ -1285,11 +1310,11 @@ fn rotate_correction_motion_onset() -> Result<(), &'static str> {
             correction_step(60, -60),
         ],
     )?;
-    if run.end_ms != 1_845 {
+    if run.end_ms != 1_810 {
         return Err("unexpected motion-onset end time");
     }
-    expect_pulses(&run, &[(47, -47), (60, -60)])?;
-    expect_completed(&run, -9.8, -0.2, 845)
+    expect_pulses(&run, &[(47, -47), (60, -60), (70, -70)])?;
+    expect_completed(&run, -10.0, 0.0, 810)
 }
 
 /// A sign flip after the rest check reverses the next Correction Step.
@@ -1310,16 +1335,175 @@ fn rotate_correction_sign_flip() -> Result<(), &'static str> {
     expect_completed(&run, -10.1, 0.1, 460)
 }
 
-/// Fifteen fixed-effort failed steps exhaust the correction.
+/// The bounded 60/70/80 % stalled-step ladder fails the correction.
 fn rotate_correction_exhausted() -> Result<(), &'static str> {
     const SAMPLES: &[(u64, f32)] = &[(1_020, 0.0), (1_040, -90.0), (1_060, -80.0)];
     let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, sampled_table(SAMPLES))?;
 
-    expect_pulses(&run, &[(60, -60); 16])?;
-    if run.end_ms != 10_315 {
+    expect_pulses(&run, &[(60, -60), (60, -60), (70, -70), (80, -80)])?;
+    if run.end_ms != 2_290 {
         return Err("unexpected exhaustion end time");
     }
-    expect_failed(&run, DriveFault::CorrectionExhausted, -80.0, -10.0, 9_315)
+    expect_failed(&run, DriveFault::CorrectionExhausted, -80.0, -10.0, 1_290)
+}
+
+/// A stalled 60 % step retries at 70 % and converges.
+fn rotate_correction_stall_retry() -> Result<(), &'static str> {
+    const SAMPLES: &[(u64, f32)] = &[
+        (1_020, 0.0),
+        (1_040, -2.0),
+        (1_060, -8.0),
+        (1_600, -8.5),
+        (1_620, -10.0),
+    ];
+    let run = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(SAMPLES))?;
+
+    expect_pulses(&run, &[(47, -47), (60, -60), (70, -70)])?;
+    if run.end_ms != 1_810 {
+        return Err("unexpected stalled-retry end time");
+    }
+    expect_completed(&run, -10.0, 0.0, 810)
+}
+
+/// An overshoot that ends within tolerance still completes at Braked Rest.
+fn rotate_correction_overshoot_tolerance() -> Result<(), &'static str> {
+    const SAMPLES: &[(u64, f32)] = &[(1_020, 0.0), (1_040, -2.0), (1_060, -8.0), (1_260, -10.3)];
+    let run = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(SAMPLES))?;
+
+    expect_actions(
+        &run,
+        &[
+            set_tracks(0, 0),
+            wait(1_020),
+            set_tracks(47, -47),
+            wait(1_040),
+            IntentAction::BrakeAll,
+            wait(1_090),
+            wait(1_140),
+            wait(1_190),
+            wait(1_240),
+            correction_step(60, -60),
+            wait(1_245),
+            wait(1_250),
+            wait(1_255),
+            wait(1_260),
+            IntentAction::BrakeAll,
+            wait(1_310),
+            wait(1_360),
+            wait(1_410),
+            wait(1_460),
+            FINISHED,
+        ],
+    )?;
+    expect_pulses(&run, &[(47, -47), (60, -60)])?;
+    expect_completed(&run, -10.3, 0.3, 460)
+}
+
+/// A larger observed rest delta shortens the next step's trigger.
+fn rotate_correction_adaptation() -> Result<(), &'static str> {
+    let samples_a: &[(u64, f32)] = &[
+        (1_020, 0.0),
+        (1_040, -2.0),
+        (1_060, -8.0),
+        (1_260, -8.42),
+        (1_280, -8.84),
+        (1_330, -14.0),
+        (1_500, -13.59),
+        (1_510, -10.0),
+    ];
+    let run_a = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(samples_a))?;
+    expect_pulses(&run_a, &[(47, -47), (60, -60), (-60, 60)])?;
+    if run_a.end_ms != 1_700 {
+        return Err("unexpected run-A adaptation end time");
+    }
+    expect_completed(&run_a, -10.0, 0.0, 700)?;
+
+    let samples_b: &[(u64, f32)] = &[
+        (1_020, 0.0),
+        (1_040, -2.0),
+        (1_060, -8.0),
+        (1_260, -8.42),
+        (1_280, -8.84),
+        (1_330, -16.0),
+        (1_500, -15.59),
+        (1_520, -15.18),
+        (1_530, -10.0),
+    ];
+    let run_b = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(samples_b))?;
+    expect_pulses(&run_b, &[(47, -47), (60, -60), (-60, 60)])?;
+    if run_b.end_ms != 1_720 {
+        return Err("unexpected run-B adaptation end time");
+    }
+    expect_completed(&run_b, -10.0, 0.0, 720)
+}
+
+/// Fifteen alternating overshoot steps exhaust the correction iteration budget.
+fn rotate_correction_iteration_exhausted() -> Result<(), &'static str> {
+    let mut samples: Vec<(u64, f32), 32> = Vec::new();
+    samples
+        .extend_from_slice(&[(1_020, 0.0), (1_040, -2.0), (1_060, -8.0)])
+        .map_err(|_| "sample table overflow")?;
+    for index in 0..15_u64 {
+        let yaw_deg = if index % 2 == 0 { -11.0 } else { -9.0 };
+        samples
+            .push((1_260 + 220 * index, yaw_deg))
+            .map_err(|_| "sample table overflow")?;
+    }
+    let run = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(&samples))?;
+
+    let mut expected = [(0_i8, 0_i8); 16];
+    expected[0] = (47, -47);
+    for (index, pulse) in expected[1..].iter_mut().enumerate() {
+        *pulse = if index % 2 == 0 { (60, -60) } else { (-60, 60) };
+    }
+    expect_pulses(&run, &expected)?;
+    if run.end_ms != 4_540 {
+        return Err("unexpected iteration-exhaustion end time");
+    }
+    expect_failed(&run, DriveFault::CorrectionExhausted, -11.0, 1.0, 3_540)
+}
+
+/// A Correction Step that breaks away but misses Predicted Rest times out at 400 ms.
+fn rotate_correction_step_timeout() -> Result<(), &'static str> {
+    let mut samples: Vec<(u64, f32), 32> = Vec::new();
+    samples
+        .extend_from_slice(&[(1_020, 0.0), (1_040, -90.0), (1_060, -80.0)])
+        .map_err(|_| "sample table overflow")?;
+    for step in 1..=20_u16 {
+        let yaw_deg = -80.0 - 0.41 * f32::from(step);
+        samples
+            .push((1_260 + 20 * u64::from(step - 1), yaw_deg))
+            .map_err(|_| "sample table overflow")?;
+    }
+    samples.push((1_660, -89.8)).map_err(|_| "sample table overflow")?;
+    let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, sampled_table(&samples))?;
+
+    expect_pulses(&run, &[(60, -60), (60, -60)])?;
+    if run.end_ms != 1_845 {
+        return Err("unexpected step-timeout end time");
+    }
+    expect_completed(&run, -89.8, -0.2, 845)
+}
+
+/// The overall 8 s turn timeout bounds a correcting turn.
+fn rotate_correction_turn_timeout() -> Result<(), &'static str> {
+    let mut samples: Vec<(u64, f32), 32> = Vec::new();
+    samples
+        .extend_from_slice(&[(1_020, 0.0), (1_040, -90.0), (1_060, -80.0)])
+        .map_err(|_| "sample table overflow")?;
+    for index in 0..14_u16 {
+        let yaw_deg = -80.0 - 0.5 * f32::from(index + 1);
+        samples
+            .push((1_260 + 605 * u64::from(index), yaw_deg))
+            .map_err(|_| "sample table overflow")?;
+    }
+    let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, sampled_table(&samples))?;
+
+    expect_pulses(&run, &[(60, -60); 14])?;
+    if run.end_ms != 9_005 {
+        return Err("unexpected correction turn-timeout end time");
+    }
+    expect_failed(&run, DriveFault::RotationTimeout, -86.5, -3.5, 8_005)
 }
 
 // ── Distance scenarios ────────────────────────────────────────────────────────

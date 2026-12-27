@@ -17,6 +17,6 @@ The Turns Test showed the main phase handing over on a moving sample inside tole
 **Consequences**
 
 - The moving-sample main-phase completion and main-phase reversal at speed are retired; the correction phase is one step controller rather than a torque ladder.
-- **Correction Steps** depend on the guard bypass in ADR-0067 and on a filtered yaw-rate estimate in Drive Core; new logging remains under `telemetry_logs`.
+- **Correction Steps** depend on the guard bypass in ADR-0067 and on a filtered yaw-rate estimate in Drive Core; each step's measured rest delta adapts the next step's heading target toward the approaching side, a stalled step retries within a bounded effort ladder, and new logging remains under `telemetry_logs`.
 - Per-turn tolerance stays ±0.5°; the four-turn block versus initial-heading limit of ≤1° remains an acceptance/verification target that exposes systematic bias, alongside the external resting-heading measurement.
 - Steady-state rate-versus-duty and short-step breakaway measurements run in a feature-gated bench harness before the step profile is tuned; no per-floor lookup table is added.

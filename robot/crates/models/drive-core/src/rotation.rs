@@ -498,6 +498,7 @@ impl RotationState {
             anchor_yaw: brake_yaw,
             anchor_sample_ms: sample.timestamp_ms,
             started_at_ms: self.started_at_ms,
+            turn_deadline_ms: self.started_at_ms.saturating_add(TIMEOUT_MS),
             now_ms,
             estimator: self.estimator,
             stop_model: self.stop_model,
@@ -614,27 +615,53 @@ impl RotationState {
             _ => None,
         };
 
-        let (yaw_rate_deg_per_ms, predicted_rest_yaw_deg, handoff_state, correction_step, step_outcome) =
-            self.correction.as_ref().map_or_else(
-                || {
-                    if matches!(self.motion, RotationMotion::Stationary { .. }) {
-                        let rate = self.estimator.rate_deg_per_ms();
-                        let predicted = self.last_yaw.map(|yaw| self.stop_model.predicted_rest_yaw(yaw, rate));
-                        (rate, predicted, Some(HandoffState::Main), None, None)
-                    } else {
-                        (None, None, None, None, None)
-                    }
-                },
-                |correction| {
+        let (
+            yaw_rate_deg_per_ms,
+            predicted_rest_yaw_deg,
+            handoff_state,
+            correction_step,
+            step_outcome,
+            correction_rest_delta_deg,
+            correction_step_target_yaw_deg,
+            correction_effort,
+            correction_retry,
+            correction_stalled,
+        ) = self.correction.as_ref().map_or_else(
+            || {
+                if matches!(self.motion, RotationMotion::Stationary { .. }) {
+                    let rate = self.estimator.rate_deg_per_ms();
+                    let predicted = self.last_yaw.map(|yaw| self.stop_model.predicted_rest_yaw(yaw, rate));
                     (
-                        correction.yaw_rate_deg_per_ms(),
-                        Some(correction.predicted_rest_yaw_deg()),
-                        Some(HandoffState::FineCorrection),
-                        Some(correction.step_index()),
-                        correction.step_outcome(),
+                        rate,
+                        predicted,
+                        Some(HandoffState::Main),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
                     )
-                },
-            );
+                } else {
+                    (None, None, None, None, None, None, None, None, None, None)
+                }
+            },
+            |correction| {
+                (
+                    correction.yaw_rate_deg_per_ms(),
+                    Some(correction.predicted_rest_yaw_deg()),
+                    Some(HandoffState::FineCorrection),
+                    Some(correction.step_index()),
+                    correction.step_outcome(),
+                    correction.rest_delta_deg(),
+                    Some(correction.step_target_yaw_deg()),
+                    Some(correction.effort()),
+                    Some(correction.retry()),
+                    Some(correction.stalled()),
+                )
+            },
+        );
 
         Trace {
             yaw_deg: self.current_yaw(),
@@ -652,6 +679,11 @@ impl RotationState {
             handoff_state,
             correction_step,
             step_outcome,
+            correction_rest_delta_deg,
+            correction_step_target_yaw_deg,
+            correction_effort,
+            correction_retry,
+            correction_stalled,
         }
     }
 

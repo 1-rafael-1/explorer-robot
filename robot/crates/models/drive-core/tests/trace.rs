@@ -47,6 +47,11 @@ fn trace_of(step: drive_core::Step) -> Trace {
                 handoff_state: None,
                 correction_step: None,
                 step_outcome: None,
+                correction_rest_delta_deg: None,
+                correction_step_target_yaw_deg: None,
+                correction_effort: None,
+                correction_retry: None,
+                correction_stalled: None,
             }
         }
     }
@@ -466,4 +471,145 @@ fn a_fine_correction_trace_carries_step_outcomes_and_resting_state() {
     assert_eq!(last_trace.step_outcome, Some(StepOutcome::Converged));
     assert_eq!(last_trace.yaw_rate_deg_per_ms, Some(0.0));
     assert!((last_trace.predicted_rest_yaw_deg.expect("a Predicted Rest") + 10.0).abs() < 1e-3);
+    assert_eq!(last_trace.correction_rest_delta_deg, Some(2.0));
+    assert_eq!(last_trace.correction_effort, Some(60));
+    assert_eq!(last_trace.correction_retry, Some(0));
+    assert_eq!(last_trace.correction_stalled, Some(false));
+}
+
+/// Step a 10° clockwise turn through the first step and its Braked Rest to the
+/// next Correction Step, returning that step's trace.
+fn next_correction_step_trace(rest_yaw: f32) -> Trace {
+    let samples = [
+        (1_020, 0.0),
+        (1_040, -2.0),
+        (1_060, -8.0),
+        (1_260, -8.42),
+        (1_280, -8.84),
+        (1_330, rest_yaw),
+    ];
+    let mut sample_at = sampled(&samples);
+    let mut intent = Intent::new(
+        IntentParams::RotateExact {
+            degrees: 10.0,
+            direction: RotationDirection::Clockwise,
+            motion: RotationMotion::Stationary { speed: 60 },
+            directional_distance_scale: DirectionalDistanceScale::nominal(),
+        },
+        1_000,
+    );
+    let mut now_ms = 1_000;
+    let mut steps = 0;
+    loop {
+        let step = intent.step(&observation(now_ms, sample_at(now_ms)));
+        if matches!(step.action, IntentAction::CorrectionStep { .. }) {
+            steps += 1;
+            if steps == 2 {
+                return trace_of(step);
+            }
+        }
+        match step.action {
+            IntentAction::WaitUntil { deadline_ms } => now_ms = deadline_ms,
+            IntentAction::Finished => panic!("finished before the next Correction Step"),
+            _ => {}
+        }
+        assert!(steps < 2, "the second Correction Step was never issued");
+    }
+}
+
+#[test]
+fn a_rest_delta_adaptation_moves_the_next_step_target() {
+    // The first step ends at −8.84° on Predicted Rest with a 2.31° predicted
+    // delta. A −14° rest is a 6° rest delta: the ratio clamps to 2 and the gain
+    // blends to 1.5, leaving a 4° / 3 = 1.333° shortfall, so the reversed step
+    // targets −11.333° instead of the −10° final target.
+    let far = next_correction_step_trace(-14.0);
+    assert_eq!(far.correction_step, Some(1));
+    assert_eq!(far.step_outcome, Some(StepOutcome::Running));
+    assert_close(far.correction_rest_delta_deg.expect("a rest delta"), 6.0);
+    assert_eq!(far.correction_effort, Some(60));
+    assert_eq!(far.correction_retry, Some(0));
+    assert_eq!(far.correction_stalled, Some(false));
+    assert_close(far.target_yaw_deg.expect("the final target"), -10.0);
+    assert_close(far.correction_step_target_yaw_deg.expect("a step target"), -11.333_333);
+
+    // A −10.8° rest is a 2.8° rest delta: the ratio is 1.212 and the gain blends
+    // to 1.106, leaving an 0.077° shortfall and a −10.077° step target.
+    let near = next_correction_step_trace(-10.8);
+    assert_close(near.correction_rest_delta_deg.expect("a rest delta"), 2.8);
+    assert_eq!(near.correction_step, Some(1));
+    assert_close(near.correction_step_target_yaw_deg.expect("a step target"), -10.076_712);
+}
+
+#[test]
+fn a_stalled_step_trace_carries_retry_effort_and_stall_state() {
+    let samples = &[
+        (1_020, 0.0),
+        (1_040, -2.0),
+        (1_060, -9.0),
+        (1_260, -9.3),
+        (1_280, -9.55),
+        (1_600, -9.97),
+        (1_620, -10.0),
+    ];
+    let mut intent = Intent::new(
+        IntentParams::RotateExact {
+            degrees: 10.0,
+            direction: RotationDirection::Clockwise,
+            motion: RotationMotion::Stationary { speed: 60 },
+            directional_distance_scale: DirectionalDistanceScale::nominal(),
+        },
+        1_000,
+    );
+    let (steps, finished_at) = trace_run(&mut intent, 1_000, sampled(samples));
+    assert_eq!(finished_at, 1_810);
+
+    let first = steps
+        .iter()
+        .find(|(action, _)| matches!(action, IntentAction::CorrectionStep { .. }))
+        .expect("the first Correction Step");
+    assert_eq!(first.1.correction_step, Some(0));
+    assert_eq!(first.1.step_outcome, Some(StepOutcome::Running));
+    assert_eq!(first.1.correction_effort, Some(60));
+    assert_eq!(first.1.correction_retry, Some(0));
+    assert_eq!(first.1.correction_stalled, Some(false));
+    assert_eq!(first.1.correction_rest_delta_deg, None);
+    assert_close(first.1.correction_step_target_yaw_deg.expect("a step target"), -10.0);
+
+    let stalled = steps
+        .iter()
+        .find(|(action, trace)| *action == IntentAction::BrakeAll && trace.step_outcome == Some(StepOutcome::Stalled))
+        .expect("the stalled step brakes");
+    assert_eq!(stalled.1.correction_step, Some(0));
+    assert_eq!(stalled.1.correction_effort, Some(60));
+    assert_eq!(stalled.1.correction_retry, Some(0));
+    assert_eq!(stalled.1.correction_stalled, Some(true));
+
+    let second = steps
+        .iter()
+        .filter(|(action, _)| matches!(action, IntentAction::CorrectionStep { .. }))
+        .nth(1)
+        .expect("the retry Correction Step");
+    assert_eq!(second.1.correction_step, Some(0));
+    assert_eq!(second.1.step_outcome, Some(StepOutcome::Running));
+    assert_eq!(second.1.correction_effort, Some(70));
+    assert_eq!(second.1.correction_retry, Some(1));
+    assert_eq!(second.1.correction_stalled, Some(true));
+    // The low-rate samples moved the yaw 0.55° before the stall window braked.
+    assert_close(second.1.correction_rest_delta_deg.expect("a rest delta"), 0.55);
+
+    let reached = steps
+        .iter()
+        .find(|(action, trace)| {
+            *action == IntentAction::BrakeAll && trace.step_outcome == Some(StepOutcome::PredictedRestReached)
+        })
+        .expect("the retry ends on Predicted Rest");
+    assert_eq!(reached.1.correction_effort, Some(70));
+    assert_eq!(reached.1.correction_retry, Some(1));
+    assert_eq!(reached.1.correction_stalled, Some(false));
+
+    let (last_action, last_trace) = steps.last().expect("a terminal step");
+    assert_eq!(*last_action, IntentAction::Finished);
+    assert_eq!(last_trace.step_outcome, Some(StepOutcome::Converged));
+    assert_close(last_trace.correction_rest_delta_deg.expect("a rest delta"), 0.45);
 }

@@ -134,7 +134,7 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
             if is_command || interval_due {
                 last_trace_logged_ms = Some(observation.now_ms);
                 defmt::info!(
-                    "rotate_exact trace: yaw={=?} target={=?} remaining={=f32} left_revs={=f32} right_revs={=f32} l={=?} r={=?} deadline={=?} rate={=?} predicted_rest={=?} handoff={=str} step={=?} outcome={=str}",
+                    "rotate_exact trace: yaw={=?} target={=?} remaining={=f32} left_revs={=f32} right_revs={=f32} l={=?} r={=?} deadline={=?} rate={=?} predicted_rest={=?} handoff={=str} step={=?} outcome={=str} rest_delta={=?} step_target={=?} effort={=?} retry={=?} stalled={=?}",
                     trace.yaw_deg,
                     trace.target_yaw_deg,
                     trace.remaining_deg,
@@ -148,6 +148,11 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
                     handoff_state_label(trace.handoff_state),
                     trace.correction_step,
                     step_outcome_label(trace.step_outcome),
+                    trace.correction_rest_delta_deg,
+                    trace.correction_step_target_yaw_deg,
+                    trace.correction_effort,
+                    trace.correction_retry,
+                    trace.correction_stalled,
                 );
             }
         }
@@ -220,6 +225,7 @@ const fn step_outcome_label(outcome: Option<drive_core::StepOutcome>) -> &'stati
         Some(drive_core::StepOutcome::PredictedRestReached) => "predicted_rest",
         Some(drive_core::StepOutcome::Overshoot) => "overshoot",
         Some(drive_core::StepOutcome::Timeout) => "timeout",
+        Some(drive_core::StepOutcome::Stalled) => "stalled",
         Some(drive_core::StepOutcome::Converged) => "converged",
         Some(drive_core::StepOutcome::Unconverged) => "unconverged",
         Some(drive_core::StepOutcome::Exhausted) => "exhausted",

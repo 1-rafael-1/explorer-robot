@@ -269,9 +269,9 @@ The `drive` module tree owns all motion control. Commands flow through a thin di
 
 - **Undershoot Handoff** — The Rotate Exact main phase ends deliberately short of the target and never reverses at speed, handing the remaining heading gap to **Fine Correction**. The gap is the **Predicted Rest** plus a margin, so the handoff is short on every surface.
   _Avoid_: coarse stop, hard stop
-- **Fine Correction** — The Rotate Exact phase after the **Undershoot Handoff** that closes the remaining heading gap with **Correction Steps** and accepts convergence only at **Braked Rest**.
+- **Fine Correction** — The Rotate Exact phase after the **Undershoot Handoff** that closes the remaining heading gap with **Correction Steps**, adapts the next step's heading target from the measured rest delta of the last one, and accepts convergence only at **Braked Rest**.
   _Avoid_: correction pulses, pulse correction
-- **Correction Step** — One short in-place rotation burst issued from rest in **Fine Correction** at a reliable breakaway effort, ended when the **Predicted Rest** reaches the step's heading target, with motion onset as the minimum trigger. It bypasses the **Motor Inrush Guard** through a dedicated action and motor command that ordinary `SetTracks*` commands cannot reach.
+- **Correction Step** — One short in-place rotation burst issued from rest in **Fine Correction** at a reliable breakaway effort, ended when the **Predicted Rest** reaches the step's adaptive heading target, with motion onset as the minimum trigger. A step that does not break away within its stall window brakes and retries at a bounded higher effort; exhausting that ladder is a correction failure. It bypasses the **Motor Inrush Guard** through a dedicated action and motor command that ordinary `SetTracks*` commands cannot reach.
   _Avoid_: pulse, micro-pulse
 - **Predicted Rest** — The heading the robot is expected to come to rest at if it brakes now, estimated from the current yaw rate and the observed stop behaviour; used to time the **Undershoot Handoff** and the end of a **Correction Step**.
   _Avoid_: predicted stop, stopping point

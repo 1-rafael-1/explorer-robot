@@ -761,6 +761,11 @@ impl DistanceState {
             handoff_state: None,
             correction_step: None,
             step_outcome: None,
+            correction_rest_delta_deg: None,
+            correction_step_target_yaw_deg: None,
+            correction_effort: None,
+            correction_retry: None,
+            correction_stalled: None,
         }
     }
 }

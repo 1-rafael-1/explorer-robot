@@ -349,6 +349,9 @@ pub enum StepOutcome {
     Overshoot,
     /// The step ended on its per-step timeout.
     Timeout,
+    /// The step failed to break away inside the stall window and was braked for
+    /// a retry.
+    Stalled,
     /// Braked Rest confirmed convergence inside the tolerance.
     Converged,
     /// Braked Rest left a remaining error or the correction failed.
@@ -396,6 +399,19 @@ pub struct Trace {
     pub correction_step: Option<u8>,
     /// The current or latest Correction Step outcome/detail.
     pub step_outcome: Option<StepOutcome>,
+    /// Latest measured Correction Step rest delta in the step's direction, in
+    /// degrees.
+    pub correction_rest_delta_deg: Option<f32>,
+    /// Adaptive heading target for the current or next Correction Step, in
+    /// degrees.
+    pub correction_step_target_yaw_deg: Option<f32>,
+    /// Current Correction Step effort (0-100 %).
+    pub correction_effort: Option<u8>,
+    /// Stalled-step retries used on the current Correction Step.
+    pub correction_retry: Option<u8>,
+    /// Whether the current or latest Correction Step has stalled and not yet
+    /// broken away.
+    pub correction_stalled: Option<bool>,
 }
 
 /// The result of one [`Intent::step`] call.
@@ -419,6 +435,10 @@ pub struct Intent {
 }
 
 /// The private intent states.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one long-lived intent owns its fixed inline state; the no-alloc model cannot box it"
+)]
 enum IntentState {
     /// A precise rotation turn.
     RotateExact(rotation::RotationState),
