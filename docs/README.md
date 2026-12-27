@@ -3,6 +3,10 @@
 The index for the project's written material. Start at the [front door](../README.md)
 if you are new to the repository.
 
+## Operator
+
+- [Run the assembled robot](operate.md) — power-on, Bridge Wi-Fi provisioning, the daemon, pairing, a Test Mode run and the LiDAR scan.
+
 ## Component pages
 
 | Component | Page | Role |

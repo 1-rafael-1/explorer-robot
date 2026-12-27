@@ -28,6 +28,10 @@ Printed:
 - 64× track links (32 per track)
 - 64× track link pins
 
+The electronic BOM, with LCSC part numbers, is the KiCad production export:
+[`eda/explorer-robot/production/bom.csv`](eda/explorer-robot/production/bom.csv).
+The schematic, PCB and footprints are in the same KiCad project.
+
 ## Print notes
 
 The chassis and running gear are my first CAD design at this level of
@@ -53,6 +57,11 @@ was no PLA dust anywhere, and all the track pins were still in place.
 ![Chassis and running gear, front view. No electronics mounted.](../docs/images/chassis.jpg)
 
 ![Chassis and running gear, rear view. No electronics mounted.](assembly/fully_assembled_rear.jpg)
+
+The chassis photos above show the running gear before the electronics were
+mounted. The assembled robot carries PCB v0.1, the touch panel, LiDAR,
+rangefinders, IMU, RGB LED, battery and the C3 bridge; see the
+[repository README](../README.md).
 
 ### Assembly tips
 
@@ -98,6 +107,11 @@ summary.
 - `eda/` — the KiCad project under `eda/explorer-robot/`: schematic sheets, PCB,
   footprints and 3D models.
 - `assembly/` — the assembly photos and renderings used above.
+
+The design files are under the repository's MIT licence
+([ADR-0069](../docs/adr/0069-hardware-design-files-under-mit.md)); a release
+attaches the generated fabrication artifacts (gerbers and drill, BOM, print
+files, STEP) and no prebuilt software binaries.
 
 ## Third-party material
 

@@ -23,9 +23,12 @@ Cargo reads, so the host workspace's target would apply instead. The three
 workspaces and their build targets are described in
 [ADR-0040](../../docs/adr/0040-repo-and-build-layout.md).
 
-**Not packaged.** There is no published robot binary, release artifact, OTA
-update or installer. The operator path is a clone, the pinned toolchain and
-`probe-rs`; the firmware is built from source and flashed over SWD.
+**Not packaged.** There is no published robot binary, OTA update or installer;
+the repository's `0.1.0` release attaches hardware fabrication files and has no
+prebuilt software binaries
+([ADR-0069](../adr/0069-hardware-design-files-under-mit.md)). The operator path is
+a clone, the pinned toolchain and `probe-rs`; the firmware is built from source
+and flashed over SWD.
 
 ## Build identity and System Info
 

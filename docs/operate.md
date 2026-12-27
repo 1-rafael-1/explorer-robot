@@ -1,0 +1,140 @@
+# Run the assembled robot
+
+How to take the assembled, flashed robot from power-on to a Test Mode run and the
+LiDAR scan in the Remote App. Building and flashing are on the component pages:
+[Robot](components/robot.md), [Bridge](components/bridge.md) and
+[Remote](components/remote.md).
+
+## What the pieces do
+
+| Piece | What it does |
+|---|---|
+| Robot | Owns motion, the panel UI, the sensors, calibration and safety. Its panel menu runs the Test Mode Procedures and Room Scan. |
+| Link Port | UART1 at 921600 8N1 between the robot and the Bridge, carrying the Link Protocol over the robot's `J9`/`J10` connector pair. |
+| Bridge | The ESP32-C3 network edge: broadcasts the Discovery Beacon, authenticates one Remote against the Pairing Token, and forwards the Link Protocol over the station Wi-Fi. |
+| Remote daemon | `explorer-robot-remote-daemon`: discovers the Bridge, opens the authenticated link, and serves the Remote App and one `/ws` JSON WebSocket on this PC. |
+| Remote App | The browser app: connection and pairing, telemetry, the World Frame LiDAR radar, Bridge status and Stop. |
+
+```text
+Robot --UART1 Link Port--> Bridge --Wi-Fi--> Remote daemon --/ws--> Remote App (browser)
+```
+
+The robot works locally without any of this: with no Bridge and no Wi-Fi, boot,
+every Procedure and every panel screen still work. The Link and Remote are
+additive.
+
+## Before you power on
+
+- Read the [hardware safety notes](../hardware/README.md#safety): 2S LiPo,
+  8.4 V maximum; never power from USB and `J9` at once; a bench supply needs at
+  least 500 mA for the LiDAR.
+- The robot must be flashed with the current firmware and the Bridge with the
+  current image ([Robot](components/robot.md), [Bridge](components/bridge.md)).
+  Calibration is stored on the robot; if the Calibration pages report Missing,
+  run the Calibrate entries first (Motor, DMP Mag, Attitude, Distance Fwd,
+  Distance Rev).
+
+## 1. Power on and check the link on the panel
+
+Power the robot. The touch panel opens at the Main Menu: System Info, Calibrate,
+Drive Mode, Test Mode and Link.
+
+Open **Link**. The screen shows Bridge presence and Peer, RSSI and Channel,
+Station and Setup, the Bridge Status freshness and the **Station Network**. With
+the Bridge running and on Wi-Fi, the Bridge is present and the link is ready. If
+the Bridge has no usable credentials it opens Setup Mode — continue below.
+
+## 2. Connect the Bridge to Wi-Fi
+
+Provisioning is needed on first boot, after a network change, or when the Bridge
+has lost the station for five minutes. The Bridge opens a ten-minute setup
+window, also raisable from the robot panel's `BRIDGE_CONTROL` request:
+
+1. Join the setup access point `ExplorerRobot-XXXX` (password `explorer-setup`);
+   `XXXX` is the Device Name suffix.
+2. Open `http://192.168.4.1/`.
+3. Choose the home **2.4 GHz** SSID, enter its passphrase and submit. The page
+   shows `unprovisioned` → `connecting` → `connected to X at 192.168.x.x`.
+4. Rejoin your home network on the PC.
+
+The Pairing Token is shown on the robot panel's **Link** screen (twelve
+characters in three groups of four); on a serial console it prints in the boot
+banner as `pairing_code=XXXX-XXXX-XXXX`. A panel **Forget network** rotates the
+token, so pair again afterwards. Details:
+[Bridge — the credential record, first boot and Setup Mode](components/bridge.md#the-credential-record-first-boot-and-setup-mode).
+
+## 3. Start the daemon
+
+Install the daemon once from the `remote/` workspace and start it:
+
+```sh
+cd remote && cargo install --path daemon --locked
+explorer-robot-remote-daemon --open
+```
+
+It binds to loopback and prints its URL, `http://127.0.0.1:8765/` (or an
+ephemeral port if 8765 is taken). To keep it running without a terminal, use the
+checked-in systemd user unit as described in the
+[daemon README](../remote/daemon/README.md#running-as-a-user-service). To serve
+a phone on the LAN, opt into `--host` deliberately: the default is loopback
+only. Working from the checkout instead:
+`cd remote && cargo run -p remote-daemon --`.
+
+## 4. Open the app and pair
+
+Open the printed URL. The Remote daemon discovers the Bridge's **Discovery
+Beacon** on the LAN (UDP broadcast on port 9001) and opens the TCP connection on
+port 9000 after the mutual HMAC-SHA256 preamble; the browser app connects to the
+daemon over `/ws`. The first connection asks for the **Pairing Token**: type the
+twelve characters from the panel's Link screen. The token is stored in the
+per-user config file and is never passed as a command-line flag; loopback needs
+no token. If no robot is found, check that the PC and the Bridge are on the same
+network and that the Bridge is not in AP-only Setup Mode; a manual `host:port`
+is a bench option. Details: [Remote](components/remote.md#the-remote-app).
+
+## 5. Run a Test Mode from the panel
+
+On the panel: **Test Mode** → **Straight Drive** or **Turns Test**.
+
+- **Straight Drive** drives a fixed straight leg forward and then the same leg
+  in reverse, and ends in a held **Result Report** of robot-estimated distance
+  and heading for each leg.
+- **Turns Test** turns four 90° steps in one direction, pauses, then turns four
+  90° steps the other way, and ends in a held **Result Report** of robot-estimated
+  heading error per block and against the initial heading.
+
+The Procedure runs under the one Active Claim, so the panel, the Remote or the
+deadman can stop it; stopping early ends without a Result Report. The Result
+Report holds until you deliberately leave it. The test modes judge nothing:
+ground truth is your external measure of where the robot landed (tape) or its
+heading. Current operator-measured results: about 1 cm per 150 cm leg for
+Straight Drive and under 0.5° for Turns Test, on hardwood, tiles and carpet.
+
+## 6. Watch the LiDAR scan in the Remote App
+
+On the panel: **Test Mode** → **Room Scan**. It enables the LiDAR and draws the
+live radar on the panel; it does not drive. While the LiDAR is streaming, the
+robot sends `LIDAR_CLOUD` over the Link and the Remote App draws it in the
+**World Frame** radar (measured returns, occlusion edges and unseen space). The
+scan updates only in Room Scan, while the robot is stationary — it is not shown
+live while Straight Drive or Turns Test are running.
+
+## 7. What does not work yet
+
+- **Coast-and-Avoid** has not been run on the assembled robot; the next step is
+  collision control tuned for the LiDAR's position. **Attempt Straight Line**
+  and **Gap Analysis** are not implemented.
+- Room exploration and the AI camera driver are not implemented.
+- The Remote App's drive UI (point-and-go / Manual Drive) is developed against
+  the bench stub but is not yet part of the verified robot workflow; the manual
+  phone pass is unfinished.
+- Straight Drive shows an occasional heading wobble — an open tuning item.
+
+## Where to go next
+
+- [Robot](components/robot.md) — build, flash, panel, LiDAR and failure recovery.
+- [Bridge](components/bridge.md) — build, flash, provisioning and recovery.
+- [Remote](components/remote.md) — daemon flags, the app and its tests.
+- [Bench](components/bench.md) — harness, wiring, power and the bench tools.
+- [Hardware](../hardware/README.md) — BOM, print notes, assembly and safety.
+- [Domain glossary](../CONTEXT.md) and [ADRs](adr/).
