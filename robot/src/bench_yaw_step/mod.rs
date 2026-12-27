@@ -10,10 +10,11 @@
 //!
 //! The routine drives the production motor paths:
 //!
-//! - the guard-bypassing [`MotorCommand::CorrectionStep`] command for short
+//! - [`MotorCommand::SetTracks`] with [`TrackPolicy::CORRECTION_STEP`] for short
 //!   breakaway and rest-displacement measurements from rest;
-//! - ordinary [`MotorCommand::SetTracksRaw`] for the steady-state yaw-rate sweep
-//!   across several commanded duties in both in-place rotation directions;
+//! - [`MotorCommand::SetTracks`] with [`TrackPolicy::RAW`] for the steady-state
+//!   yaw-rate sweep across several commanded duties in both in-place rotation
+//!   directions;
 //! - scripted [`MotorCommand::BrakeAll`] (**Short Brake**) and
 //!   [`MotorCommand::CoastAll`] (**Coast**) stops for the stop comparison.
 //!
@@ -49,7 +50,7 @@ use crate::{
     system::state::{calibration, power},
     task::{
         drive::{clear_encoder_measurement, get_latest_encoder_measurement},
-        motor_driver::{self, MotorCommand, voltage_compensation},
+        motor_driver::{self, MotorCommand, TrackPolicy, voltage_compensation},
         sensors::{
             encoders::{self, EncoderCommand, EncoderMeasurement},
             imu::{self, DEFAULT_FUSION_MODE, IMU_READY},
@@ -326,9 +327,10 @@ async fn run_steady_sweep() {
         let _ = brake_to_rest("pre_sweep", direction, point.duty, 0).await;
 
         let (left, right) = rotation_tracks(point.direction, point.duty);
-        motor_driver::send_motor_command(MotorCommand::SetTracksRaw {
+        motor_driver::send_motor_command(MotorCommand::SetTracks {
             left_speed: left,
             right_speed: right,
+            policy: TrackPolicy::RAW,
         })
         .await;
 
@@ -420,9 +422,10 @@ async fn run_short_steps() {
 
             let start_encoder = get_latest_encoder_measurement().await;
             let (left, right) = rotation_tracks(direction, STEP_DUTY);
-            motor_driver::send_motor_command(MotorCommand::CorrectionStep {
+            motor_driver::send_motor_command(MotorCommand::SetTracks {
                 left_speed: left,
                 right_speed: right,
+                policy: TrackPolicy::CORRECTION_STEP,
             })
             .await;
             let command_ms = now_ms();
@@ -474,9 +477,10 @@ async fn run_stop_comparison() {
             let _ = brake_to_rest("stop_pre", direction_name, STOP_DUTY, 0).await;
 
             let (left, right) = rotation_tracks(direction, STOP_DUTY);
-            motor_driver::send_motor_command(MotorCommand::SetTracksRaw {
+            motor_driver::send_motor_command(MotorCommand::SetTracks {
                 left_speed: left,
                 right_speed: right,
+                policy: TrackPolicy::RAW,
             })
             .await;
             sample_window("stop_spinup", direction_name, STOP_DUTY, 0, SWEEP_SPINUP_MS, |_| {}).await;

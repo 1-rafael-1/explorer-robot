@@ -35,7 +35,7 @@ use crate::{
             },
             types::DriveCalibrationPath,
         },
-        motor_driver::{self, MotorCommand},
+        motor_driver::{self, MotorCommand, TrackPolicy},
         sensors::imu::ImuMeasurement,
     },
 };
@@ -71,6 +71,7 @@ pub(super) async fn init(
     motor_driver::send_motor_command(MotorCommand::SetTracks {
         left_speed: 0,
         right_speed: 0,
+        policy: TrackPolicy::TRIMMED,
     })
     .await;
     motion::set_track_speeds(0, 0).await;

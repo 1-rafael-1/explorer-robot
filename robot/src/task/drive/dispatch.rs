@@ -23,7 +23,7 @@ use crate::{
             state::DriveLoop,
             types::{self, CompletionStatus, DriveAction, DriveCommand, DriveCompletion, IntentTeardown},
         },
-        motor_driver::{self, MotorCommand},
+        motor_driver::{self, MotorCommand, TrackPolicy},
     },
 };
 
@@ -197,6 +197,7 @@ impl DriveLoop {
         motor_driver::send_motor_command(MotorCommand::SetTracks {
             left_speed: left_adjusted,
             right_speed: right_adjusted,
+            policy: TrackPolicy::TRIMMED,
         })
         .await;
         motion::set_track_speeds(left_adjusted, right_adjusted).await;
@@ -356,6 +357,7 @@ pub(super) async fn execute_intent_teardown(teardown: IntentTeardown) {
             motor_driver::send_motor_command(MotorCommand::SetTracks {
                 left_speed: 0,
                 right_speed: 0,
+                policy: TrackPolicy::TRIMMED,
             })
             .await;
             motion::set_track_speeds(0, 0).await;

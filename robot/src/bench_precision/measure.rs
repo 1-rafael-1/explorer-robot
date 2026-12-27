@@ -16,7 +16,7 @@ use motor_cal::{
 use super::shared::{hold, settle_at_menu, wait_for_initialization};
 use crate::task::{
     drive::clear_encoder_measurement,
-    motor_driver::{self, MotorCommand},
+    motor_driver::{self, MotorCommand, TrackPolicy},
     motor_sweep::{
         self, DIRECTIONS, NO_SAMPLE_TIMEOUT_MS, SAMPLE_INTERVAL_MS, SampleStream, now_ms, signed_speed, start_encoders,
         stop_encoders,
@@ -257,9 +257,10 @@ async fn measure_point(direction: Direction, power: u8) -> Option<PointReading> 
     // Both tracks at the same requested power, through the motor-only command so
     // the Motor Calibration Curve is applied with Direction Speed Trim skipped.
     let signed = signed_speed(direction, power);
-    motor_driver::send_motor_command(MotorCommand::SetTracksMotorOnly {
+    motor_driver::send_motor_command(MotorCommand::SetTracks {
         left_speed: signed,
         right_speed: signed,
+        policy: TrackPolicy::MOTOR_ONLY,
     })
     .await;
     let command_ms = now_ms();

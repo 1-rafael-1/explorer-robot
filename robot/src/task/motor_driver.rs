@@ -27,7 +27,7 @@
 //! At 8.4V rail: factor = 6.0/8.4 ≈ 0.714
 //! At 6.0V rail: factor = 6.0/6.0 = 1.0
 //!
-//! # Calibration
+//! # Calibration and track policy
 //!
 //! `SetTracks` resolves each requested track through the loaded Motor
 //! Calibration Curve published in the calibration state leaf, applying the
@@ -38,28 +38,33 @@
 //! is the identity, so an uncalibrated robot drives on the raw request. Voltage
 //! compensation is applied afterwards.
 //!
-//! `SetTracksMotorOnly` applies the curve with no Direction Speed Trim (the
-//! trim is `1.0` for both directions). The Basic Motor Test corrected
+//! Every track command carries a [`TrackPolicy`], the product of two axes:
+//!
+//! - Calibration layers: [`CalibrationLayers::Trimmed`] applies the curve and
+//!   Direction Speed Trim; [`CalibrationLayers::MotorOnly`] applies the curve
+//!   with no Direction Speed Trim (the trim is `1.0` for both directions);
+//!   [`CalibrationLayers::Raw`] bypasses both.
+//! - Motor Output Stage operation: [`StageOperation::Guarded`] shapes every
+//!   upward change, while [`StageOperation::CorrectionStep`] bypasses the guard.
+//!
+//! [`TrackPolicy::TRIMMED`] is the normal calibrated drive.
+//! [`TrackPolicy::MOTOR_ONLY`] is used by the Basic Motor Test corrected
 //! verification, the bench precision regression and both Distance Calibration
-//! legs use it so those measurement contexts never depend on distance scales.
-//!
-//! `SetTracksRaw` bypasses both the curve and the trim. The Motor Calibration
-//! sweep uses it so it measures the raw drivetrain: a sweep that ran through the
-//! loaded curve would measure the corrected duty and re-derive a near-identity
-//! curve.
-//!
-//! `CorrectionStep` uses the same curve and Direction Speed Trim as `SetTracks`
-//! plus voltage compensation. It is the dedicated Fine Correction command that
-//! reaches the stage's guard-bypassing operation, never an ordinary path.
+//! legs so those measurement contexts never depend on distance scales.
+//! [`TrackPolicy::RAW`] is used by the Motor Calibration sweep so it measures the
+//! raw drivetrain: a sweep that ran through the loaded curve would measure the
+//! corrected duty and re-derive a near-identity curve.
+//! [`TrackPolicy::CORRECTION_STEP`] uses the same curve and Direction Speed Trim
+//! as `TRIMMED` plus voltage compensation and is the dedicated Fine Correction
+//! policy that reaches the stage's guard-bypassing operation.
 //!
 //! # Motor Output Stage
 //!
-//! Every resolved track command — `SetTracks`, `SetTracksMotorOnly`,
-//! `SetTracksRaw` and `CorrectionStep` — passes through one pure Motor Output
-//! Stage before it reaches the pins. The stage owns the Motor Inrush Guard and a
-//! Latched Stop, and every command path — the track commands, `BrakeAll`,
-//! `CoastAll` and `SetAllDriversEnable` — calls the stage and writes the shaped
-//! pair it returns. The stage holds logical per-mille; the pure
+//! Every resolved track command — `SetTracks` under any [`TrackPolicy`] — passes
+//! through one pure Motor Output Stage before it reaches the pins. The stage
+//! owns the Motor Inrush Guard and a Latched Stop, and every command path — the
+//! track commands, `BrakeAll`, `CoastAll` and `SetAllDriversEnable` — calls the
+//! stage and writes the shaped pair it returns. The stage holds logical per-mille; the pure
 //! `electrical_output` mapping in `motor-output-stage` applies the left-motor
 //! inversion from the adapter's `LEFT_MOTOR_INVERTED` polarity and maps each
 //! shaped output to an H-bridge `DirectionState` and a per-mille PWM duty. The
@@ -78,9 +83,9 @@
 //! a same-sign decrease and a zero target apply at once; a direction change
 //! brakes that track, holds it for 120 ms, then ramps the new direction. A
 //! command that arrives mid-ramp overwrites the target, and the next tick
-//! continues from the applied duty. Only the dedicated `CorrectionStep` command
-//! bypasses that shaping: the stage applies its resolved duties immediately with
-//! no Start Ramp.
+//! continues from the applied duty. Only the `CorrectionStep` stage operation
+//! selected by [`TrackPolicy::CORRECTION_STEP`] bypasses that shaping: the stage
+//! applies its resolved duties immediately with no Start Ramp.
 //!
 //! The main loop selects between the command channel and the 5 ms shaping tick,
 //! so the command channel keeps draining during a ramp. The tick measures the
@@ -89,7 +94,8 @@
 //! `SetAllDriversEnable` stop through the stage, which latches the stop; the tick
 //! always writes the stage's output, but a latched stop cannot be undone by a
 //! tick. A later track command clears the latch and starts a fresh guarded ramp
-//! from zero, while a `CorrectionStep` clears it and applies its duty at once.
+//! from zero, while a [`TrackPolicy::CORRECTION_STEP`] command clears it and
+//! applies its duty at once.
 //!
 //! # Hardware write order
 //!
@@ -115,7 +121,12 @@
 //!
 //! ```rust
 //! // Drive straight at 50%
-//! motor_driver::send_motor_command(MotorCommand::SetTracks { left_speed: 50, right_speed: 50 }).await;
+//! motor_driver::send_motor_command(MotorCommand::SetTracks {
+//!     left_speed: 50,
+//!     right_speed: 50,
+//!     policy: TrackPolicy::TRIMMED,
+//! })
+//! .await;
 //!
 //! // Emergency stop
 //! motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
@@ -176,44 +187,81 @@ pub enum Track {
     Right,
 }
 
+/// Which calibration layers a track command applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Format)]
+pub enum CalibrationLayers {
+    /// Neither curve nor trim.
+    Raw,
+    /// Curve and Direction Speed Trim.
+    Trimmed,
+    /// Curve only, trim skipped.
+    MotorOnly,
+}
+
+/// Which Motor Output Stage operation a track command uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Format)]
+pub enum StageOperation {
+    /// Ordinary guard-shaped `set_targets`.
+    Guarded,
+    /// The explicit guard-bypassing `correction_step` used only by Fine
+    /// Correction.
+    CorrectionStep,
+}
+
+/// The policy one [`MotorCommand::SetTracks`] command applies: the calibration
+/// layers that resolve the requested speeds and the Motor Output Stage operation
+/// that shapes the resolved duties.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Format)]
+pub struct TrackPolicy {
+    /// Calibration layers applied to the requested track speeds.
+    pub calibration: CalibrationLayers,
+    /// Motor Output Stage operation applied to the resolved duties.
+    pub shaping: StageOperation,
+}
+
+impl TrackPolicy {
+    /// Normal calibrated drive: curve and Direction Speed Trim, guard-shaped.
+    pub const TRIMMED: Self = Self {
+        calibration: CalibrationLayers::Trimmed,
+        shaping: StageOperation::Guarded,
+    };
+
+    /// Curve applied with Direction Speed Trim skipped, guard-shaped.
+    pub const MOTOR_ONLY: Self = Self {
+        calibration: CalibrationLayers::MotorOnly,
+        shaping: StageOperation::Guarded,
+    };
+
+    /// Neither curve nor trim, guard-shaped.
+    pub const RAW: Self = Self {
+        calibration: CalibrationLayers::Raw,
+        shaping: StageOperation::Guarded,
+    };
+
+    /// Curve and Direction Speed Trim through the guard-bypassing Correction
+    /// Step operation.
+    pub const CORRECTION_STEP: Self = Self {
+        calibration: CalibrationLayers::Trimmed,
+        shaping: StageOperation::CorrectionStep,
+    };
+}
+
 /// Motor control commands.
 ///
-/// `SetTracks` is the primary calibrated command for normal operation: the
-/// Motor Calibration Curve and Direction Speed Trim are applied.
-/// `SetTracksMotorOnly` applies the curve with the trim skipped for measurement
-/// paths that must not depend on distance scales.
-/// `SetTracksRaw` bypasses both the curve and the trim, for a procedure that
-/// must measure the raw drivetrain.
-/// `CorrectionStep` is the dedicated calibrated guard-bypassing command that
-/// Fine Correction emits; ordinary commands cannot reach the bypass.
-/// `BrakeAll`, `CoastAll` are raw/safety commands.
+/// `SetTracks` is the only track-motion command; its [`TrackPolicy`] selects the
+/// calibration layers (curve and Direction Speed Trim) and the Motor Output
+/// Stage shaping operation (ordinary guarded or the guard-bypassing Correction
+/// Step). `BrakeAll`, `CoastAll` are raw/safety commands.
 #[derive(Debug, Clone, Copy, Format)]
 pub enum MotorCommand {
-    /// Set both tracks at once (calibrated with Direction Speed Trim + voltage
-    /// compensated). Speed range: -100 (full backward) to +100 (full forward).
-    SetTracks { left_speed: i8, right_speed: i8 },
-
-    /// Set both tracks at once for a guard-bypassing **Correction Step**
-    /// (calibrated with Direction Speed Trim + voltage compensated). Speed range:
-    /// -100 (full backward) to +100 (full forward).
-    ///
-    /// The Motor Output Stage applies the resolved duties immediately with no
-    /// Start Ramp. Only Fine Correction emits this command.
-    CorrectionStep { left_speed: i8, right_speed: i8 },
-
-    /// Set both tracks at once through the calibration curve with no Direction
-    /// Speed Trim (motor-only + voltage compensated). Speed range: -100 to +100.
-    ///
-    /// Used by the Basic Motor Test corrected verification, the bench precision
-    /// regression and the Distance Calibration legs.
-    SetTracksMotorOnly { left_speed: i8, right_speed: i8 },
-
-    /// Set both tracks at once without consulting the calibration curve or trim
-    /// (raw + voltage compensated). Speed range: -100 to +100.
-    ///
-    /// This is the sweep's command: the Motor Calibration must measure the raw
-    /// drivetrain, not the loaded curve it is about to replace.
-    SetTracksRaw { left_speed: i8, right_speed: i8 },
+    /// Set both tracks at once under `policy` (calibrated with Direction Speed
+    /// Trim + voltage compensated). Speed range: -100 (full backward) to +100
+    /// (full forward).
+    SetTracks {
+        left_speed: i8,
+        right_speed: i8,
+        policy: TrackPolicy,
+    },
 
     /// Short-brake all motors (Latched Stop).
     BrakeAll,
@@ -379,31 +427,10 @@ fn calculate_voltage_compensation(rail_voltage: f32) -> f32 {
 
 // ── Command processing ───────────────────────────────────────────────────────────
 
-/// Which calibration layers a track command applies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CalibrationLayers {
-    /// Neither curve nor trim: `SetTracksRaw`.
-    Raw,
-    /// Curve and Direction Speed Trim: `SetTracks` and `CorrectionStep`.
-    Trimmed,
-    /// Curve only, trim skipped: `SetTracksMotorOnly`.
-    MotorOnly,
-}
-
-/// Which Motor Output Stage operation a track command uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StageOperation {
-    /// Ordinary guard-shaped `set_targets`.
-    Guarded,
-    /// The explicit guard-bypassing `correction_step` used only by Fine
-    /// Correction.
-    CorrectionStep,
-}
-
 /// Process a track command: resolve each track through the loaded curve and
-/// trim `layers` selects, apply voltage compensation, hand the resolved targets
-/// to the Motor Output Stage, publish the requested speeds to motion state, then
-/// write the pair the stage returns.
+/// trim `policy.calibration` selects, apply voltage compensation, hand the
+/// resolved targets to the Motor Output Stage under `policy.shaping`, publish
+/// the requested speeds to motion state, then write the pair the stage returns.
 ///
 /// `Guarded` operations shape every upward change at the Duty Slew Limit; a
 /// same-sign decrease and a zero target apply at once. `CorrectionStep` is the
@@ -415,8 +442,7 @@ async fn process_track_command(
     outputs: &mut Outputs<'_>,
     stage: &mut MotorOutputStage,
     voltage_comp: f32,
-    layers: CalibrationLayers,
-    operation: StageOperation,
+    policy: TrackPolicy,
     left: i8,
     right: i8,
 ) {
@@ -425,7 +451,7 @@ async fn process_track_command(
     // raw command never consults the curve or scales at all, and a motor-only
     // command never consults the scales, so a calibration sweep or measurement
     // never depends on distance trim.
-    let (curve, trim): (Option<Curve>, DirectionSpeedTrim) = match layers {
+    let (curve, trim): (Option<Curve>, DirectionSpeedTrim) = match policy.calibration {
         CalibrationLayers::Raw => (None, DirectionSpeedTrim::identity()),
         CalibrationLayers::MotorOnly => (calibration::get_motor_curve().await, DirectionSpeedTrim::identity()),
         CalibrationLayers::Trimmed => (
@@ -451,9 +477,9 @@ async fn process_track_command(
     #[cfg(feature = "telemetry_logs")]
     info!(
         "{}: logical [{}, {}] -> resolved_permille [{}, {}] (vcomp: {}); hardware_permille left {} (inverted={})",
-        match operation {
+        match policy.shaping {
             StageOperation::CorrectionStep => "CorrectionStep",
-            StageOperation::Guarded => match layers {
+            StageOperation::Guarded => match policy.calibration {
                 CalibrationLayers::Raw => "SetTracks (raw)",
                 CalibrationLayers::MotorOnly => "SetTracks (motor-only)",
                 CalibrationLayers::Trimmed => "SetTracks",
@@ -468,7 +494,7 @@ async fn process_track_command(
         LEFT_MOTOR_INVERTED
     );
     #[cfg(any(feature = "bench_motor_calibrate", feature = "bench_motor_measure"))]
-    if matches!(operation, StageOperation::Guarded) {
+    if matches!(policy.shaping, StageOperation::Guarded) {
         info!(
             "bench-motor: left requested={} resolved_permille={} hardware_permille={} inverted={}",
             left, final_left, hardware_left, LEFT_MOTOR_INVERTED
@@ -480,7 +506,7 @@ async fn process_track_command(
     // so a retarget mid-ramp continues rather than restarting; the correction-step
     // operation is the explicit bypass and applies its targets immediately. Both
     // clear any latched stop.
-    let shaped = match operation {
+    let shaped = match policy.shaping {
         StageOperation::Guarded => stage.set_targets(final_left, final_right),
         StageOperation::CorrectionStep => stage.correction_step(final_left, final_right),
     };
@@ -513,18 +539,7 @@ const fn motors_active_after(was_active: bool, command: MotorCommand) -> bool {
         MotorCommand::SetTracks {
             left_speed,
             right_speed,
-        }
-        | MotorCommand::SetTracksMotorOnly {
-            left_speed,
-            right_speed,
-        }
-        | MotorCommand::SetTracksRaw {
-            left_speed,
-            right_speed,
-        }
-        | MotorCommand::CorrectionStep {
-            left_speed,
-            right_speed,
+            ..
         } => left_speed != 0 || right_speed != 0,
         MotorCommand::BrakeAll | MotorCommand::CoastAll => false,
         MotorCommand::SetAllDriversEnable { enabled } => enabled && was_active,
@@ -544,62 +559,9 @@ async fn process_command(
         MotorCommand::SetTracks {
             left_speed,
             right_speed,
+            policy,
         } => {
-            process_track_command(
-                outputs,
-                stage,
-                voltage_comp,
-                CalibrationLayers::Trimmed,
-                StageOperation::Guarded,
-                left_speed,
-                right_speed,
-            )
-            .await;
-        }
-        MotorCommand::CorrectionStep {
-            left_speed,
-            right_speed,
-        } => {
-            process_track_command(
-                outputs,
-                stage,
-                voltage_comp,
-                CalibrationLayers::Trimmed,
-                StageOperation::CorrectionStep,
-                left_speed,
-                right_speed,
-            )
-            .await;
-        }
-        MotorCommand::SetTracksMotorOnly {
-            left_speed,
-            right_speed,
-        } => {
-            process_track_command(
-                outputs,
-                stage,
-                voltage_comp,
-                CalibrationLayers::MotorOnly,
-                StageOperation::Guarded,
-                left_speed,
-                right_speed,
-            )
-            .await;
-        }
-        MotorCommand::SetTracksRaw {
-            left_speed,
-            right_speed,
-        } => {
-            process_track_command(
-                outputs,
-                stage,
-                voltage_comp,
-                CalibrationLayers::Raw,
-                StageOperation::Guarded,
-                left_speed,
-                right_speed,
-            )
-            .await;
+            process_track_command(outputs, stage, voltage_comp, policy, left_speed, right_speed).await;
         }
         MotorCommand::BrakeAll => {
             debug!("Braking all motors");

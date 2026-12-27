@@ -20,10 +20,11 @@
 //! calibration, settling at the menu, the discarded warm-up sweep, and the final
 //! hold.
 //!
-//! The regression commands both tracks at the same requested power through the
-//! motor-only [`crate::task::motor_driver::MotorCommand::SetTracksMotorOnly`]
-//! path, so the Motor Calibration Curve is applied with Direction Speed Trim
-//! skipped and the gate measures the curve alone. For each power and repeat it
+//! The regression commands both tracks at the same requested power through
+//! [`crate::task::motor_driver::MotorCommand::SetTracks`] with
+//! [`crate::task::motor_driver::TrackPolicy::MOTOR_ONLY`], so the Motor
+//! Calibration Curve is applied with Direction Speed Trim skipped and the gate
+//! measures the curve alone. For each power and repeat it
 //! measures both directions: each point brakes, waits for **Quiescence**, resets
 //! both counters, discards a 500 ms settle interval, and measures both encoder
 //! deltas over 2 000 ms. The per-pair divergence is `|left − right| / min(left,

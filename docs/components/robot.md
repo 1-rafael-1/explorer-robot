@@ -95,8 +95,9 @@ not calibrated and never migrated. A distance-scale save preserves the curve,
 raw measurements, run id and the other direction, and updates the scales and
 derived trim immediately after flash confirmation. The summary is built once at
 boot load and again when a save lands, so the UI tick copies it and never reads
-flash. The motor driver applies the trim on normal `SetTracks` and skips it on
-the motor-only `SetTracksMotorOnly` path; `SetTracksRaw` bypasses both.
+flash. The motor driver applies the trim on normal `SetTracks` (`TRIMMED`) and
+skips it on the motor-only path (`MOTOR_ONLY`); the raw policy (`RAW`) bypasses
+both.
 
 **Distance Calibration procedures.** `Calibrate` lists `Distance Fwd` and
 `Distance Rev` together at the end, both hands-on and panel-only. Each requires

@@ -148,7 +148,7 @@ probe** of about 6 s, so the whole warm-up is ≈ 56 s. It logs each warm-up ste
 are thrown away: the warm-up feeds neither the calibration nor the test or the
 regression.
 
-After the twenty steps the probe runs four raw `SetTracksRaw` phases on both
+After the twenty steps the probe runs four raw `SetTracks` (`RAW`) phases on both
 tracks, with these exact log lines and durations:
 
 1. `motor-warmup: probe Forward 30%` — 1 000 ms
@@ -175,7 +175,7 @@ pre-dispatch warm-up. The measure boot runs outside a Procedure, so it calls
 `motor_sweep::run_warm_up(None)` before the regression; that is the same shared
 implementation, with no claim (so no Stop or floor-drop checks).
 
-It commands raw `SetTracksRaw` so no curve is applied (the point is load, not a
+It commands raw `SetTracks` (`RAW`) so no curve is applied (the point is load, not a
 corrected speed), and it includes the **pair 100 % step**, so like the full sweep
 it needs the **≥ 2 A** supply. The two-boot split and its safety rules are
 unchanged: the warm-up runs as part of the dispatched Procedure in phase 1 and
@@ -229,7 +229,7 @@ Each step:
 1. brakes both tracks and waits for **Quiescence** on each — no encoder pulses
    for 250 ms, with a 2 s timeout invalidating the point;
 2. resets both counters and confirms a fresh sample at zero;
-3. commands both tracks at the step power with raw `SetTracksRaw`;
+3. commands both tracks at the step power with raw `SetTracks` (`RAW`);
 4. discards the first 500 ms and counts each track's delta over 2 000 ms.
 
 A dead encoder task aborts after 500 ms without a fresh sample. A floor drop
@@ -254,7 +254,7 @@ basic-motor: Left forward 50% invalid: stale sample
 ```
 
 When a curve is loaded it then runs two curve-applied verification passes on the
-motor-only `SetTracksMotorOnly` path (Direction Speed Trim skipped) and logs each
+motor-only `SetTracks` path (`MOTOR_ONLY`, Direction Speed Trim skipped) and logs each
 corrected pair plus the averaged result:
 
 ```text
@@ -327,14 +327,14 @@ so a board with an old record reports no motor calibration until it is re-run.
 ## 5. What the Basic Motor Test measures
 
 Before the measured cycles, the test runs the discarded 20-step raw pair warm-up
-described above. The **raw cycle** commands `SetTracksRaw` on purpose: it measures
+described above. The **raw cycle** commands `SetTracks` (`RAW`) on purpose: it measures
 the drivetrain, not the curve. Both tracks run simultaneously, so the raw counts
 already show the same condition normal driving uses. The `Raw cnt` and `Corr`
 tables show the raw counts and the curve in force for each track.
 
 **Do not use the raw counts to judge calibration accuracy.** To judge the curve,
 the test then runs **two curve-applied verification cycles** through the
-motor-only `SetTracksMotorOnly` path (the curve with Direction Speed Trim
+motor-only `SetTracks` path (`MOTOR_ONLY`, the curve with Direction Speed Trim
 skipped). Each corrected pair's counts give a Track Divergence and each
 repeat's four corrected Test Leg counts give an All-Leg Divergence
 `(max − min) / min`; the two passes are averaged per point. The worst gated
@@ -429,8 +429,8 @@ Test Leg counts are available:
 
 1. brake both tracks and wait for Quiescence;
 2. reset both counters;
-3. command both tracks at the same signed power with motor-only
-   `SetTracksMotorOnly` (curve applied, Direction Speed Trim skipped);
+3. command both tracks at the same signed power with motor-only `SetTracks`
+   (`MOTOR_ONLY`: curve applied, Direction Speed Trim skipped);
 4. discard 500 ms, then measure both encoder deltas over 2 000 ms;
 5. log
    `bench-precision: dir=Forward p=40 rep=1 L=552 R=558 div=1.1`;
@@ -564,16 +564,16 @@ exit of `124` is normal for the session.
 1. **Readiness** — waits for the saved calibration load, a motor-rail sample,
    the IMU DMP stream's first sample plus the same 150 ms filter stabilisation
    wait as the drive preflight, then starts the encoder sampler at 10 ms.
-2. **Steady-state yaw rate versus duty** — drives ordinary `SetTracksRaw` in
+2. **Steady-state yaw rate versus duty** — drives ordinary `SetTracks` (`RAW`) in
    place at duties **25, 35, 45, 55, 65, 75 %**, clockwise and counter-clockwise
    interleaved at each duty. Each point discards a 400 ms spin-up and measures a
    600 ms steady window, then brakes and confirms Braked Rest.
 3. **Short Correction Step from rest** — drives the guard-bypassing
-   `CorrectionStep` command at 60 % for 200 ms, three repeats per direction, from
-   confirmed braked rest. It reports the breakaway delay from the command to the
-   first 0.2° yaw displacement and the resting yaw displacement after `BrakeAll`
-   and confirmed rest.
-4. **Short Brake versus Coast** — spins up ordinary `SetTracksRaw` at 60 %,
+   `SetTracks` (`CORRECTION_STEP`) command at 60 % for 200 ms, three repeats per
+   direction, from confirmed braked rest. It reports the breakaway delay from the
+   command to the first 0.2° yaw displacement and the resting yaw displacement
+   after `BrakeAll` and confirmed rest.
+4. **Short Brake versus Coast** — spins up ordinary `SetTracks` (`RAW`) at 60 %,
    measures the rolling window, then commands `BrakeAll` (Short Brake) or
    `CoastAll` (Coast) from that same duty in both directions. It reports the
    stop time and stop distance from the stop command until yaw stays within 0.2°

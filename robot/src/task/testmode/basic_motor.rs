@@ -5,10 +5,11 @@
 //! ends in a held Result Report, and the operator's Back dismisses it. The cycles
 //! answer different questions:
 //!
-//! - the **raw** cycle commands `SetTracksRaw`, so it measures the drivetrain and
-//!   is the same sweep the Motor Calibration measures;
-//! - the **corrected** cycles command `SetTracksMotorOnly`, so the loaded curve is
-//!   applied with Direction Speed Trim skipped, and the worst mean Track
+//! - the **raw** cycle commands `SetTracks` with the raw policy, so it measures
+//!   the drivetrain and is the same sweep the Motor Calibration measures;
+//! - the **corrected** cycles command `SetTracks` with the motor-only policy, so
+//!   the loaded curve is applied with Direction Speed Trim skipped, and the worst
+//!   mean Track
 //!   Divergence and All-Leg Divergence at 30–100 % are the motor-curve accuracy
 //!   the operator can actually expect.
 //!
@@ -145,8 +146,8 @@ async fn basic_motor_test_task(claim: Claim) {
     progress = progress.after(motor_sweep::TOTAL_STEPS);
 
     // Second and third cycles: the same pairs through the motor-only
-    // `SetTracksMotorOnly` path, so the saved curve is applied without Direction
-    // Speed Trim. Two repeats make the reported divergence robust against a single
+    // `SetTracks` path, so the saved curve is applied without Direction Speed
+    // Trim. Two repeats make the reported divergence robust against a single
     // noisy window.
     // This is the number the operator can use to judge the calibration, while the
     // raw counts above are the drivetrain, not the calibration error.
@@ -322,8 +323,8 @@ fn log_step(leg: touch_ui::TestLeg, power: u8, result: PointResult) {
 
 /// Draws and measures the curve-applied verification cycle.
 ///
-/// This is the same sweep through the motor-only `SetTracksMotorOnly` command, so
-/// the loaded curve is applied with Direction Speed Trim skipped. Its purpose is not
+/// This is the same sweep through the motor-only `SetTracks` policy, so the loaded
+/// curve is applied with Direction Speed Trim skipped. Its purpose is not
 /// to measure the drivetrain — the raw cycle already did that — but to measure
 /// how closely the two tracks and both directions actually match once the
 /// calibration has corrected them. Each pass

@@ -31,12 +31,16 @@ pub enum DriveCommand {
 }
 
 /// Which calibration layers a `DriveDistance` intent's track commands apply.
+///
+/// The drive-domain choice between the two guarded calibration paths; the
+/// adapter maps it onto the motor driver's `TrackPolicy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DriveCalibrationPath {
-    /// The Motor Calibration Curve and Direction Speed Trim (`SetTracks`).
+    /// The Motor Calibration Curve and Direction Speed Trim
+    /// (`TrackPolicy::TRIMMED`).
     Trimmed,
     /// The Motor Calibration Curve with Direction Speed Trim skipped
-    /// (`SetTracksMotorOnly`).
+    /// (`TrackPolicy::MOTOR_ONLY`).
     MotorOnly,
 }
 
