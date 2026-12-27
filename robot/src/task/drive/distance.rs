@@ -36,7 +36,7 @@ use crate::{
                 data::{self as feedback, IMU_FEEDBACK_CHANNEL},
             },
             state::ActiveIntent,
-            types::{CompletionStatus, DriveCalibrationPath, DriveCompletion},
+            types::{self, CompletionStatus, DriveCalibrationPath, DriveCompletion},
         },
         sensors::imu::ImuMeasurement,
     },
@@ -135,9 +135,11 @@ pub(super) async fn init_continuous(direction: DriveDirection, speed: u8, comple
 /// Initialise an internal Floor-Drop Escape move.
 ///
 /// Resolves the travel direction's encoder scale, builds the fixed 80 % 5 cm
-/// model intent and starts the normal distance sensor streams. The caller wakes
-/// the drivers and has already checked the escape interlock; this never runs
-/// the Floor-Drop Gate pre-flight.
+/// model intent and starts the normal distance sensor streams. The encoder
+/// restart waits for the acknowledged reset before clearing cached feedback, so
+/// the escape cannot latch a stale pre-reset sample as its baseline. The caller
+/// wakes the drivers and has already checked the escape interlock; this never
+/// runs the Floor-Drop Gate pre-flight.
 pub(super) async fn init_escape(direction: EscapeDirection) -> ActiveIntent {
     let drive_direction = match direction {
         EscapeDirection::Forward => DriveDirection::Forward,
@@ -172,9 +174,9 @@ struct PollParams {
 ///
 /// Before every model step the opposite-sensor `Floor` and pair `Armed`
 /// interlock is rechecked; the escape stops and its braking teardown stops the
-/// tracks as soon as either fails. The escape uses the normal `Trimmed`
-/// calibration path and shares the distance controller's stall and
-/// encoder-timeout handling.
+/// tracks as soon as either fails, logging the current floor-drop snapshot at
+/// the failure point. The escape uses the normal `Trimmed` calibration path and
+/// shares the distance controller's stall and encoder-timeout handling.
 pub(super) async fn run_escape_poll(model: &mut Intent, direction: EscapeDirection) -> IntentPoll {
     run_poll(
         model,
@@ -216,10 +218,18 @@ async fn run_poll(model: &mut Intent, params: PollParams) -> IntentPoll {
     let mut last_trace_logged_ms: Option<u64> = None;
 
     loop {
-        if let Some(direction) = params.escape_direction
-            && !escape_interlock(perception::floor_drop_status(), direction)
-        {
-            return IntentPoll::Step(adapter::adapter_failure(model, ESCAPE_INTERLOCK_LABEL));
+        if let Some(direction) = params.escape_direction {
+            let status = perception::floor_drop_status();
+            if !escape_interlock(status, direction) {
+                info!(
+                    "Floor-drop escape: interlock lost direction={=str} front={=str} rear={=str} pair={=str}",
+                    types::escape_direction_label(direction),
+                    perception::floor_state_label(status.front),
+                    perception::floor_state_label(status.rear),
+                    perception::pair_state_label(status.pair),
+                );
+                return IntentPoll::Step(adapter::adapter_failure(model, ESCAPE_INTERLOCK_LABEL));
+            }
         }
 
         let step = model.step(&observation);
@@ -296,6 +306,11 @@ fn drain_latest_imu() -> Option<ImuMeasurement> {
 }
 
 /// Start the distance IMU stream and encoder sampling.
+///
+/// `start_encoder_sampling` stops the encoder task, waits for its acknowledged
+/// counter reset, clears cached feedback, then starts sampling. That ordering
+/// keeps a pre-reset sample from becoming the first baseline of a drive or
+/// Floor-Drop Escape.
 async fn start_sensors(kind: &DriveDistanceKind) {
     lifecycle::start_distance_imu(kind);
     lifecycle::start_encoder_sampling(ENCODER_SAMPLING_INTERVAL_MS, true).await;

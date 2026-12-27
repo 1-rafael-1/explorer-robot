@@ -205,6 +205,11 @@ impl DriveLoop {
                 self.active_intent = Some(intent);
             }
             Either::Second(kind) => {
+                info!(
+                    "Floor-drop escape ended: direction={=str} outcome=interrupted reason={=str} stage=init",
+                    types::escape_direction_label(direction),
+                    types::interrupt_kind_label(kind),
+                );
                 self.handle_interrupt(kind).await;
                 execute_intent_teardown(IntentTeardown::EscapeBrake).await;
                 crate::task::sensors::rangefinder::release_escape_hold();
@@ -321,11 +326,10 @@ impl DriveLoop {
         if let Some(direction) = escape_direction(status) {
             crate::task::sensors::rangefinder::acquire_escape_hold();
             self.pending_escape = Some(direction);
-            let label = match direction {
-                EscapeDirection::Forward => "forward",
-                EscapeDirection::Reverse => "reverse",
-            };
-            info!("Floor-drop escape: direction={=str}", label);
+            info!(
+                "Floor-drop escape: direction={=str}",
+                types::escape_direction_label(direction)
+            );
         }
     }
 
@@ -351,9 +355,18 @@ impl DriveLoop {
             let completion_requested = intent.completion_requested();
             let teardown = intent.teardown();
             let telemetry = intent.cancellation_telemetry();
+            let escape_direction = intent.escape_direction();
 
             execute_intent_teardown(teardown).await;
             if teardown.is_escape() {
+                if let Some(direction) = escape_direction {
+                    info!(
+                        "Floor-drop escape ended: direction={=str} outcome=interrupted reason={=str} telemetry={:?}",
+                        types::escape_direction_label(direction),
+                        types::interrupt_kind_label(kind),
+                        defmt::Debug2Format(&telemetry),
+                    );
+                }
                 crate::task::sensors::rangefinder::release_escape_hold();
             }
             api::send_completion(

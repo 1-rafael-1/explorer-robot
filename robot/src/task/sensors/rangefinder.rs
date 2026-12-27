@@ -296,7 +296,7 @@ pub async fn rangefinder_task(session: RangefinderSession) {
             EnabledEnd::Disabled => {}
             EnabledEnd::Failed => {
                 warn!("[rangefinder] pair failed permanently");
-                hold_failed().await;
+                hold_failed(&front_runtime, &rear_runtime).await;
             }
         }
     }
@@ -320,7 +320,7 @@ async fn serve_enabled(
     let status = runtime_status(front_runtime, rear_runtime, PairState::Arming);
     set_pair_state(PairState::Arming);
     publish(front_runtime, rear_runtime, PairState::Arming, false).await;
-    apply_floor_drops(drops, status).await;
+    apply_floor_drops(front_runtime, rear_runtime, drops, status).await;
 
     let front_ok = init_sensor(front, front_runtime, delay).await;
     let rear_ok = init_sensor(rear, rear_runtime, delay).await;
@@ -339,7 +339,7 @@ async fn serve_enabled(
         let status = runtime_status(front_runtime, rear_runtime, PairState::Failed);
         set_pair_state(PairState::Failed);
         publish(front_runtime, rear_runtime, PairState::Failed, false).await;
-        apply_floor_drops(drops, status).await;
+        apply_floor_drops(front_runtime, rear_runtime, drops, status).await;
         power_down(front, rear).await;
         return EnabledEnd::Failed;
     }
@@ -350,7 +350,7 @@ async fn serve_enabled(
     let initial_status = runtime_status(front_runtime, rear_runtime, initial);
     set_pair_state(initial);
     publish(front_runtime, rear_runtime, initial, initial_drop).await;
-    apply_floor_drops(initial_drops, initial_status).await;
+    apply_floor_drops(front_runtime, rear_runtime, initial_drops, initial_status).await;
 
     let mut ticker = Ticker::every(Duration::from_millis(u64::from(RANGING_PERIOD_MS)));
 
@@ -409,7 +409,7 @@ async fn serve_enabled(
         let status = runtime_status(front_runtime, rear_runtime, pair);
         set_pair_state(pair);
         publish(front_runtime, rear_runtime, pair, drops.any()).await;
-        apply_floor_drops(drops, status).await;
+        apply_floor_drops(front_runtime, rear_runtime, drops, status).await;
     }
 }
 
@@ -565,7 +565,8 @@ async fn recover_sensor(
     let drops = side_drops(side, runtime, other_runtime);
     let status = side_status(side, runtime, other_runtime, pair);
     publish_for(side, runtime, other_runtime, pair, drops.any()).await;
-    apply_floor_drops(drops, status).await;
+    let (front, rear) = side_runtimes(side, runtime, other_runtime);
+    apply_floor_drops(front, rear, drops, status).await;
 
     while let Some(attempt) = runtime.lifecycle.begin_attempt() {
         let outcome = {
@@ -608,7 +609,8 @@ async fn recover_sensor(
                 let status = side_status(side, runtime, other_runtime, pair);
                 set_pair_state(pair);
                 publish_for(side, runtime, other_runtime, pair, drops.any()).await;
-                apply_floor_drops(drops, status).await;
+                let (front, rear) = side_runtimes(side, runtime, other_runtime);
+                apply_floor_drops(front, rear, drops, status).await;
             }
         };
 
@@ -657,17 +659,29 @@ async fn disarm(front_runtime: &mut SensorRuntime, rear_runtime: &mut SensorRunt
     rear_runtime.reset();
     set_pair_state(PairState::Off);
     crate::system::state::rangefinder::clear().await;
-    apply_floor_drops(perception::FloorDrops::new(false, false), disabled_status()).await;
+    apply_floor_drops(
+        front_runtime,
+        rear_runtime,
+        perception::FloorDrops::new(false, false),
+        disabled_status(),
+    )
+    .await;
 }
 
 /// Hold a latched failure until an explicit disable releases it.
-async fn hold_failed() {
+async fn hold_failed(front_runtime: &SensorRuntime, rear_runtime: &SensorRuntime) {
     loop {
         match COMMAND.receive().await {
             RangefinderCommand::Disable => {
                 set_pair_state(PairState::Off);
                 crate::system::state::rangefinder::clear().await;
-                apply_floor_drops(perception::FloorDrops::new(false, false), disabled_status()).await;
+                apply_floor_drops(
+                    front_runtime,
+                    rear_runtime,
+                    perception::FloorDrops::new(false, false),
+                    disabled_status(),
+                )
+                .await;
                 return;
             }
             RangefinderCommand::Enable(request) => {
@@ -731,6 +745,18 @@ const fn side_drops(side: SensorSide, runtime: &SensorRuntime, other: &SensorRun
     }
 }
 
+/// The runtime views for a recovery pass, in front/rear order.
+const fn side_runtimes<'a>(
+    side: SensorSide,
+    runtime: &'a SensorRuntime,
+    other: &'a SensorRuntime,
+) -> (&'a SensorRuntime, &'a SensorRuntime) {
+    match side {
+        SensorSide::Front => (runtime, other),
+        SensorSide::Rear => (other, runtime),
+    }
+}
+
 /// The reported floor states and pair state for a recovery pass, in front/rear
 /// order.
 const fn side_status(
@@ -747,10 +773,54 @@ const fn side_status(
 
 /// Write the per-sensor and aggregate floor-drop flags and the floor/pair
 /// snapshot, raising the aggregate edge when it changes.
-async fn apply_floor_drops(drops: perception::FloorDrops, status: FloorDropStatus) {
-    if perception::set_floor_drop(drops, status) != ChangeDetected::NoChange {
+///
+/// Also logs each coherent floor/pair snapshot change with the last reading
+/// context for both sides, so stale or `Unknown` flicker is diagnosable from
+/// the RTT log alone. Unchanged snapshots are silent.
+async fn apply_floor_drops(
+    front: &SensorRuntime,
+    rear: &SensorRuntime,
+    drops: perception::FloorDrops,
+    status: FloorDropStatus,
+) {
+    let previous = perception::floor_drop_status();
+    let change = perception::set_floor_drop(drops, status);
+    if previous != status {
+        log_floor_status_change(previous, status, front, rear);
+    }
+    if change != ChangeDetected::NoChange {
         raise_event(Events::FloorDropDetected { detected: drops.any() }).await;
     }
+}
+
+/// Log one coherent floor/pair snapshot change with the last reading context.
+///
+/// The per-sensor context is the last reading's range, decoded status and raw
+/// status. This is only called on a change, never on every ranging sample.
+fn log_floor_status_change(
+    previous: FloorDropStatus,
+    status: FloorDropStatus,
+    front: &SensorRuntime,
+    rear: &SensorRuntime,
+) {
+    let now = now_ms();
+    let front_telemetry = front.telemetry(now);
+    let rear_telemetry = rear.telemetry(now);
+    info!(
+        "[rangefinder] floor change: front={=str}->{=str} rear={=str}->{=str} pair={=str}->{=str} f rng={=?} sts={:?} raw={=?} r rng={=?} sts={:?} raw={=?}",
+        perception::floor_state_label(previous.front),
+        perception::floor_state_label(status.front),
+        perception::floor_state_label(previous.rear),
+        perception::floor_state_label(status.rear),
+        perception::pair_state_label(previous.pair),
+        perception::pair_state_label(status.pair),
+        front_telemetry.range_mm,
+        Debug2Format(&front_telemetry.status),
+        front_telemetry.raw_status,
+        rear_telemetry.range_mm,
+        Debug2Format(&rear_telemetry.status),
+        rear_telemetry.raw_status,
+    );
 }
 
 /// Store a new pair state in the lock-free status cell.

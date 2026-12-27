@@ -75,6 +75,9 @@ pub(super) async fn init(
     })
     .await;
     motion::set_track_speeds(0, 0).await;
+    // Default builds start no encoder sampling, so clear the cached sample for
+    // them. With `telemetry_logs`, `start_encoder_sampling` clears again after
+    // the acknowledged reset and before sampling starts.
     feedback::clear_encoder_measurement().await;
     #[cfg(feature = "telemetry_logs")]
     lifecycle::start_encoder_sampling(ENCODER_SAMPLING_INTERVAL_MS, true).await;

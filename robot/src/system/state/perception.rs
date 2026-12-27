@@ -98,6 +98,26 @@ pub enum ChangeDetected {
     ChangedToCleared,
 }
 
+/// Short log label for one sensor's reported floor state.
+pub const fn floor_state_label(state: FloorState) -> &'static str {
+    match state {
+        FloorState::Unknown => "Unknown",
+        FloorState::Floor => "Floor",
+        FloorState::Drop => "Drop",
+    }
+}
+
+/// Short log label for the pair's Floor-Drop Protection state.
+pub const fn pair_state_label(pair: PairState) -> &'static str {
+    match pair {
+        PairState::Off => "Off",
+        PairState::Arming => "Arming",
+        PairState::Armed => "Armed",
+        PairState::Degraded => "Degraded",
+        PairState::Failed => "Failed",
+    }
+}
+
 // ── Public accessors (lock-free) ──────────────────────────────────────────────
 
 /// Set the `LiDAR` obstacle flag.

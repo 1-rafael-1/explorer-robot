@@ -19,6 +19,7 @@ pub use drive_core::{
     CompletionTelemetry, DriveDirection, DriveDistanceKind, RotationDirection, RotationMotion, TurnDirection,
 };
 pub use drive_geometry::SPROCKET_CIRCUMFERENCE_CM;
+use rangefinder::EscapeDirection;
 
 /// Combined motor control and sensor feedback commands
 ///
@@ -231,5 +232,23 @@ impl IntentTeardown {
     /// Whether this is the Floor-Drop Escape braking teardown.
     pub(super) const fn is_escape(self) -> bool {
         matches!(self, Self::EscapeBrake)
+    }
+}
+
+/// Short log label for a Floor-Drop Escape direction.
+pub(super) const fn escape_direction_label(direction: EscapeDirection) -> &'static str {
+    match direction {
+        EscapeDirection::Forward => "forward",
+        EscapeDirection::Reverse => "reverse",
+    }
+}
+
+/// Short log label for a drive interrupt cause.
+pub(super) const fn interrupt_kind_label(kind: InterruptKind) -> &'static str {
+    match kind {
+        InterruptKind::EmergencyBrake => "emergency_brake",
+        InterruptKind::FloorDropBrake => "floor_drop_brake",
+        InterruptKind::Stop => "stop",
+        InterruptKind::CancelCurrent => "cancel_current",
     }
 }

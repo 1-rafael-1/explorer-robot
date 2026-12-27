@@ -19,6 +19,7 @@
 //! commands after a preemption. Active intents are cancelled immediately, while
 //! queued intents are cancelled when dequeued by comparing epochs.
 
+use defmt::info;
 use embassy_futures::select::{Either, select};
 
 use crate::task::drive::{
@@ -80,16 +81,35 @@ pub(super) async fn apply_completion(
     status: CompletionStatus,
     telemetry: types::CompletionTelemetry,
 ) {
-    // Extract completion_requested and teardown before taking the intent.
+    // Extract completion_requested, teardown and escape direction before taking
+    // the intent.
     let (completion_requested, teardown) = loop_state
         .active_intent
         .as_ref()
         .map_or((false, IntentTeardown::None), |i| {
             (i.completion_requested(), i.teardown())
         });
+    let escape_direction = loop_state
+        .active_intent
+        .as_ref()
+        .and_then(super::state::ActiveIntent::escape_direction);
 
     execute_intent_teardown(teardown).await;
     if teardown.is_escape() {
+        if let Some(direction) = escape_direction {
+            let (outcome, reason) = match &status {
+                CompletionStatus::Success => ("completed", "-"),
+                CompletionStatus::Cancelled => ("cancelled", "-"),
+                CompletionStatus::Failed(reason) => ("failed", *reason),
+            };
+            info!(
+                "Floor-drop escape ended: direction={=str} outcome={=str} reason={=str} telemetry={:?}",
+                types::escape_direction_label(direction),
+                outcome,
+                reason,
+                defmt::Debug2Format(&telemetry),
+            );
+        }
         crate::task::sensors::rangefinder::release_escape_hold();
     }
     send_completion(completion_requested, DriveCompletion { status, telemetry }).await;

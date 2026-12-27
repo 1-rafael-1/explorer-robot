@@ -13,6 +13,9 @@
 //! - When an intent completes or is interrupted, the corresponding sensor
 //!   streams must be stopped to prevent stale feedback from leaking into the
 //!   next intent.
+//! - Restarting encoder sampling waits for an acknowledged counter reset before
+//!   clearing cached feedback and starting, so no pre-reset sample can be
+//!   consumed as the next control loop's baseline.
 //!
 //! # Relationship to `data`
 //!
@@ -79,17 +82,34 @@ pub fn stop_distance_imu(_kind: &types::DriveDistanceKind) {
 
 /// Start encoder sampling for distance intents.
 ///
-/// Optionally clears the cached feedback measurement so the control loop
-/// waits for a fresh sample after the encoder counters are reset.
+/// The restart ordering guarantees that no pre-reset sample can be consumed as
+/// a baseline or delivered after the cache is cleared:
+///
+/// 1. `Stop` is queued; the encoder task leaves its sampling branch and stops
+///    publishing.
+/// 2. An acknowledged reset is queued and awaited. FIFO command order means the
+///    encoder task processes the stop first, resets both hardware counters and
+///    only then acknowledges.
+/// 3. With sampling stopped and `Start` not yet queued, no producer can write to
+///    the cached measurement, so clearing it (when `clear_feedback` is set)
+///    cannot race a late pre-reset sample.
+/// 4. `Start` is queued; the next published sample is a fresh post-reset sample.
+///
+/// Passing `clear_feedback = false` preserves the previous cached sample while
+/// still resetting the counters and restarting the sampler deterministically.
 pub async fn start_encoder_sampling(interval_ms: u64, clear_feedback: bool) {
+    encoder_read::send_command(encoder_read::EncoderCommand::Stop).await;
+    encoder_read::reset_counters_and_wait().await;
     if clear_feedback {
         super::data::clear_encoder_measurement().await;
     }
-    encoder_read::send_command(encoder_read::EncoderCommand::Reset).await;
     encoder_read::send_command(encoder_read::EncoderCommand::Start { interval_ms }).await;
 }
 
 /// Stop encoder sampling.
+///
+/// One-way: a subsequent [`start_encoder_sampling`] confirms the stop through
+/// its acknowledged reset before clearing feedback and starting again.
 pub async fn stop_encoder_sampling() {
     encoder_read::send_command(encoder_read::EncoderCommand::Stop).await;
 }

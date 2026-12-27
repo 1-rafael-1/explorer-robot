@@ -148,6 +148,14 @@ impl ActiveIntent {
         }
     }
 
+    /// The Floor-Drop Escape direction for an escape intent, or `None` otherwise.
+    pub(super) const fn escape_direction(&self) -> Option<EscapeDirection> {
+        match self {
+            Self::FloorDropEscape { direction, .. } => Some(*direction),
+            _ => None,
+        }
+    }
+
     /// Returns cancellation telemetry appropriate for this intent type.
     pub(super) fn cancellation_telemetry(&self) -> super::types::CompletionTelemetry {
         match self {

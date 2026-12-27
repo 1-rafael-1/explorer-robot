@@ -37,6 +37,12 @@
 //! let pulses = measurement.left;  // This is the delta!
 //! ```
 //!
+//! Callers that must know the reset has been applied before they clear cached
+//! feedback or restart sampling use [`reset_counters_and_wait`]. It waits for
+//! the encoder task to zero both hardware counters and acknowledge the request;
+//! the drive task's restart path then clears its cached measurement while
+//! sampling is stopped and only afterwards sends `Start`.
+//!
 //! # Encoder Hardware
 //!
 //! - **Type**: Single-channel pulse counting (not quadrature)
@@ -54,9 +60,12 @@
 //!
 //! Note: Faster sampling increases CPU load but provides better time resolution
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use defmt::info;
+use embassy_futures::select::{Either, select};
 use embassy_rp::pwm::Pwm;
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, signal::Signal};
 use embassy_time::{Duration, Instant, Timer};
 
 use crate::task::drive;
@@ -79,8 +88,21 @@ pub enum EncoderCommand {
     /// Reset all encoder counters to zero
     ///
     /// Useful for measuring deltas during maneuvers. After reset, the next
-    /// measurement will show how many pulses occurred since the reset.
+    /// measurement will show how many pulses occurred since the reset. This
+    /// command is fire-and-forget; [`EncoderCommand::ResetAcknowledged`] and
+    /// [`reset_counters_and_wait`] confirm the reset was applied.
     Reset,
+
+    /// Reset all encoder counters to zero and acknowledge `request` once applied.
+    ///
+    /// The reset is applied before the acknowledgement is signalled, in both
+    /// the sampling and stopped branches, so a waiting caller knows every later
+    /// sample is post-reset. The request id lets a waiter ignore stale
+    /// acknowledgements from earlier resets.
+    ResetAcknowledged {
+        /// Monotonic request id echoed back when the reset is applied.
+        request: u32,
+    },
 }
 
 /// Size of the command queue for encoder control
@@ -88,19 +110,49 @@ const COMMAND_QUEUE_SIZE: usize = 16;
 /// Command channel for encoder control
 static ENCODER_COMMAND_CHANNEL: Channel<CriticalSectionRawMutex, EncoderCommand, COMMAND_QUEUE_SIZE> = Channel::new();
 
+/// Next acknowledged-reset request id.
+static NEXT_RESET_REQUEST: AtomicU32 = AtomicU32::new(1);
+/// Highest acknowledged reset request the encoder task has applied.
+static APPLIED_RESET_REQUEST: AtomicU32 = AtomicU32::new(0);
+/// Wakes a caller waiting for an acknowledged reset.
+static RESET_ACK: Signal<CriticalSectionRawMutex, u32> = Signal::new();
+
 /// Send a command to the encoder task
 pub async fn send_command(command: EncoderCommand) {
     ENCODER_COMMAND_CHANNEL.sender().send(command).await;
 }
 
+/// Reset both encoder counters and wait until the encoder task has applied the
+/// reset.
+///
+/// The reset is queued with a monotonic request id and the caller waits for the
+/// matching acknowledgement, which the encoder task signals only after zeroing
+/// both hardware counters. A stale acknowledgement from an earlier reset is
+/// ignored. Combine this with a preceding [`EncoderCommand::Stop`] when the
+/// caller must clear cached feedback with no producer able to refill it.
+pub async fn reset_counters_and_wait() {
+    let request = NEXT_RESET_REQUEST.fetch_add(1, Ordering::Relaxed);
+    send_command(EncoderCommand::ResetAcknowledged { request }).await;
+    loop {
+        if APPLIED_RESET_REQUEST.load(Ordering::Acquire) >= request {
+            return;
+        }
+        let acknowledged = RESET_ACK.wait().await;
+        if acknowledged >= request {
+            return;
+        }
+    }
+}
+
+/// Record that request `request` was applied and wake any waiting caller.
+fn acknowledge_reset(request: u32) {
+    let applied = APPLIED_RESET_REQUEST.fetch_max(request, Ordering::AcqRel).max(request);
+    RESET_ACK.signal(applied);
+}
+
 /// Receive a command (internal use by encoder task)
 async fn receive_command() -> EncoderCommand {
     ENCODER_COMMAND_CHANNEL.receiver().receive().await
-}
-
-/// Try to receive a command without blocking (internal use by encoder task)
-fn try_receive_command() -> Option<EncoderCommand> {
-    ENCODER_COMMAND_CHANNEL.receiver().try_receive().ok()
 }
 
 /// Encoder measurement data
@@ -143,6 +195,45 @@ impl EncoderChannels {
     }
 }
 
+/// Apply one control command to the sampler state.
+///
+/// A reset zeroes both hardware counters before any acknowledgement is
+/// signalled. The same handler runs in the sampling and stopped branches, so a
+/// reset never loses its acknowledgement and a waiting caller cannot deadlock.
+fn apply_command(encoders: &EncoderChannels, command: EncoderCommand, sampling: &mut bool, interval_ms: &mut u64) {
+    match command {
+        EncoderCommand::Start {
+            interval_ms: new_interval,
+        } => {
+            if *sampling {
+                info!(
+                    "Encoder sampling already active, updating interval to {}ms",
+                    new_interval
+                );
+            } else {
+                info!("Starting encoder sampling at {}ms interval", new_interval);
+                *sampling = true;
+            }
+            *interval_ms = new_interval;
+        }
+        EncoderCommand::Stop => {
+            if *sampling {
+                info!("Stopping encoder sampling");
+                *sampling = false;
+            }
+        }
+        EncoderCommand::Reset => {
+            info!("Resetting encoder counters");
+            encoders.reset_all();
+        }
+        EncoderCommand::ResetAcknowledged { request } => {
+            info!("Resetting encoder counters (request {})", request);
+            encoders.reset_all();
+            acknowledge_reset(request);
+        }
+    }
+}
+
 /// Encoder reading task
 ///
 /// Manages encoder sampling and publishes measurements via events.
@@ -166,56 +257,23 @@ pub async fn encoder_read(encoder_left: Pwm<'static>, encoder_right: Pwm<'static
 
     loop {
         if sampling {
-            // Wait for either timeout or command
-            let timeout = Timer::after(Duration::from_millis(interval_ms));
-
-            // Check for commands without blocking
-            if let Some(command) = try_receive_command() {
-                match command {
-                    EncoderCommand::Start {
-                        interval_ms: new_interval,
-                    } => {
-                        info!(
-                            "Encoder sampling already active, updating interval to {}ms",
-                            new_interval
-                        );
-                        interval_ms = new_interval;
-                    }
-                    EncoderCommand::Stop => {
-                        info!("Stopping encoder sampling");
-                        sampling = false;
-                    }
-                    EncoderCommand::Reset => {
-                        info!("Resetting encoder counters");
-                        encoders.reset_all();
-                    }
+            // Wait for either a command or the sampling interval. Selecting the
+            // command channel lets Stop/Reset be applied promptly instead of
+            // waiting out the interval, so a restart acknowledgement is fast and
+            // a stale pre-reset sample cannot sit in flight behind a timeout.
+            match select(receive_command(), Timer::after(Duration::from_millis(interval_ms))).await {
+                Either::First(command) => apply_command(&encoders, command, &mut sampling, &mut interval_ms),
+                Either::Second(()) => {
+                    let measurement = encoders.read_all();
+                    // The drive task holds the encoder mutex only during calibration;
+                    // dropping a reading then is benign — the drive loop isn't consuming them.
+                    let _ = drive::try_send_encoder_measurement(measurement);
                 }
-            } else {
-                // No command, wait for sampling interval
-                timeout.await;
-                let measurement = encoders.read_all();
-                // The drive task holds the encoder mutex only during calibration;
-                // dropping a reading then is benign — the drive loop isn't consuming them.
-                let _ = drive::try_send_encoder_measurement(measurement);
             }
         } else {
-            // Not sampling, wait for start command
-            match receive_command().await {
-                EncoderCommand::Start {
-                    interval_ms: new_interval,
-                } => {
-                    info!("Starting encoder sampling at {}ms interval", new_interval);
-                    interval_ms = new_interval;
-                    sampling = true;
-                }
-                EncoderCommand::Stop => {
-                    // Already stopped, ignore
-                }
-                EncoderCommand::Reset => {
-                    info!("Resetting encoder counters (while stopped)");
-                    encoders.reset_all();
-                }
-            }
+            // Not sampling, wait for the next command
+            let command = receive_command().await;
+            apply_command(&encoders, command, &mut sampling, &mut interval_ms);
         }
     }
 }

@@ -30,7 +30,10 @@ use crate::task::sensors::{encoders::EncoderMeasurement, imu::ImuMeasurement};
 ///
 /// The encoder task forwards measurements here. Drive control loops
 /// read the latest value on demand rather than draining a queue, ensuring
-/// they always see fresh data even if they miss intermediate samples.
+/// they always see fresh data even if they miss intermediate samples. The
+/// drive restart path clears it only after the encoder task has applied an
+/// acknowledged reset and stopped publishing, and before it starts sampling
+/// again, so a pre-reset sample cannot survive into a new intent.
 pub static LATEST_ENCODER_MEASUREMENT: Mutex<CriticalSectionRawMutex, Option<EncoderMeasurement>> = Mutex::new(None);
 
 /// Channel for receiving IMU measurements from the IMU task.
@@ -92,8 +95,11 @@ pub async fn get_latest_encoder_measurement() -> Option<EncoderMeasurement> {
 
 /// Clear the latest encoder measurement.
 ///
-/// Called before starting a new distance drive or calibration step to ensure
-/// the next read waits for a fresh sample after the encoder counters are reset.
+/// Called between an acknowledged encoder reset (with sampling stopped) and the
+/// following start so the next read waits for a fresh post-reset sample. The
+/// clear must happen after the reset has been applied: a sample still in flight
+/// from the previous sampling session would otherwise repopulate the cell with
+/// pre-reset counts and become a huge delta baseline in the drive model.
 pub async fn clear_encoder_measurement() {
     let mut latest = LATEST_ENCODER_MEASUREMENT.lock().await;
     *latest = None;
