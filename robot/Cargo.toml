@@ -29,6 +29,11 @@ bench_motor_measure = []
 # against scripted synthetic observations with a recording, non-motor executor.
 # Off by default; no Procedure and no panel screen. See `scripts/drive-bench-sim.sh`.
 bench_drive_sim = []
+# Permanent hardware-in-the-loop yaw-step characterisation bench: boot straight
+# into the scripted steady-state, short Correction Step and Short Brake versus
+# Coast routine. Off by default; no Procedure and no panel screen. See
+# `scripts/yaw-bench-step.sh` and `docs/agents/motor-bench.md`.
+bench_yaw_step = ["drive-core/bench"]
 # Bench: enable the LiDAR ~10 s after boot so the link path can be exercised without the
 # panel (Room Scan is panel-only). Off by default; the production build is unchanged.
 bench_lidar = []

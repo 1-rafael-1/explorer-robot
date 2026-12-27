@@ -54,6 +54,8 @@ mod bench_drive_sim;
 mod bench_lidar;
 #[cfg(any(feature = "bench_motor_calibrate", feature = "bench_motor_measure"))]
 mod bench_precision;
+#[cfg(feature = "bench_yaw_step")]
+mod bench_yaw_step;
 pub mod build_identity;
 mod resources;
 mod system;
@@ -538,6 +540,8 @@ fn main() -> ! {
         bench_precision::init(spawner);
         #[cfg(feature = "bench_drive_sim")]
         bench_drive_sim::init(spawner);
+        #[cfg(feature = "bench_yaw_step")]
+        bench_yaw_step::init(spawner);
         #[cfg(feature = "bench_lidar")]
         bench_lidar::init(spawner);
     });

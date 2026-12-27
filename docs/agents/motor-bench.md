@@ -1,14 +1,16 @@
 # Motor HIL bench testing
 
 How an agent exercises the motor calibration, the Basic Motor Test, the
-corrected-divergence regression and the drive-intent simulation on the real board
-without touching the panel. The permanent harness is the non-default
-`bench_motor_calibrate`, `bench_motor_measure` and `bench_drive_sim` firmware
-features plus `scripts/motor-bench-precision.sh` and `scripts/drive-bench-sim.sh`;
-the Stop and floor-drop checks below still use the normal Procedure seam and
-`defmt` logs over RTT.
+corrected-divergence regression, the drive-intent simulation and the yaw-step
+characterisation on the real board without touching the panel. The permanent
+harness is the non-default
+`bench_motor_calibrate`, `bench_motor_measure`, `bench_drive_sim` and
+`bench_yaw_step` firmware features plus `scripts/motor-bench-precision.sh`,
+`scripts/drive-bench-sim.sh` and `scripts/yaw-bench-step.sh`; the Stop and
+floor-drop checks below still use the normal Procedure seam and `defmt` logs
+over RTT.
 
-The panel is the only normal input. For an agent, the reliable seams are the two
+The panel is the only normal input. For an agent, the reliable seams are the
 bench features and, for a one-off check, a temporary auto-start task that
 dispatches a Procedure after boot. Remove every temporary change before
 committing; the permanent features stay.
@@ -110,6 +112,10 @@ not normal Activities.
 
 **`bench_drive_sim`** is the drive-intent simulation; see §8. It follows the same
 rule: off by default, no Procedure and no panel screen.
+
+**`bench_yaw_step`** is the yaw-step characterisation bench; see §9. It also
+follows that rule: off by default, no Procedure, no panel screen and no new logs
+in the default build.
 
 **`bench_motor_calibrate`** waits for `calibration::is_initialized()`, then:
 
@@ -503,7 +509,124 @@ floor-drop gate clear, so it does not block motor motion; an uncovered pair look
 would report a floor drop. `bench_drive_sim` issues no motor commands, so it is unaffected. Leave the
 real gate in place.
 
-## 9. Stop, floor-drop, brake
+## 9. Yaw-step bench (`bench_yaw_step`)
+
+`bench_yaw_step` is the permanent feature-gated HIL characterisation harness for
+the turn-heading work. It is not a Procedure and has no panel screen or Result
+Report. It lives in `robot/src/bench_yaw_step/`, compiled only under the
+feature; the pure sweep schedule and measurement aggregation live in
+`drive-core`'s `yaw_bench` module behind its `bench` feature, with host tests.
+The feature is its own benchmark log gate: the default build compiles no harness,
+timers, tasks or new logs, and no IMU or encoder lifecycle changes.
+
+### Build and run
+
+```sh
+probe-rs list
+scripts/yaw-bench-step.sh
+```
+
+The script builds with `--features bench_yaw_step`, flashes, resets, captures
+RTT to `/tmp/yaw-bench-step.log`, prints every `bench-yaw:` line and exits 0
+only when `bench-yaw: complete status=ok` appears. Use a release build. To run
+the commands directly:
+
+```sh
+cargo build -p explorer-robot --release --features bench_yaw_step
+timeout -k 5 120 probe-rs run --chip RP235x --protocol swd --speed 16000 \
+  target/thumbv8m.main-none-eabihf/release/explorer-robot > /tmp/yaw-bench-step.log 2>&1
+```
+
+`timeout` is deliberate: `probe-rs run` runs until the target stops. A timeout
+exit of `124` is normal for the session.
+
+### Safety, power and setup
+
+- The routine boots straight into motor motion without the panel, a Procedure or
+  the Floor-Drop Gate, like the other bench phases. Keep the robot on a clear,
+  level surface with room to rotate in place, hands and cables clear, and the
+  probe cable slack.
+- Keep the rangefinders covered so the covered pair does not report a floor drop;
+  the harness issues no floor-drop gate check of its own.
+- Both tracks run together (in-place rotation), up to 75 % on the sweep and 60 %
+  on the step and stop sections. Use a bench supply rated for **≥ 2 A** (2000 mA),
+  as for the precision bench's pair steps. The measured rail voltage and the
+  compensation factor are logged in the `meta` line; a rail below 6 V disables
+  voltage compensation and makes the run less comparable.
+- The routine is bounded: every wait, window and rest check has a timeout, and it
+  always finishes with `BrakeAll` (Short Brake), stops the encoder sampler and
+  stops the IMU stream before holding.
+- It characterises the plant, not the controller: no `PASS`/`FAIL` gate is
+  produced.
+
+### What it measures
+
+1. **Readiness** — waits for the saved calibration load, a motor-rail sample,
+   the IMU DMP stream's first sample plus the same 150 ms filter stabilisation
+   wait as the drive preflight, then starts the encoder sampler at 10 ms.
+2. **Steady-state yaw rate versus duty** — drives ordinary `SetTracksRaw` in
+   place at duties **25, 35, 45, 55, 65, 75 %**, clockwise and counter-clockwise
+   interleaved at each duty. Each point discards a 400 ms spin-up and measures a
+   600 ms steady window, then brakes and settles to rest.
+3. **Short Correction Step from rest** — drives the guard-bypassing
+   `CorrectionStep` command at 60 % for 200 ms, three repeats per direction, from
+   confirmed braked rest. It reports the breakaway delay from the command to the
+   first 0.2° yaw displacement and the resting yaw displacement after `BrakeAll`
+   and confirmed rest.
+4. **Short Brake versus Coast** — spins up ordinary `SetTracksRaw` at 60 %,
+   measures the rolling window, then commands `BrakeAll` (Short Brake) or
+   `CoastAll` (Coast) from that same duty in both directions. It reports the
+   stop time and stop distance from the stop command until yaw stays within 0.2°
+   for 200 ms.
+
+### Log format and parsing
+
+All output has the stable prefix `bench-yaw:` and `key=value` fields:
+
+- `bench-yaw: meta run_id=... feature=bench_yaw_step version=... commit=... dirty=... build_unix=... started_ms=... uptime_ms=... sample_ms=10 rail_v=... vcomp=... motor_run_id=... sweep_points=12`
+  — build identity (manual version, short commit, dirty flag, build time) and
+  run metadata (run id, feature, sample cadence, start/uptime, rail,
+  calibration run id, sweep point count).
+- `bench-yaw: schedule ...` — one line per sweep point and per step/stop
+  schedule entry (`kind=steady|step|stop`, direction, duty, durations).
+- `bench-yaw: sample phase=<tag> dir=<CW|CCW> duty=<pct> rep=<n> t_ms=<u64>
+  yaw_ok=<bool> yaw=<deg> yaw_ms=<u64> enc_ok=<bool> left=<u16> right=<u16>
+  enc_ms=<u64>` — high-rate raw per-sample yaw and encoder data at 10 ms.
+  Phase tags include `pre_sweep`, `spinup`, `steady`, `step_pre`, `step_pulse`,
+  `step_rest`, `stop_pre`, `stop_spinup`, `stop_roll`, `stop_cmd`, `stop_brake`
+  and `stop_coast`.
+- `bench-yaw: rest phase=... dir=... duty=... rep=... ok=<bool> yaw=<deg> elapsed_ms=<u64>`
+  — braked-rest confirmation summary.
+- `bench-yaw: steady dir=... duty=... rate_dps=<f32> rolling=<bool> valid=<bool>
+  yaw_start=<f32> yaw_end=<f32> elapsed_ms=<u64> samples=<u16> enc_ok=<bool>
+  left_delta=<u16> right_delta=<u16>` — one steady-state sweep summary.
+- `bench-yaw: step dir=... duty=... rep=... moved=<bool> delay_ms=<u64>
+  rest_delta_deg=<f32> rest_ok=<bool> pre_rest_ok=<bool> start_yaw=<f32>
+  rest_yaw=<f32> pulse_ms=<u64> enc_ok=<bool> left_delta=<u16> right_delta=<u16>`
+  — one short Correction Step summary.
+- `bench-yaw: stop mode=<brake|coast> dir=... duty=... roll_rate_dps=<f32>
+  stop_time_ms=<u64> stop_delta_deg=<f32> rest_ok=<bool> stop_yaw_valid=<bool>
+  stop_yaw=<f32> rest_yaw=<f32> samples=<u16>` — one stop comparison summary.
+- `bench-yaw: complete status=ok elapsed_ms=<u64> sweep_points=...
+  step_repeats=... stop_modes=...` or `bench-yaw: complete status=aborted
+  reason=<calibration_not_ready|rail_unavailable|imu_not_ready> elapsed_ms=<u64>`
+  — the final completion line.
+
+Useful filters:
+
+```sh
+grep 'bench-yaw: meta' /tmp/yaw-bench-step.log
+grep 'bench-yaw: steady' /tmp/yaw-bench-step.log
+grep 'bench-yaw: step' /tmp/yaw-bench-step.log
+grep 'bench-yaw: stop' /tmp/yaw-bench-step.log
+grep 'bench-yaw: sample' /tmp/yaw-bench-step.log
+grep 'bench-yaw: complete' /tmp/yaw-bench-step.log
+```
+
+The raw `sample` lines carry the full capture, so each summary can be
+recomputed with a different window or threshold if needed.
+
+## 10. Stop, floor-drop, brake
 
 - **Stop:** dispatch a Procedure, wait mid-sweep, then call
   `procedure::stop(StopOutcome::Operator, InterruptKind::Stop)`. Expect the
@@ -514,11 +637,12 @@ real gate in place.
   environment issue; do not count it as a motor fault.
 - **Brake-after-fault:** the floor-drop path brakes and fails; verify on glass.
 
-## 10. Cleanup checklist
+## 11. Cleanup checklist
 
-The `bench_motor_calibrate` / `bench_motor_measure` / `bench_drive_sim` features,
-`scripts/motor-bench-precision.sh` and `scripts/drive-bench-sim.sh` are permanent
-and stay. Before committing other changes:
+The `bench_motor_calibrate` / `bench_motor_measure` / `bench_drive_sim` /
+`bench_yaw_step` features, `scripts/motor-bench-precision.sh`,
+`scripts/drive-bench-sim.sh` and `scripts/yaw-bench-step.sh` are permanent and
+stay. Before committing other changes:
 
 - [ ] Delete any temporary `robot/src/bench_auto.rs`.
 - [ ] Revert its `mod bench_auto;` / `bench_auto::init(spawner);` lines.
@@ -534,8 +658,9 @@ and stay. Before committing other changes:
       `cargo fmt --all -- --check`.
 - [ ] Re-run `scripts/motor-bench-precision.sh` with the clean release build.
 - [ ] Re-run `scripts/drive-bench-sim.sh` and capture `drive-sim: PASS`.
+- [ ] Re-run `scripts/yaw-bench-step.sh` and capture `bench-yaw: complete status=ok`.
 
-## 11. Human-only observations
+## 12. Human-only observations
 
 - Result Report contents, Back, and a second run with no stale numbers.
 - The Basic Motor Test's `Corr`-prefixed rows, the `Raw spread` line and the

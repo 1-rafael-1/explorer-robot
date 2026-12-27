@@ -10,7 +10,10 @@
 //! `embassy-*` crate and no `defmt`. The model never reads a clock, starts a
 //! sensor or commands a motor; every timestamp arrives with the observation.
 //! The `std` feature exists only to enable the host integration tests under
-//! `tests/`; the library never links `std`.
+//! `tests/`; the library never links `std`. The `bench` feature enables the pure
+//! schedule and measurement aggregation for the feature-gated yaw-step bench
+//! harness; `std` also compiles it for its host tests. Neither feature is on in
+//! the default firmware build.
 //!
 //! Units: every duration and timestamp is in milliseconds, every encoder count
 //! is the raw 16-bit hardware counter value, and every angle is in degrees.
@@ -23,6 +26,8 @@ mod correction;
 mod distance;
 mod idle;
 mod rotation;
+#[cfg(any(feature = "bench", feature = "std"))]
+pub mod yaw_bench;
 mod yaw_rate;
 
 // ── Drive vocabulary ──────────────────────────────────────────────────────────
