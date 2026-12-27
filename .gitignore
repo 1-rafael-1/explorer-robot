@@ -31,3 +31,10 @@ __pycache__/
 **/*.kicad_pro.lck
 **/*.kicad_sch.lck
 **/*.kicad_pcb.lck
+
+# SolidCraft temp files
+*.xdp-*.tmp-*
+.~*
+
+# Editor backup files (SolidCraft, KiCad, etc.)
+*.bak
