@@ -36,9 +36,9 @@
 //! ([`crate::task::motor_driver::MotorCommand::SetTracksRaw`]), so the calibration
 //! measures the drivetrain rather than the curve it is about to replace. The
 //! Basic Motor Test's verification cycle uses [`SweepMode::Corrected`]
-//! ([`MotorCommand::SetTracks`]), so it measures the result the loaded curve
-//! actually produces. Both modes run the same schedule and the same engines; only
-//! the command differs.
+//! ([`MotorCommand::SetTracksMotorOnly`]), so it measures the result the loaded
+//! curve actually produces with Direction Speed Trim skipped. Both modes run the
+//! same schedule and the same engines; only the command differs.
 //!
 //! A point's count is never read as an absolute-since-reset value: each engine
 //! reports its Measurement Window delta, and an invalid point carries its
@@ -744,7 +744,8 @@ fn rail_at_command() -> (Option<f32>, Option<f32>) {
 /// `power` percent.
 ///
 /// Both tracks are commanded at the same requested power, which is what makes
-/// the measured condition match the condition a corrected `SetTracks` runs in.
+/// the measured condition match the condition a corrected `SetTracksMotorOnly`
+/// runs in.
 pub fn signed_speed(direction: Direction, power: u8) -> i8 {
     // The caller only ever passes one of the ten Power Steps, all at most 100 %.
     let magnitude = i8::try_from(power).unwrap_or(i8::MAX);

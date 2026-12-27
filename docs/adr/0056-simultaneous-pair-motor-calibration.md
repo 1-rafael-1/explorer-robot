@@ -57,8 +57,9 @@ the rounding floor.
   pair: both tracks are commanded at the same requested power and both encoder
   counts are taken over the same **Measurement Window**.
 - The calibration sweep commands raw `SetTracksRaw`, so it measures the drivetrain,
-  not the curve it is about to replace. Normal driving and the bench regression
-  apply the curve through `SetTracks`.
+  not the curve it is about to replace. Normal driving applies the curve through
+  `SetTracks`, and the bench regression applies it through the motor-only
+  `SetTracksMotorOnly`.
 - A cycle is 2 directions × 10 Power Steps = 20 pair steps. The four **Test Legs**
   are still reported, two at a time; the Result Report summary remains per Test
   Leg.

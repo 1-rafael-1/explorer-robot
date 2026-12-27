@@ -254,7 +254,7 @@ pub struct StepIndex {
 enum Pass {
     /// Raw `SetTracksRaw`: the drivetrain with the curve bypassed.
     Raw,
-    /// Curve-applied `SetTracks`: the corrected pair the robot drives.
+    /// Curve-applied `SetTracksMotorOnly`: the corrected pair the test verifies.
     Corrected,
 }
 

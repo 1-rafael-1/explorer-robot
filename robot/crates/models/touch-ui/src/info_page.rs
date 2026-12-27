@@ -318,7 +318,8 @@ fn motor_curve_row(info: &SystemInfo, index: usize) -> InfoRow {
 
 /// Build the Distance page's row `index`.
 ///
-/// Each direction has its own counts/cm, counts/rev, measured status and applied
+/// Each direction shows its applied scale in counts/cm and counts/rev — the
+/// measured scale or the nominal fallback — its measured status and the applied
 /// Direction Speed Trim; the overall Status reads Loaded only when both
 /// directions are measured.
 fn distance_row(info: &SystemInfo, index: usize) -> InfoRow {

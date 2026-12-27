@@ -83,8 +83,8 @@ impl ActionGuard {
 
 /// Execute one non-blocking model action.
 ///
-/// `motor_only` selects the motor-only `SetTracks` path (curve with Direction
-/// Speed Trim skipped) for the track commands this action emits. A
+/// `motor_only` selects the motor-only `SetTracksMotorOnly` path (curve with
+/// Direction Speed Trim skipped) for the track commands this action emits. A
 /// `CorrectionStep` always routes to the dedicated trimmed correction-step
 /// command, never the motor-only path. `WaitUntil` and `Finished` are
 /// observation boundaries the caller handles; if either reaches this function it

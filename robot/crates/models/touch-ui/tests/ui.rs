@@ -1643,11 +1643,18 @@ fn calibration_summary_maps_a_symmetric_record() {
     assert!(!summary.distance.forward.measured);
     assert!(!summary.distance.reverse.measured);
     assert!(!summary.distance.is_loaded());
-    assert_eq!(summary.distance.forward.counts_per_cm, None);
-    assert_eq!(summary.distance.forward.counts_per_rev, None);
+    assert_eq!(summary.distance.forward.counts_per_cm, Some(NOMINAL_COUNTS_PER_CM));
+    assert_eq!(
+        summary.distance.forward.counts_per_rev,
+        Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM),
+        "unmeasured counts per revolution use the nominal fallback"
+    );
     assert_eq!(summary.distance.forward.speed_trim, Some(1.0));
-    assert_eq!(summary.distance.reverse.counts_per_cm, None);
-    assert_eq!(summary.distance.reverse.counts_per_rev, None);
+    assert_eq!(summary.distance.reverse.counts_per_cm, Some(NOMINAL_COUNTS_PER_CM));
+    assert_eq!(
+        summary.distance.reverse.counts_per_rev,
+        Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM)
+    );
     assert_eq!(summary.distance.reverse.speed_trim, Some(1.0));
 
     assert_eq!(summary.dmp.snapshot_version, None);
@@ -1702,13 +1709,24 @@ fn calibration_summary_maps_each_direction_independently() {
     let partial = CalibrationSummary::from_record(&symmetric_record_with(only_forward));
     assert!(partial.distance.forward.measured);
     assert!(!partial.distance.reverse.measured);
-    assert_eq!(partial.distance.reverse.counts_per_cm, None);
+    assert_eq!(partial.distance.reverse.counts_per_cm, Some(NOMINAL_COUNTS_PER_CM));
+    assert_eq!(
+        partial.distance.reverse.counts_per_rev,
+        Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM)
+    );
     assert!(!partial.distance.is_loaded());
 
     let only_reverse = DirectionalDistanceScale::new(None, Some(reverse));
     let partial_reverse = CalibrationSummary::from_record(&symmetric_record_with(only_reverse));
     assert!(!partial_reverse.distance.forward.measured);
-    assert_eq!(partial_reverse.distance.forward.counts_per_cm, None);
+    assert_eq!(
+        partial_reverse.distance.forward.counts_per_cm,
+        Some(NOMINAL_COUNTS_PER_CM)
+    );
+    assert_eq!(
+        partial_reverse.distance.forward.counts_per_rev,
+        Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM)
+    );
     assert!(partial_reverse.distance.reverse.measured);
     assert_eq!(partial_reverse.distance.reverse.counts_per_cm, Some(17.6));
     assert!(!partial_reverse.distance.is_loaded());
@@ -1758,7 +1776,11 @@ fn calibration_summary_maps_a_one_direction_record() {
     assert!(summary.distance.forward.measured);
     assert_eq!(summary.distance.forward.counts_per_cm, Some(17.36));
     assert!(!summary.distance.reverse.measured);
-    assert_eq!(summary.distance.reverse.counts_per_cm, None);
+    assert_eq!(summary.distance.reverse.counts_per_cm, Some(NOMINAL_COUNTS_PER_CM));
+    assert_eq!(
+        summary.distance.reverse.counts_per_rev,
+        Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM)
+    );
     assert!(!summary.distance.is_loaded());
 }
 
@@ -1799,7 +1821,11 @@ fn calibration_summary_maps_partial_direction_speed_trim_with_nominal_fallback()
         (reverse_trim - expected).abs() < 1e-6,
         "expected {expected}, got {reverse_trim}"
     );
-    assert_eq!(summary.distance.reverse.counts_per_cm, None);
+    assert_eq!(summary.distance.reverse.counts_per_cm, Some(NOMINAL_COUNTS_PER_CM));
+    assert_eq!(
+        summary.distance.reverse.counts_per_rev,
+        Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM)
+    );
 }
 
 /// Test that the Distance page reports Loaded only when both directions are
@@ -1809,8 +1835,8 @@ fn distance_page_reports_loaded_only_when_both_directions_are_measured() {
     let mut info = sample_system_info();
     info.distance_calibration = CalibrationStatus::Missing;
     info.calibration.distance.forward = DirectionCalibrationSummary {
-        counts_per_cm: None,
-        counts_per_rev: None,
+        counts_per_cm: Some(NOMINAL_COUNTS_PER_CM),
+        counts_per_rev: Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM),
         measured: false,
         speed_trim: Some(0.989),
     };
@@ -1835,8 +1861,9 @@ fn distance_page_reports_loaded_only_when_both_directions_are_measured() {
 }
 
 /// Test the Distance page's separate Forward and Reverse rows when only one
-/// direction is measured: the overall status is Missing and the unmeasured
-/// direction reports Missing rather than mirroring the measured one.
+/// direction is measured: the overall status is Missing, the unmeasured
+/// direction reports Missing and renders the nominal fallback scale in force,
+/// and it never mirrors the measured direction.
 #[test]
 fn distance_page_shows_each_directions_measured_status() {
     let mut info = sample_system_info();
@@ -1849,8 +1876,8 @@ fn distance_page_shows_each_directions_measured_status() {
             speed_trim: Some(1.0),
         },
         reverse: DirectionCalibrationSummary {
-            counts_per_cm: None,
-            counts_per_rev: None,
+            counts_per_cm: Some(NOMINAL_COUNTS_PER_CM),
+            counts_per_rev: Some(NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM),
             measured: false,
             speed_trim: Some(1.0),
         },
@@ -1865,13 +1892,69 @@ fn distance_page_shows_each_directions_measured_status() {
             ("Fwd counts/rev".to_owned(), "330".to_owned()),
             ("Fwd measured".to_owned(), "measured".to_owned()),
             ("Fwd trim".to_owned(), "1.000".to_owned()),
-            ("Rev counts/cm".to_owned(), UNKNOWN.to_owned()),
-            ("Rev counts/rev".to_owned(), UNKNOWN.to_owned()),
+            ("Rev counts/cm".to_owned(), format!("{NOMINAL_COUNTS_PER_CM:.1}")),
+            (
+                "Rev counts/rev".to_owned(),
+                format!("{:.0}", NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM)
+            ),
             ("Rev measured".to_owned(), "Missing".to_owned()),
             ("Rev trim".to_owned(), "1.000".to_owned()),
             ("Record ver".to_owned(), RECORD_FORMAT_VERSION.to_string()),
         ]
     );
+}
+
+/// Render the Distance page for a record carrying `scales`.
+fn distance_rows_for(scales: DirectionalDistanceScale) -> Vec<(String, String)> {
+    let mut info = sample_system_info();
+    info.distance_calibration = CalibrationStatus::Missing;
+    info.calibration = CalibrationSummary::from_record(&symmetric_record_with(scales));
+    info_rows(InfoPage::Distance, &info)
+}
+
+/// Test that an unmeasured direction renders the nominal scale and effective
+/// trim in either direction while its measured status reports Missing.
+#[test]
+fn distance_page_shows_nominal_fallback_for_unmeasured_direction() {
+    let measured = match DistanceScale::from_counts_per_cm(20.0) {
+        Ok(scale) => scale,
+        Err(error) => unreachable!("20.0 counts/cm is inside the band: {error:?}"),
+    };
+    let nominal_counts_cm = format!("{NOMINAL_COUNTS_PER_CM:.1}");
+    let nominal_counts_rev = format!("{:.0}", NOMINAL_COUNTS_PER_CM * SPROCKET_CIRCUMFERENCE_CM);
+    let nominal_trim = format!("{:.3}", NOMINAL_COUNTS_PER_CM / 20.0);
+    let measured_counts_rev = format!("{:.0}", 20.0 * SPROCKET_CIRCUMFERENCE_CM);
+
+    let forward_measured = distance_rows_for(DirectionalDistanceScale::new(Some(measured), None));
+    assert_eq!(forward_measured[0], ("Status".to_owned(), "Missing".to_owned()));
+    assert_eq!(forward_measured[1], ("Fwd counts/cm".to_owned(), "20.0".to_owned()));
+    assert_eq!(
+        forward_measured[2],
+        ("Fwd counts/rev".to_owned(), measured_counts_rev.clone())
+    );
+    assert_eq!(forward_measured[3], ("Fwd measured".to_owned(), "measured".to_owned()));
+    assert_eq!(forward_measured[4], ("Fwd trim".to_owned(), "1.000".to_owned()));
+    assert_eq!(
+        forward_measured[5],
+        ("Rev counts/cm".to_owned(), nominal_counts_cm.clone())
+    );
+    assert_eq!(
+        forward_measured[6],
+        ("Rev counts/rev".to_owned(), nominal_counts_rev.clone())
+    );
+    assert_eq!(forward_measured[7], ("Rev measured".to_owned(), "Missing".to_owned()));
+    assert_eq!(forward_measured[8], ("Rev trim".to_owned(), nominal_trim.clone()));
+
+    let reverse_measured = distance_rows_for(DirectionalDistanceScale::new(None, Some(measured)));
+    assert_eq!(reverse_measured[0], ("Status".to_owned(), "Missing".to_owned()));
+    assert_eq!(reverse_measured[1], ("Fwd counts/cm".to_owned(), nominal_counts_cm));
+    assert_eq!(reverse_measured[2], ("Fwd counts/rev".to_owned(), nominal_counts_rev));
+    assert_eq!(reverse_measured[3], ("Fwd measured".to_owned(), "Missing".to_owned()));
+    assert_eq!(reverse_measured[4], ("Fwd trim".to_owned(), nominal_trim));
+    assert_eq!(reverse_measured[5], ("Rev counts/cm".to_owned(), "20.0".to_owned()));
+    assert_eq!(reverse_measured[6], ("Rev counts/rev".to_owned(), measured_counts_rev));
+    assert_eq!(reverse_measured[7], ("Rev measured".to_owned(), "measured".to_owned()));
+    assert_eq!(reverse_measured[8], ("Rev trim".to_owned(), "1.000".to_owned()));
 }
 
 /// Test the `Distance Fwd` Procedure identity: short menu label, full direction

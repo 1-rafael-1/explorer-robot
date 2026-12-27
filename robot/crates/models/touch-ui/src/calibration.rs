@@ -62,11 +62,12 @@ impl MotorCalibrationSummary {
 /// One direction's applied **Distance Calibration** values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DirectionCalibrationSummary {
-    /// The measured scale, in counts per centimetre, or `None` when this
-    /// direction is unmeasured.
+    /// The scale in force, in counts per centimetre: the measured scale when
+    /// measured, or the nominal fallback when unmeasured, or `None` when no
+    /// record is loaded.
     pub counts_per_cm: Option<f32>,
-    /// The counts per sprocket revolution implied by the measured scale, or
-    /// `None` when this direction is unmeasured.
+    /// The counts per sprocket revolution implied by the scale in force, or
+    /// `None` when no record is loaded.
     pub counts_per_rev: Option<f32>,
     /// Whether this direction's scale came from Distance Calibration rather than
     /// the nominal fallback.
@@ -79,8 +80,8 @@ pub struct DirectionCalibrationSummary {
 }
 
 impl DirectionCalibrationSummary {
-    /// An unmeasured direction: nominal fallback, no measured values.
-    const UNMEASURED: Self = Self {
+    /// A direction with no record loaded: no values in force to report.
+    const EMPTY: Self = Self {
         counts_per_cm: None,
         counts_per_rev: None,
         measured: false,
@@ -102,8 +103,8 @@ pub struct DistanceCalibrationSummary {
 impl DistanceCalibrationSummary {
     /// A distance part with no record loaded.
     const EMPTY: Self = Self {
-        forward: DirectionCalibrationSummary::UNMEASURED,
-        reverse: DirectionCalibrationSummary::UNMEASURED,
+        forward: DirectionCalibrationSummary::EMPTY,
+        reverse: DirectionCalibrationSummary::EMPTY,
         record_version: None,
     };
 
@@ -284,20 +285,12 @@ fn direction_summary(
     trim: &DirectionSpeedTrim,
     direction: Direction,
 ) -> DirectionCalibrationSummary {
-    let measured = scales.is_measured(direction);
-    let speed_trim = Some(trim.trim(direction));
-    if !measured {
-        return DirectionCalibrationSummary {
-            speed_trim,
-            ..DirectionCalibrationSummary::UNMEASURED
-        };
-    }
     let scale = scales.scale(direction);
     DirectionCalibrationSummary {
         counts_per_cm: Some(scale.counts_per_cm()),
         counts_per_rev: scale.counts_per_rev(SPROCKET_CIRCUMFERENCE_CM),
-        measured,
-        speed_trim,
+        measured: scales.is_measured(direction),
+        speed_trim: Some(trim.trim(direction)),
     }
 }
 
