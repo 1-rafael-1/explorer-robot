@@ -508,6 +508,39 @@ fn a_stalled_step_fails_at_the_effort_bound() {
 }
 
 #[test]
+fn a_stalled_step_whose_braked_rest_is_inside_tolerance_completes_without_a_retry() {
+    // The handoff rests at −8° (2° short). The 55 % step sees no motion onset,
+    // stalls at 1 390, brakes, and its rest lands at −9.7° (0.3° short, inside
+    // the ±0.5° tolerance) at 1 490. Converging at Braked Rest finishes at 1 640
+    // instead of retrying at a higher effort.
+    let samples = &[(1_020, 0.0), (1_040, -2.0), (1_060, -8.0), (1_490, -9.7)];
+    let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
+
+    assert_eq!(correction_steps(&actions), vec![(55, -55)]);
+    assert_eq!(finished_at, 1_640);
+    assert_completed(&intent, Some(0.0), -9.7, -0.3, 640);
+}
+
+#[test]
+fn a_stalled_step_at_the_effort_bound_completes_when_rest_is_inside_tolerance() {
+    // The handoff rests at −80° (10° short) and the bounded ladder runs 55 %,
+    // 65 %, 75 % and 80 %. The 80 % step braked at 2 440 rests at −89.7°
+    // (0.3° short, inside tolerance) from 2 540, so the braked rest check
+    // completes at 2 690 instead of failing CorrectionExhausted.
+    let samples = &[(1_020, 0.0), (1_040, -90.0), (1_060, -80.0), (2_540, -89.7)];
+    let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
+
+    assert_eq!(
+        correction_steps(&actions),
+        vec![(55, -55), (65, -65), (75, -75), (80, -80)]
+    );
+    assert_eq!(finished_at, 2_690);
+    assert_completed(&intent, Some(0.0), -89.7, -0.3, 1_690);
+}
+
+#[test]
 fn a_correction_step_times_out_after_motion_onset() {
     // The handoff rests at −80° (10° short). The step breaks away at 0.0205°/ms
     // and moves 0.41° every 20 ms; after 400 ms it is still 1.8° short and its

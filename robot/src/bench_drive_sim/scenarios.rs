@@ -125,6 +125,14 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: rotate_correction_stall_retry,
     },
     Scenario {
+        name: "rotate_correction_stall_rest_tolerance",
+        run: rotate_correction_stall_rest_tolerance,
+    },
+    Scenario {
+        name: "rotate_correction_stall_bound_tolerance",
+        run: rotate_correction_stall_bound_tolerance,
+    },
+    Scenario {
         name: "rotate_correction_overshoot_tolerance",
         run: rotate_correction_overshoot_tolerance,
     },
@@ -1403,6 +1411,30 @@ fn rotate_correction_stall_retry() -> Result<(), &'static str> {
         return Err("unexpected stalled-retry end time");
     }
     expect_completed(&run, -10.0, 0.0, 810)
+}
+
+/// A stalled step whose braked rest lands inside tolerance completes without a retry.
+fn rotate_correction_stall_rest_tolerance() -> Result<(), &'static str> {
+    const SAMPLES: &[(u64, f32)] = &[(1_020, 0.0), (1_040, -2.0), (1_060, -8.0), (1_490, -9.7)];
+    let run = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(SAMPLES))?;
+
+    expect_pulses(&run, &[(60, -60), (55, -55)])?;
+    if run.end_ms != 1_640 {
+        return Err("unexpected stalled-rest-tolerance end time");
+    }
+    expect_completed(&run, -9.7, -0.3, 640)
+}
+
+/// A stalled step at the effort bound completes when its braked rest is inside tolerance.
+fn rotate_correction_stall_bound_tolerance() -> Result<(), &'static str> {
+    const SAMPLES: &[(u64, f32)] = &[(1_020, 0.0), (1_040, -90.0), (1_060, -80.0), (2_540, -89.7)];
+    let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, sampled_table(SAMPLES))?;
+
+    expect_pulses(&run, &[(60, -60), (55, -55), (65, -65), (75, -75), (80, -80)])?;
+    if run.end_ms != 2_690 {
+        return Err("unexpected stalled-bound-tolerance end time");
+    }
+    expect_completed(&run, -89.7, -0.3, 1_690)
 }
 
 /// An overshoot that ends within tolerance still completes at Braked Rest.

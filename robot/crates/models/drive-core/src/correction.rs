@@ -545,6 +545,11 @@ impl Correction {
                         self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
                         self.confirm_rest(sample.yaw_deg);
                         self.measure_step_response(sample.yaw_deg);
+                        if matches!(purpose, RestPurpose::StallRetry | RestPurpose::StallExhausted) && self.converged()
+                        {
+                            self.complete(obs.now_ms);
+                            return Some(IntentAction::Finished);
+                        }
                         match purpose {
                             RestPurpose::Handoff => {
                                 self.phase = Phase::IterationEntry;
