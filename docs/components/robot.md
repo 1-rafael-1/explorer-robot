@@ -278,6 +278,15 @@ Use `--features telemetry_logs` when bench-testing those:
 cargo run -p explorer-robot --release --features telemetry_logs
 ```
 
+Turns Test also carries the telemetry-gated DMP lifecycle A/B. The baseline
+`--features telemetry_logs` build stops and restarts the DMP between turns;
+`--features telemetry_logs_dmp_continuous` holds one stream across all turns,
+settles and the inter-block pause. The captures identify the arm with
+`turns: dmp_ab mode=...` (plus build identity and start time), log fresh-start
+transient and stable yaw with `imu: fresh_start`, and log per-phase zero-motion
+yaw under `turns: settle_yaw`. Default builds keep the per-turn lifecycle and
+emit none of these logs; cold-start DMP Settling is unchanged.
+
 ### Recovery
 
 If the application is stale but the board still runs, re-running `cargo run

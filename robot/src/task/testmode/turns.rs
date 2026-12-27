@@ -24,12 +24,15 @@
 //! completed turn logs an always-on INFO summary, the final outcome is logged,
 //! and test phase transitions stay behind `telemetry_logs`.
 //!
-//! Under `telemetry_logs` only, the rotation IMU is held streaming across each
-//! turn into its Brake/Idle settle so the same DMP session observes the settle
-//! and resting yaw; the stream is stopped before the next turn so the normal
-//! stop/restart boundary remains observable. The final settle keeps that stream
-//! running through to the final resting yaw. Default builds have no hold,
-//! sampling or new logs.
+//! Under `telemetry_logs`, the rotation IMU is held streaming across each turn
+//! into its Brake/Idle settle so the same DMP session observes the settle and
+//! resting yaw. The baseline stops the stream between turns so the normal
+//! stop/restart boundary remains observable; `telemetry_logs_dmp_continuous`
+//! keeps one DMP stream running across all turns, settles and the inter-block
+//! pause for the continuous-stream A/B arm. A mode/build metadata line and
+//! per-phase yaw samples separate the two arms. Default builds have no hold,
+//! sampling or new logs, and cold-start DMP Settling stays on the drive
+//! preflight.
 
 #[cfg(feature = "telemetry_logs")]
 use core::sync::atomic::Ordering;
@@ -47,9 +50,12 @@ use touch_ui::{
 
 use super::submit;
 #[cfg(feature = "telemetry_logs")]
-use crate::task::{
-    drive::hold_rotation_imu,
-    sensors::imu::{self, IMU_READY},
+use crate::{
+    build_identity,
+    task::{
+        drive::hold_rotation_imu,
+        sensors::imu::{self, IMU_READY},
+    },
 };
 use crate::{
     system::{
@@ -94,6 +100,13 @@ const YAW_LOG_INTERVAL_MS: u64 = 50;
 /// Maximum wait for the IMU task to acknowledge a telemetry stop.
 #[cfg(feature = "telemetry_logs")]
 const YAW_STOP_WAIT_TIMEOUT_MS: u64 = 100;
+
+/// DMP stream mode label for the A/B telemetry metadata.
+#[cfg(feature = "telemetry_logs_dmp_continuous")]
+const DMP_STREAM_MODE: &str = "continuous";
+/// Baseline per-turn stop/start mode label for the A/B telemetry metadata.
+#[cfg(all(feature = "telemetry_logs", not(feature = "telemetry_logs_dmp_continuous")))]
+const DMP_STREAM_MODE: &str = "per_turn";
 
 /// How the Turns Test run ended.
 enum TurnsTestOutcome {
@@ -168,6 +181,8 @@ async fn run_turns_test(claim: &Claim) -> TurnsTestOutcome {
     // Force 6-axis fusion (gyro + accel) to avoid magnetometer yaw issues.
     info!("turns: setting IMU DMP fusion mode to Axis6");
     set_dmp_fusion_mode(DmpFusionMode::Axis6);
+    #[cfg(feature = "telemetry_logs")]
+    log_dmp_ab_metadata();
 
     enter_phase(claim, TurnsTestPhase::Countdown).await;
     if claim.wait_or_stop(COUNTDOWN_MS).await {
@@ -185,7 +200,11 @@ async fn run_turns_test(claim: &Claim) -> TurnsTestOutcome {
     }
 
     enter_phase(claim, TurnsTestPhase::Pause).await;
-    if claim.wait_or_stop(PAUSE_MS).await {
+    #[cfg(feature = "telemetry_logs")]
+    let stopped = wait_with_yaw_log(claim, PAUSE_MS, "pause", "pause_end").await;
+    #[cfg(not(feature = "telemetry_logs"))]
+    let stopped = claim.wait_or_stop(PAUSE_MS).await;
+    if stopped {
         return TurnsTestOutcome::Stopped;
     }
 
@@ -200,7 +219,7 @@ async fn run_turns_test(claim: &Claim) -> TurnsTestOutcome {
 
     enter_phase(claim, TurnsTestPhase::FinalSettle).await;
     #[cfg(feature = "telemetry_logs")]
-    let stopped = wait_final_settle_with_yaw_log(claim, FINAL_SETTLE_MS).await;
+    let stopped = wait_with_yaw_log(claim, FINAL_SETTLE_MS, "final_settle", "final_resting").await;
     #[cfg(not(feature = "telemetry_logs"))]
     let stopped = claim.wait_or_stop(FINAL_SETTLE_MS).await;
     if stopped {
@@ -253,9 +272,10 @@ async fn run_turn(
     if claim.is_stop_requested() {
         return Err(TurnsTestOutcome::Stopped);
     }
-    // Keep the last turn's stream running into the final settle; earlier turns
-    // stop it so the next turn sees the normal DMP stop/restart boundary.
-    #[cfg(feature = "telemetry_logs")]
+    // Baseline stops between turns so the next turn sees the normal DMP
+    // stop/restart boundary. The continuous A/B arm keeps one stream running
+    // through the pause and final settle; the final baseline turn does too.
+    #[cfg(all(feature = "telemetry_logs", not(feature = "telemetry_logs_dmp_continuous")))]
     if step < TURNS_PER_BLOCK * 2 {
         stop_yaw_stream().await;
     }
@@ -428,26 +448,6 @@ async fn submit_settle_with_yaw_log(
     }
 }
 
-/// Wait out the final settle while observing the IMU yaw at a fixed cadence.
-#[cfg(feature = "telemetry_logs")]
-async fn wait_final_settle_with_yaw_log(claim: &Claim, duration_ms: u64) -> bool {
-    log_final_settle_yaw("final_settle", Instant::now().as_millis(), latest_yaw().await);
-    let mut wait = core::pin::pin!(claim.wait_or_stop(duration_ms));
-    loop {
-        match select(wait.as_mut(), Timer::after(Duration::from_millis(YAW_LOG_INTERVAL_MS))).await {
-            Either::First(stopped) => {
-                let yaw = latest_yaw().await;
-                log_final_settle_yaw("final_resting", Instant::now().as_millis(), yaw);
-                return stopped;
-            }
-            Either::Second(()) => {
-                let yaw = latest_yaw().await;
-                log_final_settle_yaw("final_settle", Instant::now().as_millis(), yaw);
-            }
-        }
-    }
-}
-
 /// Stop the telemetry yaw stream and wait for the IMU task to acknowledge.
 #[cfg(feature = "telemetry_logs")]
 async fn stop_yaw_stream() {
@@ -459,9 +459,13 @@ async fn stop_yaw_stream() {
     }
 }
 
-/// The newest corrected orientation yaw and its acquisition time.
+/// The newest corrected orientation yaw and its acquisition time when the IMU
+/// stream is running.
 #[cfg(feature = "telemetry_logs")]
 async fn latest_yaw() -> Option<(f32, u64)> {
+    if !IMU_READY.load(Ordering::Relaxed) {
+        return None;
+    }
     imu::get_latest_readings()
         .await
         .orientation
@@ -514,9 +518,44 @@ fn log_turn_resting_yaw(step: u8, now_ms: u64, yaw: Option<(f32, u64)>, final_ya
     );
 }
 
-/// Log one final-settle yaw sample.
+/// Log the DMP A/B mode, build identity and run metadata.
 #[cfg(feature = "telemetry_logs")]
-fn log_final_settle_yaw(phase: &'static str, now_ms: u64, yaw: Option<(f32, u64)>) {
+fn log_dmp_ab_metadata() {
+    info!(
+        "turns: dmp_ab mode={=str} version={=str} commit={=str} dirty={=bool} build_unix={=u32} started_ms={=u64} yaw_log_interval_ms={=u64}",
+        DMP_STREAM_MODE,
+        build_identity::VERSION,
+        build_identity::COMMIT_SHORT,
+        build_identity::dirty(),
+        build_identity::BUILD_UNIX,
+        Instant::now().as_millis(),
+        YAW_LOG_INTERVAL_MS,
+    );
+}
+
+/// Wait out a fixed phase while observing the IMU yaw at a fixed cadence.
+#[cfg(feature = "telemetry_logs")]
+async fn wait_with_yaw_log(claim: &Claim, duration_ms: u64, phase: &'static str, end_phase: &'static str) -> bool {
+    log_phase_yaw(phase, Instant::now().as_millis(), latest_yaw().await);
+    let mut wait = core::pin::pin!(claim.wait_or_stop(duration_ms));
+    loop {
+        match select(wait.as_mut(), Timer::after(Duration::from_millis(YAW_LOG_INTERVAL_MS))).await {
+            Either::First(stopped) => {
+                let yaw = latest_yaw().await;
+                log_phase_yaw(end_phase, Instant::now().as_millis(), yaw);
+                return stopped;
+            }
+            Either::Second(()) => {
+                let yaw = latest_yaw().await;
+                log_phase_yaw(phase, Instant::now().as_millis(), yaw);
+            }
+        }
+    }
+}
+
+/// Log one phase yaw sample.
+#[cfg(feature = "telemetry_logs")]
+fn log_phase_yaw(phase: &'static str, now_ms: u64, yaw: Option<(f32, u64)>) {
     let (yaw_deg, sample_ms) = yaw_fields(yaw);
     info!(
         "turns: settle_yaw phase={=str} now_ms={=u64} yaw={=?} sample_ms={=?}",
