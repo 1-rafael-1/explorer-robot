@@ -16,19 +16,20 @@ ICM-20948 IMU, an ST7789 touch panel and an RGB LED are mounted and working, and
 the network link works down to −79 dBm. The next milestone is collision control
 tuned for the LiDAR's position, then **Coast-and-Avoid**.
 
-## Why this is different
+## What I find interesting
 
-- **Built end to end by hand.** The chassis and track pods are my own CAD, printed
-  in PLA; the board is a hand-designed KiCad PCB v0.1 built around an RP2350B,
-  assembled and brought up on the bench.
-- **The whole stack is in one tree.** RP2350B firmware in Rust on
-  [Embassy](https://embassy.dev/), an ESP32-C3 bridge in Rust, a Link Protocol
-  with explicit reliability and fail-safe semantics, a host daemon and a static
-  browser app in vanilla ES modules.
-- **Evidence, not promises.** Decisions are recorded as [ADRs](docs/adr/), the
-  vocabulary in the [domain glossary](CONTEXT.md), and behaviour in host tests
-  and bench measurements; the [hardware page](hardware/README.md) carries the
-  BOM, print notes and electrical safety. What is not done is listed below.
+- The chassis and track pods are my own CAD, printed in PLA, and the board is a
+  KiCad PCB v0.1 I designed by hand around an RP2350B and brought up on the
+  bench.
+- The robot firmware in Rust on [Embassy](https://embassy.dev/), the ESP32-C3
+  Bridge firmware in Rust, the Link Protocol, the host daemon and the browser app
+  live in one repository. The app is plain browser JavaScript modules, with no
+  framework, bundler or build step.
+- The decisions are written down in [ADRs](docs/adr/) and the vocabulary in the
+  [domain glossary](CONTEXT.md); behaviour is checked by host tests and bench
+  measurements, and the [hardware page](hardware/README.md) has the BOM, print
+  notes and electrical safety.
+- What is not done yet is listed below.
 
 ## State
 
