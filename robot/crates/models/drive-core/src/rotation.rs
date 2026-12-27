@@ -1,22 +1,24 @@
 //! The rotation control law.
 //!
 //! This module owns the `RotateExact` intent: first-sample yaw anchoring, the
-//! absolute target, the remaining-sign handling, ±180° normalisation, the
 //! stationary and while-moving speed laws, ramp-down near the threshold, the
 //! while-moving tolerance completion and overshoot reversal, the overall timeout
-//! and the turn's completion telemetry. A stationary turn never completes on a
-//! moving sample and never reverses at speed: its main phase brakes early with an
-//! **Undershoot Handoff** using remaining heading, the filtered yaw rate, the
+//! and the turn's completion telemetry. The anchored target, the remaining-sign
+//! handling, ±180° normalisation and the single `RotateExact` telemetry builder
+//! live in the shared [`crate::turn_frame::TurnFrame`], which both this main
+//! phase and Fine Correction run over. A stationary turn never completes on a
+//! moving sample and never reverses at speed: its main phase brakes early with
+//! an **Undershoot Handoff** using remaining heading, the filtered yaw rate, the
 //! observed stop model and a margin, then hands over to **Fine Correction** in
 //! [`crate::correction`], which owns Braked Rest, Correction Steps and the
-//! terminal telemetry. A while-moving turn keeps its zero-speed stop contract.
+//! terminal outcome. A while-moving turn keeps its zero-speed stop contract.
 //!
 //! It is a pure step machine. It never reads a clock, starts a sensor,
 //! commands a motor or allocates: every timestamp comes from the
 //! [`Observation`], and every action is returned to the adapter to execute.
 //! A sleep becomes [`IntentAction::WaitUntil`].
 
-use drive_geometry::SPROCKET_CIRCUMFERENCE_CM;
+use drive_geometry::{SPROCKET_CIRCUMFERENCE_CM, angle::normalize_angle_deg};
 use motor_cal::{Direction, DirectionalDistanceScale};
 
 #[cfg(feature = "trace")]
@@ -26,7 +28,8 @@ use crate::Trace;
 use crate::{
     CompletionTelemetry, DriveFault, DriveOutcome, EncoderSample, IntentAction, Observation, RotationDirection,
     RotationMotion, Step, YawRateEstimator, YawSample,
-    correction::{Correction, Handoff},
+    correction::{Correction, Handoff, HandoffTimes},
+    turn_frame::{TrackTravel, TurnFrame, ZeroSign},
     yaw_rate::{StopModel, rate_toward_target},
 };
 
@@ -71,18 +74,6 @@ const SPEED_DIFF_MAX: i8 = 30;
 const HANDOFF_MARGIN_DEG: f32 = 3.0;
 
 // ── Pure state / maths ────────────────────────────────────────────────────────
-
-/// Normalize an angle in degrees to the range (−180, +180].
-pub const fn normalize_angle(deg: f32) -> f32 {
-    let d = deg % 360.0;
-    if d > 180.0 {
-        d - 360.0
-    } else if d < -180.0 {
-        d + 360.0
-    } else {
-        d
-    }
-}
 
 /// 16-bit counter delta with wraparound handling.
 const fn encoder_delta_u16(current: u16, previous: u16) -> u16 {
@@ -155,16 +146,9 @@ enum Phase {
 
 /// Private state of a `RotateExact` intent.
 pub struct RotationState {
-    /// Target rotation angle in degrees.
-    target_angle: f32,
-    /// Last measured yaw angle (in degrees).
-    last_yaw: Option<f32>,
-    /// Absolute yaw at the start of the maneuver (degrees), set on the first sample.
-    start_yaw: Option<f32>,
-    /// Absolute target yaw (degrees), anchored on the first sample.
-    target_yaw: Option<f32>,
-    /// Direction of rotation.
-    direction: RotationDirection,
+    /// Shared heading frame: anchored target, direction, newest yaw and the
+    /// remaining-error arithmetic.
+    frame: TurnFrame,
     /// Type of motion during rotation.
     motion: RotationMotion,
     /// Base forward/reverse speed when rotating while moving.
@@ -236,11 +220,7 @@ impl RotationState {
             directional_distance_scale.scale(Direction::Reverse).counts_per_cm() * SPROCKET_CIRCUMFERENCE_CM;
 
         Self {
-            target_angle,
-            last_yaw: None,
-            start_yaw: None,
-            target_yaw: None,
-            direction,
+            frame: TurnFrame::new(target_angle, direction),
             motion,
             base_speed,
             correction_flips: 0,
@@ -362,41 +342,30 @@ impl RotationState {
 
     /// Telemetry for an intent that the adapter cancels at `now_ms`.
     pub fn cancellation_telemetry(&self, now_ms: u64) -> CompletionTelemetry {
-        self.rotated_telemetry(
-            self.start_yaw,
+        self.frame.telemetry(
             self.current_yaw().unwrap_or(0.0),
             -self.current_remaining(),
             now_ms.saturating_sub(self.started_at_ms),
+            self.track_travel(),
         )
     }
 
-    /// Build the rotation completion telemetry with the accumulated track travel.
-    const fn rotated_telemetry(
-        &self,
-        start_yaw_deg: Option<f32>,
-        final_yaw_deg: f32,
-        angle_error_deg: f32,
-        duration_ms: u64,
-    ) -> CompletionTelemetry {
-        let travel = if self.last_encoder.is_some() {
-            (
-                Some(self.accumulated_left_revs),
-                Some(self.accumulated_right_revs),
-                Some(self.accumulated_left_counts),
-                Some(self.accumulated_right_counts),
-            )
+    /// The accumulated track travel for `RotateExact` telemetry.
+    const fn track_travel(&self) -> TrackTravel {
+        if self.last_encoder.is_some() {
+            TrackTravel {
+                left_revs: Some(self.accumulated_left_revs),
+                right_revs: Some(self.accumulated_right_revs),
+                left_counts: Some(self.accumulated_left_counts),
+                right_counts: Some(self.accumulated_right_counts),
+            }
         } else {
-            (None, None, None, None)
-        };
-        CompletionTelemetry::RotateExact {
-            start_yaw_deg,
-            final_yaw_deg,
-            angle_error_deg,
-            duration_ms,
-            achieved_left_revs: travel.0,
-            achieved_right_revs: travel.1,
-            achieved_left_counts: travel.2,
-            achieved_right_counts: travel.3,
+            TrackTravel {
+                left_revs: None,
+                right_revs: None,
+                left_counts: None,
+                right_counts: None,
+            }
         }
     }
 
@@ -491,14 +460,14 @@ impl RotationState {
     /// safe side. It also triggers when the current remaining error is already
     /// inside the margin.
     fn should_handoff(&self) -> bool {
-        let remaining = self.remaining();
+        let remaining = self.frame.remaining();
         if remaining <= HANDOFF_MARGIN_DEG {
             return true;
         }
         let rate_toward = self
             .estimator
             .rate_deg_per_ms()
-            .map_or(0.0, |rate| rate_toward_target(rate, self.direction));
+            .map_or(0.0, |rate| rate_toward_target(rate, self.frame.direction()));
         let predicted_remaining = remaining - rate_toward * self.stop_model.stop_time_ms();
         predicted_remaining <= HANDOFF_MARGIN_DEG
     }
@@ -511,7 +480,7 @@ impl RotationState {
         match self.main_progress_anchor {
             None => self.main_progress_anchor = Some((yaw_deg, timestamp_ms)),
             Some((anchor_yaw, anchor_ms)) => {
-                if normalize_angle(yaw_deg - anchor_yaw).abs() > MAIN_STALL_MOVE_DEG {
+                if normalize_angle_deg(yaw_deg - anchor_yaw).abs() > MAIN_STALL_MOVE_DEG {
                     self.main_progress_anchor = Some((yaw_deg, timestamp_ms));
                     self.main_stall_boost = false;
                 } else if !self.main_stall_boost && timestamp_ms.saturating_sub(anchor_ms) >= MAIN_STALL_WINDOW_MS {
@@ -523,16 +492,17 @@ impl RotationState {
 
     /// Brake for the Undershoot Handoff and seed Fine Correction.
     fn handoff(&mut self, sample: &YawSample, now_ms: u64) -> Step {
-        let brake_yaw = self.last_yaw.unwrap_or(sample.yaw_deg);
+        let brake_yaw = self.frame.last_yaw().unwrap_or(sample.yaw_deg);
+        let mut frame = self.frame;
+        frame.observe(brake_yaw);
         self.correction = Some(Correction::new(Handoff {
-            target_yaw: self.target_yaw.unwrap_or(brake_yaw),
-            start_yaw: self.start_yaw,
-            direction: self.direction,
-            anchor_yaw: brake_yaw,
-            anchor_sample_ms: sample.timestamp_ms,
-            started_at_ms: self.started_at_ms,
-            turn_deadline_ms: self.started_at_ms.saturating_add(TIMEOUT_MS),
-            now_ms,
+            frame,
+            times: HandoffTimes {
+                sample_ms: sample.timestamp_ms,
+                started_at_ms: self.started_at_ms,
+                deadline_ms: self.started_at_ms.saturating_add(TIMEOUT_MS),
+                now_ms,
+            },
             estimator: self.estimator,
             stop_model: self.stop_model,
         }));
@@ -543,11 +513,11 @@ impl RotationState {
     /// Record a successful while-moving turn and emit the zero-speed stop.
     fn complete(&mut self, sample: &YawSample, now_ms: u64) -> Step {
         self.pending_outcome = Some(DriveOutcome::Completed {
-            telemetry: self.rotated_telemetry(
-                self.start_yaw,
+            telemetry: self.frame.telemetry(
                 sample.yaw_deg,
-                -self.remaining(),
+                -self.frame.remaining(),
                 now_ms.saturating_sub(self.started_at_ms),
+                self.track_travel(),
             ),
         });
         self.phase = Phase::Stopping;
@@ -562,37 +532,23 @@ impl RotationState {
         };
 
         if matches!(action, IntentAction::Finished) {
-            let outcome = self.correction.as_mut().and_then(Correction::take_outcome);
-            let patched = outcome.map(|outcome| self.with_encoder_telemetry(outcome));
-            self.outcome = patched;
+            let terminal = self.correction.as_mut().and_then(Correction::take_terminal);
+            self.outcome = terminal.map(|terminal| {
+                let telemetry = self.frame.telemetry(
+                    terminal.final_yaw_deg,
+                    terminal.angle_error_deg,
+                    terminal.duration_ms,
+                    self.track_travel(),
+                );
+                match terminal.fault {
+                    Some(fault) => DriveOutcome::Failed { fault, telemetry },
+                    None => DriveOutcome::Completed { telemetry },
+                }
+            });
             self.phase = Phase::Finished;
         }
 
         self.make_step(action)
-    }
-
-    /// Fill the correction phase's outcome telemetry with the rotation state's
-    /// accumulated track travel.
-    fn with_encoder_telemetry(&self, outcome: DriveOutcome) -> DriveOutcome {
-        let patch = |telemetry: CompletionTelemetry| match telemetry {
-            CompletionTelemetry::RotateExact {
-                start_yaw_deg,
-                final_yaw_deg,
-                angle_error_deg,
-                duration_ms,
-                ..
-            } => self.rotated_telemetry(start_yaw_deg, final_yaw_deg, angle_error_deg, duration_ms),
-            other => other,
-        };
-        match outcome {
-            DriveOutcome::Completed { telemetry } => DriveOutcome::Completed {
-                telemetry: patch(telemetry),
-            },
-            DriveOutcome::Failed { fault, telemetry } => DriveOutcome::Failed {
-                fault,
-                telemetry: patch(telemetry),
-            },
-        }
     }
 
     /// Record a terminal failure at `now_ms` and emit the stop command.
@@ -602,11 +558,11 @@ impl RotationState {
     fn fail(&mut self, fault: DriveFault, now_ms: u64) -> Step {
         self.pending_outcome = Some(DriveOutcome::Failed {
             fault,
-            telemetry: self.rotated_telemetry(
-                self.start_yaw,
-                self.last_yaw.unwrap_or(0.0),
-                -self.remaining(),
+            telemetry: self.frame.telemetry(
+                self.frame.last_yaw().unwrap_or(0.0),
+                -self.frame.remaining(),
                 now_ms.saturating_sub(self.started_at_ms),
+                self.track_travel(),
             ),
         });
         self.phase = Phase::Stopping;
@@ -663,7 +619,10 @@ impl RotationState {
             || {
                 if matches!(self.motion, RotationMotion::Stationary { .. }) {
                     let rate = self.estimator.rate_deg_per_ms();
-                    let predicted = self.last_yaw.map(|yaw| self.stop_model.predicted_rest_yaw(yaw, rate));
+                    let predicted = self
+                        .frame
+                        .last_yaw()
+                        .map(|yaw| self.stop_model.predicted_rest_yaw(yaw, rate));
                     (
                         rate,
                         predicted,
@@ -698,7 +657,7 @@ impl RotationState {
 
         Trace {
             yaw_deg: self.current_yaw(),
-            target_yaw_deg: self.target_yaw,
+            target_yaw_deg: self.frame.target_yaw(),
             remaining_deg: self.current_remaining(),
             remaining_revs: 0.0,
             achieved_left_revs: self.accumulated_left_revs,
@@ -724,35 +683,26 @@ impl RotationState {
     fn current_yaw(&self) -> Option<f32> {
         self.correction
             .as_ref()
-            .map_or(self.last_yaw, |correction| Some(correction.last_yaw()))
+            .map_or_else(|| self.frame.last_yaw(), |correction| Some(correction.last_yaw()))
     }
 
     /// The live remaining error, including during the correction phase.
     fn current_remaining(&self) -> f32 {
         self.correction
             .as_ref()
-            .map_or_else(|| self.remaining(), Correction::remaining_deg)
+            .map_or_else(|| self.frame.remaining(), Correction::remaining_deg)
     }
 
     /// Updates rotation state with a new yaw sample.
     ///
     /// Returns `true` if the target angle has been reached within tolerance.
     fn update(&mut self, sample: &YawSample) -> bool {
-        let current_yaw = sample.yaw_deg;
+        self.frame.observe(sample.yaw_deg);
 
-        // On the very first sample: anchor start_yaw and compute the absolute target.
-        if self.start_yaw.is_none() {
-            self.start_yaw = Some(current_yaw);
-            self.target_yaw = Some(match self.direction {
-                RotationDirection::Clockwise => normalize_angle(current_yaw - self.target_angle),
-                RotationDirection::CounterClockwise => normalize_angle(current_yaw + self.target_angle),
-            });
-        }
-
-        self.last_yaw = Some(current_yaw);
-
-        let remaining = self.remaining();
-        let error_sign: i8 = if remaining >= 0.0 { 1 } else { -1 };
+        let remaining = self.frame.remaining();
+        // While-moving flip detection keeps its historical `remaining >= 0.0`
+        // convention; Fine Correction reads exactly zero as negative.
+        let error_sign = self.frame.error_sign(ZeroSign::Positive);
         if matches!(self.motion, RotationMotion::WhileMoving(_)) && remaining.abs() > CORRECTION_DEADBAND_DEG {
             if self.last_error_sign != 0 && error_sign != self.last_error_sign {
                 self.correction_flips = self.correction_flips.saturating_add(1);
@@ -766,41 +716,23 @@ impl RotationState {
         remaining.abs() <= TOLERANCE_DEG
     }
 
-    /// Remaining signed angle to target (degrees).
-    ///
-    /// Positive  → still needs to turn in the commanded direction (undershoot).
-    /// Negative  → has gone past the target (overshoot).
-    /// Returns `target_angle` when no IMU sample has been received yet.
-    fn remaining(&self) -> f32 {
-        let Some(current_yaw) = self.last_yaw else {
-            return self.target_angle;
-        };
-        let Some(target_yaw) = self.target_yaw else {
-            return self.target_angle;
-        };
-        let diff = normalize_angle(current_yaw - target_yaw);
-        match self.direction {
-            RotationDirection::Clockwise => diff,
-            RotationDirection::CounterClockwise => -diff,
-        }
-    }
-
     /// Calculates appropriate motor speeds for the current rotation state.
     ///
     /// Returns `(left_speed, right_speed)`.
     fn calculate_motor_speeds(&self) -> (i8, i8) {
         // Signed error: positive => undershoot, negative => overshoot.
-        let error_deg = self.remaining();
+        let error_deg = self.frame.remaining();
         let remaining_degrees = error_deg.abs();
+        let direction = self.frame.direction();
 
         // While-moving overshoot reversal is unchanged. A stationary main phase
         // never reverses at speed; Fine Correction handles the landing.
         let effective_direction = match self.motion {
-            RotationMotion::WhileMoving(_) if error_deg < -CORRECTION_DEADBAND_DEG => match self.direction {
+            RotationMotion::WhileMoving(_) if error_deg < -CORRECTION_DEADBAND_DEG => match direction {
                 RotationDirection::Clockwise => RotationDirection::CounterClockwise,
                 RotationDirection::CounterClockwise => RotationDirection::Clockwise,
             },
-            RotationMotion::Stationary { .. } | RotationMotion::WhileMoving(_) => self.direction,
+            RotationMotion::Stationary { .. } | RotationMotion::WhileMoving(_) => direction,
         };
 
         let rotation_speed = match self.motion {

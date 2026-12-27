@@ -29,9 +29,11 @@
 //! initial heading compares the first turn's anchored start yaw with the last
 //! turn's final yaw, normalised into (−180, 180].
 
+use drive_geometry::angle::normalize_angle_deg;
+
 use crate::{
     buffer::TextBuf,
-    format::{display_zero, finite, line, normalize_angle_deg, placeholder},
+    format::{display_zero, finite, line, placeholder},
 };
 
 /// The number of rows the live Turns Test readout draws.

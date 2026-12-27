@@ -38,7 +38,7 @@
 //! every action is returned to the adapter to execute. A sleep becomes
 //! [`IntentAction::WaitUntil`].
 
-use drive_geometry::{SPROCKET_CIRCUMFERENCE_CM, TRACK_WIDTH_CM};
+use drive_geometry::{SPROCKET_CIRCUMFERENCE_CM, TRACK_WIDTH_CM, angle::yaw_delta_deg};
 use libm::roundf;
 use motor_cal::{Direction, DirectionalDistanceScale};
 
@@ -125,17 +125,6 @@ fn ramp_speed(base_speed: u8, remaining: f32) -> u8 {
     } else {
         base_speed.min(MAX_SPEED)
     }
-}
-
-/// Normalise a straight-drive heading difference into (−180, 180].
-const fn heading_error_deg(reference_yaw: f32, yaw_deg: f32) -> f32 {
-    let mut error = yaw_deg - reference_yaw;
-    if error > 180.0 {
-        error -= 360.0;
-    } else if error <= -180.0 {
-        error += 360.0;
-    }
-    error
 }
 
 /// The next poll inside the heading-reference wait, never past its bound.
@@ -644,7 +633,7 @@ impl DistanceState {
         if matches!(self.kind, DriveDistanceKind::Straight { .. })
             && let (Some(reference_yaw), Some(sample)) = (self.reference_yaw, latest_imu)
         {
-            let heading_error = heading_error_deg(reference_yaw, sample.yaw_deg);
+            let heading_error = yaw_delta_deg(reference_yaw, sample.yaw_deg);
             let ramp_speed = signed_base.unsigned_abs();
             let max_correction =
                 (f32::from(ramp_speed) * STRAIGHT_IMU_CORRECTION_SCALE).min(STRAIGHT_IMU_MAX_CORRECTION);
@@ -749,7 +738,7 @@ impl DistanceState {
             achieved_right_revs: self.accumulated_right_revs,
             heading_error_deg: match (self.kind, self.reference_yaw, self.last_yaw_deg) {
                 (DriveDistanceKind::Straight { .. }, Some(reference_yaw), Some(yaw_deg)) => {
-                    Some(heading_error_deg(reference_yaw, yaw_deg))
+                    Some(yaw_delta_deg(reference_yaw, yaw_deg))
                 }
                 _ => None,
             },

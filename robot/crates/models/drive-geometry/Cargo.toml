@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 authors = ["Rafael Koch <rafael.koch@gmx.net>"]
-description = "Shared physical drive geometry: track width and sprocket circumference. no_std and host-tested."
+description = "Shared physical drive geometry and angle helpers: track width, sprocket circumference and ±180° yaw wrapping. no_std and host-tested."
 repository = "https://github.com/1-rafael-1/explorer-robot"
 
 [lints]
@@ -16,4 +16,8 @@ std = []
 
 [[test]]
 name = "geometry"
+required-features = ["std"]
+
+[[test]]
+name = "angle"
 required-features = ["std"]

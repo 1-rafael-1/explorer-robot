@@ -157,24 +157,9 @@ pub fn rotation_tracks(direction: RotationDirection, duty: u8) -> (i8, i8) {
 
 // ── Angle helpers ─────────────────────────────────────────────────────────────
 
-/// Normalise an angle to (−180, 180] degrees.
-#[must_use]
-pub fn normalize_deg(deg: f32) -> f32 {
-    let wrapped = deg % 360.0;
-    if wrapped > 180.0 {
-        wrapped - 360.0
-    } else if wrapped < -180.0 {
-        wrapped + 360.0
-    } else {
-        wrapped
-    }
-}
-
-/// The signed shortest yaw change from `from_deg` to `to_deg`, in degrees.
-#[must_use]
-pub fn yaw_delta_deg(from_deg: f32, to_deg: f32) -> f32 {
-    normalize_deg(to_deg - from_deg)
-}
+// The wrap lives in `drive-geometry` so the bench and every other yaw consumer
+// share one implementation.
+pub use drive_geometry::angle::{normalize_angle_deg as normalize_deg, yaw_delta_deg};
 
 // ── Steady-state rate ────────────────────────────────────────────────────────
 
@@ -446,7 +431,7 @@ impl StopTracker {
 
     /// The shortest signed yaw change from the stop yaw to the resting yaw.
     #[must_use]
-    pub fn stop_distance_deg(&self) -> f32 {
+    pub const fn stop_distance_deg(&self) -> f32 {
         yaw_delta_deg(self.stop_yaw_deg, self.anchor_yaw_deg)
     }
 }

@@ -12,7 +12,9 @@
 //! time, clamped to a plausible band and blended into the estimate. There is no
 //! per-surface lookup table.
 
-use crate::{RotationDirection, YawSample, rotation::normalize_angle};
+use drive_geometry::angle::normalize_angle_deg;
+
+use crate::{RotationDirection, YawSample};
 
 // ── Estimator and stop-model constants ────────────────────────────────────────
 
@@ -92,7 +94,7 @@ impl YawRateEstimator {
             return;
         }
 
-        let delta = normalize_angle(sample.yaw_deg - last_yaw);
+        let delta = normalize_angle_deg(sample.yaw_deg - last_yaw);
         #[allow(clippy::cast_precision_loss)]
         let dt_f = dt as f32;
         let raw_rate = delta / dt_f;
@@ -196,7 +198,7 @@ impl StopModel {
         if !rate.is_finite() || rate.abs() < MIN_STOP_OBSERVE_RATE_DEG_PER_MS {
             return;
         }
-        let delta = normalize_angle(rest_yaw_deg - brake_yaw_deg);
+        let delta = normalize_angle_deg(rest_yaw_deg - brake_yaw_deg);
         let measured = delta / rate;
         if !measured.is_finite() || measured <= 0.0 {
             return;

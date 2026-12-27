@@ -9,6 +9,7 @@
 use core::sync::atomic::Ordering;
 
 use defmt::info;
+use drive_geometry::angle::yaw_delta_deg;
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant, Timer};
 use touch_ui::TurnsTestPhase;
@@ -184,18 +185,6 @@ const fn yaw_fields(yaw: Option<(f32, u64)>) -> (Option<f32>, Option<u64>) {
     }
 }
 
-/// Normalise a yaw delta to (−180, 180] degrees.
-fn normalize_yaw_delta(deg: f32) -> f32 {
-    let d = deg % 360.0;
-    if d > 180.0 {
-        d - 360.0
-    } else if d < -180.0 {
-        d + 360.0
-    } else {
-        d
-    }
-}
-
 /// Log one per-turn rest yaw sample.
 fn log_turn_rest_yaw(step: u8, phase: &'static str, now_ms: u64, yaw: Option<(f32, u64)>) {
     let (yaw_deg, sample_ms) = yaw_fields(yaw);
@@ -209,7 +198,7 @@ fn log_turn_rest_yaw(step: u8, phase: &'static str, now_ms: u64, yaw: Option<(f3
 fn log_turn_resting_yaw(step: u8, now_ms: u64, yaw: Option<(f32, u64)>, final_yaw_deg: Option<f32>) {
     let (yaw_deg, sample_ms) = yaw_fields(yaw);
     let delta_deg = match (final_yaw_deg, yaw_deg) {
-        (Some(final_yaw), Some(resting_yaw)) => Some(normalize_yaw_delta(resting_yaw - final_yaw)),
+        (Some(final_yaw), Some(resting_yaw)) => Some(yaw_delta_deg(final_yaw, resting_yaw)),
         _ => None,
     };
     info!(

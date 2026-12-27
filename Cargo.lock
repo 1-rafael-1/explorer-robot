@@ -1980,6 +1980,7 @@ version = "0.1.0"
 dependencies = [
  "attitude-cal",
  "dmp-cal",
+ "drive-geometry",
  "embedded-graphics",
  "libm",
  "link-state",

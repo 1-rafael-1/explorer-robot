@@ -29,9 +29,11 @@
 //! line compares the reverse leg's final yaw with the forward leg's reference
 //! yaw, normalised into (−180, 180].
 
+use drive_geometry::angle::normalize_angle_deg;
+
 use crate::{
     buffer::TextBuf,
-    format::{display_zero, finite, line, normalize_angle_deg, placeholder},
+    format::{display_zero, finite, line, placeholder},
 };
 
 /// The number of rows the live Straight Drive readout draws.

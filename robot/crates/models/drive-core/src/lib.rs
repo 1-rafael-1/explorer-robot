@@ -26,6 +26,7 @@ mod correction;
 mod distance;
 mod idle;
 mod rotation;
+mod turn_frame;
 #[cfg(any(feature = "bench", feature = "std"))]
 pub mod yaw_bench;
 mod yaw_rate;

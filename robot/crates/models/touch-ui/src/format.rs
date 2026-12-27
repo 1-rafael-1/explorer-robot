@@ -1,8 +1,8 @@
 //! Shared formatting helpers for the readout models.
 //!
-//! The readout models share the same unknown-value handling, angle
-//! normalisation, zero-collapse and row-cell construction, so they live in one
-//! place rather than as a copy in each model.
+//! The readout models share the same unknown-value handling, zero-collapse and
+//! row-cell construction, so they live in one place rather than as a copy in
+//! each model.
 
 use crate::buffer::TextBuf;
 
@@ -12,17 +12,6 @@ pub const fn finite(value: Option<f32>) -> Option<f32> {
         Some(number) if number.is_finite() => Some(number),
         _ => None,
     }
-}
-
-/// Normalise an angle in degrees into (−180, 180].
-pub fn normalize_angle_deg(degrees: f32) -> f32 {
-    let mut normalized = degrees % 360.0;
-    if normalized > 180.0 {
-        normalized -= 360.0;
-    } else if normalized <= -180.0 {
-        normalized += 360.0;
-    }
-    if normalized == 0.0 { 0.0 } else { normalized }
 }
 
 /// Collapse values that round to zero at one decimal place into positive zero,
