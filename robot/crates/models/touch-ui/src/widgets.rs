@@ -373,11 +373,11 @@ where
             Readout::Rangefinder(readout) => draw_rangefinder_readout(d, readout)?,
             Readout::BasicMotor(readout) => draw_basic_motor_readout(d, readout)?,
             Readout::BasicMotorSummary(summary) => draw_basic_motor_summary(d, summary)?,
-            Readout::StraightDrive(readout) => draw_straight_drive_readout(d, readout)?,
-            Readout::StraightDriveSummary(summary) => draw_straight_drive_summary(d, summary)?,
-            Readout::TurnsTest(readout) => draw_turns_test_readout(d, readout)?,
-            Readout::TurnsTestSummary(summary) => draw_turns_test_summary(d, summary)?,
-            Readout::DistanceCalibration(result) => draw_distance_calibration_result(d, result)?,
+            Readout::StraightDrive(readout) => draw_row_readout(d, readout)?,
+            Readout::StraightDriveSummary(summary) => draw_row_readout(d, summary)?,
+            Readout::TurnsTest(readout) => draw_row_readout(d, readout)?,
+            Readout::TurnsTestSummary(summary) => draw_row_readout(d, summary)?,
+            Readout::DistanceCalibration(result) => draw_row_readout(d, result)?,
         }
     } else {
         // With a bar, the body sits in the space above it so the two cannot overlap.
@@ -639,154 +639,6 @@ where
     Ok(())
 }
 
-/// Draw the live Straight Drive readout's phase and progress rows above the
-/// progress bar.
-///
-/// The rows come from the readout model, so labels, phase names and the percent
-/// stay in one place. Drawing is clipped to the band above the bar.
-///
-/// # Errors
-///
-/// Returns the draw target's error if the text fails to draw.
-pub fn draw_straight_drive_readout<D>(d: &mut D, readout: &StraightDriveReadout) -> Result<(), D::Error>
-where
-    D: DrawTarget<Color = Rgb565>,
-{
-    let area = progress_readout_area();
-    let mut clipped = d.clipped(&area);
-    let style = MonoTextStyle::new(SMALL_FONT, TEXT);
-
-    for index in 0..STRAIGHT_DRIVE_LIVE_ROWS {
-        let line = readout.row(index);
-        draw_readout_line(
-            &mut clipped,
-            progress_readout_row_rect(index, STRAIGHT_DRIVE_LIVE_ROWS),
-            line.as_str(),
-            style,
-        )?;
-    }
-    Ok(())
-}
-
-/// Draw the Straight Drive Result Report's full-width rows in the readout area.
-///
-/// The rows come from the summary model, so leg labels, units, placeholders,
-/// the Return line and the final heading all stay in one place. Drawing is
-/// clipped to the readout area, so a hostile over-long value cannot paint over
-/// the panel border.
-///
-/// # Errors
-///
-/// Returns the draw target's error if the text fails to draw.
-pub fn draw_straight_drive_summary<D>(d: &mut D, summary: &StraightDriveSummary) -> Result<(), D::Error>
-where
-    D: DrawTarget<Color = Rgb565>,
-{
-    let area = readout_area();
-    let mut clipped = d.clipped(&area);
-    let style = MonoTextStyle::new(SMALL_FONT, TEXT);
-
-    for index in 0..STRAIGHT_DRIVE_REPORT_ROWS {
-        let line = summary.row(index);
-        draw_readout_line(
-            &mut clipped,
-            readout_row_rect(index, STRAIGHT_DRIVE_REPORT_ROWS),
-            line.as_str(),
-            style,
-        )?;
-    }
-    Ok(())
-}
-
-/// Draw the Distance Calibration Result Report's full-width rows in the readout
-/// area.
-///
-/// The rows come from the result model, so the direction, counts, measured
-/// distance, scale, counts per revolution and saved/not-saved status all stay in
-/// one place. Drawing is clipped to the readout area, so a hostile over-long
-/// value cannot paint over the panel border.
-///
-/// # Errors
-///
-/// Returns the draw target's error if the text fails to draw.
-pub fn draw_distance_calibration_result<D>(d: &mut D, result: &DistanceCalibrationResult) -> Result<(), D::Error>
-where
-    D: DrawTarget<Color = Rgb565>,
-{
-    let area = readout_area();
-    let mut clipped = d.clipped(&area);
-    let style = MonoTextStyle::new(SMALL_FONT, TEXT);
-
-    for index in 0..DISTANCE_CALIBRATION_REPORT_ROWS {
-        let line = result.row(index);
-        draw_readout_line(
-            &mut clipped,
-            readout_row_rect(index, DISTANCE_CALIBRATION_REPORT_ROWS),
-            line.as_str(),
-            style,
-        )?;
-    }
-    Ok(())
-}
-
-/// Draw the live Turns Test readout's step and progress rows above the progress
-/// bar.
-///
-/// The rows come from the readout model, so labels, step numbers and the percent
-/// stay in one place. Drawing is clipped to the band above the bar.
-///
-/// # Errors
-///
-/// Returns the draw target's error if the text fails to draw.
-pub fn draw_turns_test_readout<D>(d: &mut D, readout: &TurnsTestReadout) -> Result<(), D::Error>
-where
-    D: DrawTarget<Color = Rgb565>,
-{
-    let area = progress_readout_area();
-    let mut clipped = d.clipped(&area);
-    let style = MonoTextStyle::new(SMALL_FONT, TEXT);
-
-    for index in 0..TURNS_TEST_LIVE_ROWS {
-        let line = readout.row(index);
-        draw_readout_line(
-            &mut clipped,
-            progress_readout_row_rect(index, TURNS_TEST_LIVE_ROWS),
-            line.as_str(),
-            style,
-        )?;
-    }
-    Ok(())
-}
-
-/// Draw the Turns Test Result Report's full-width rows in the readout area.
-///
-/// The rows come from the summary model, so the block sums, final heading and
-/// placeholders stay in one place. Drawing is clipped to the readout area, so a
-/// hostile over-long value cannot paint over the panel border.
-///
-/// # Errors
-///
-/// Returns the draw target's error if the text fails to draw.
-pub fn draw_turns_test_summary<D>(d: &mut D, summary: &TurnsTestSummary) -> Result<(), D::Error>
-where
-    D: DrawTarget<Color = Rgb565>,
-{
-    let area = readout_area();
-    let mut clipped = d.clipped(&area);
-    let style = MonoTextStyle::new(SMALL_FONT, TEXT);
-
-    for index in 0..TURNS_TEST_REPORT_ROWS {
-        let line = summary.row(index);
-        draw_readout_line(
-            &mut clipped,
-            readout_row_rect(index, TURNS_TEST_REPORT_ROWS),
-            line.as_str(),
-            style,
-        )?;
-    }
-    Ok(())
-}
-
 /// Draw one readout line at its row's left edge, vertically centred on a
 /// ten-pixel glyph.
 fn draw_readout_line<D>(
@@ -809,6 +661,115 @@ where
     Text::with_baseline(text, position, style, Baseline::Top)
         .draw(d)
         .map(|_| ())
+}
+
+/// The vertical band a row-block readout occupies.
+///
+/// Each band pairs its clipping rectangle with its row-placement rule, so a
+/// readout selects one band and cannot pair the progress band's clip with the
+/// full area's row rectangles.
+#[derive(Clone, Copy)]
+enum RowBand {
+    /// The full readout area, used by completed Result Reports.
+    Full,
+    /// The band above the progress bar, used by live readouts.
+    Progress,
+}
+
+impl RowBand {
+    /// The clipping rectangle this band occupies.
+    const fn area(self) -> Rectangle {
+        match self {
+            Self::Full => readout_area(),
+            Self::Progress => progress_readout_area(),
+        }
+    }
+
+    /// The rectangle row `index` of `rows` occupies in this band.
+    const fn row_rect(self, index: usize, rows: usize) -> Rectangle {
+        match self {
+            Self::Full => readout_row_rect(index, rows),
+            Self::Progress => progress_readout_row_rect(index, rows),
+        }
+    }
+}
+
+/// A model drawn as a fixed block of full-width rows by [`draw_row_readout`].
+trait RowReadout {
+    /// The band the rows occupy.
+    const BAND: RowBand;
+    /// The number of rows the model draws.
+    const ROWS: usize;
+    /// Formatted text for row `index`, in draw order.
+    fn row_text(&self, index: usize) -> TextBuf;
+}
+
+impl RowReadout for StraightDriveReadout {
+    const BAND: RowBand = RowBand::Progress;
+    const ROWS: usize = STRAIGHT_DRIVE_LIVE_ROWS;
+
+    fn row_text(&self, index: usize) -> TextBuf {
+        Self::row(self, index)
+    }
+}
+
+impl RowReadout for StraightDriveSummary {
+    const BAND: RowBand = RowBand::Full;
+    const ROWS: usize = STRAIGHT_DRIVE_REPORT_ROWS;
+
+    fn row_text(&self, index: usize) -> TextBuf {
+        Self::row(self, index)
+    }
+}
+
+impl RowReadout for DistanceCalibrationResult {
+    const BAND: RowBand = RowBand::Full;
+    const ROWS: usize = DISTANCE_CALIBRATION_REPORT_ROWS;
+
+    fn row_text(&self, index: usize) -> TextBuf {
+        Self::row(self, index)
+    }
+}
+
+impl RowReadout for TurnsTestReadout {
+    const BAND: RowBand = RowBand::Progress;
+    const ROWS: usize = TURNS_TEST_LIVE_ROWS;
+
+    fn row_text(&self, index: usize) -> TextBuf {
+        Self::row(self, index)
+    }
+}
+
+impl RowReadout for TurnsTestSummary {
+    const BAND: RowBand = RowBand::Full;
+    const ROWS: usize = TURNS_TEST_REPORT_ROWS;
+
+    fn row_text(&self, index: usize) -> TextBuf {
+        Self::row(self, index)
+    }
+}
+
+/// Draw a fixed block of full-width readout rows through one seam.
+///
+/// The band owns clipping and row placement, and this function owns the small
+/// font, the row loop and the text placement. The model supplies its row count
+/// and formatted text, so labels and values stay in the model while layout stays
+/// here.
+fn draw_row_readout<D, R>(d: &mut D, readout: &R) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+    R: RowReadout,
+{
+    let band = R::BAND;
+    let area = band.area();
+    let mut clipped = d.clipped(&area);
+    let style = MonoTextStyle::new(SMALL_FONT, TEXT);
+
+    for index in 0..R::ROWS {
+        let line = readout.row_text(index);
+        draw_readout_line(&mut clipped, band.row_rect(index, R::ROWS), line.as_str(), style)?;
+    }
+    Ok(())
 }
 
 /// Draw a System Info detail page: every row's label in the left column and its
