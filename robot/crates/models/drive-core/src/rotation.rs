@@ -36,6 +36,14 @@ use crate::{
 const SPEED_MAX: u8 = 100;
 /// Minimum rotation speed to overcome friction.
 const SPEED_MIN: u8 = 45;
+/// Minimum stationary rotation speed to overcome the carpet breakaway threshold.
+const STATIONARY_SPEED_MIN: u8 = 60;
+/// Raised stationary rotation speed floor while the main phase is stalled.
+const STATIONARY_STALL_SPEED: u8 = 80;
+/// Yaw movement below this within the stall window counts as no progress (degrees).
+const MAIN_STALL_MOVE_DEG: f32 = 0.2;
+/// Time without main-phase yaw progress before the stall boost engages (ms).
+const MAIN_STALL_WINDOW_MS: u64 = 250;
 /// Acceptable angle error in degrees.
 const TOLERANCE_DEG: f32 = 0.5;
 /// While-moving overshoot deadband before reversing (degrees).
@@ -203,6 +211,10 @@ pub struct RotationState {
     accumulated_left_revs: f32,
     /// Signed sprocket revolutions accumulated on the right track.
     accumulated_right_revs: f32,
+    /// Last stationary main-phase yaw and timestamp used as the progress anchor.
+    main_progress_anchor: Option<(f32, u64)>,
+    /// Whether the stationary main phase has engaged its persisted stall boost.
+    main_stall_boost: bool,
 }
 
 impl RotationState {
@@ -251,6 +263,8 @@ impl RotationState {
             accumulated_right_counts: 0,
             accumulated_left_revs: 0.0,
             accumulated_right_revs: 0.0,
+            main_progress_anchor: None,
+            main_stall_boost: false,
         }
     }
 
@@ -438,6 +452,7 @@ impl RotationState {
         if self.should_handoff() {
             return self.handoff(&sample, now_ms);
         }
+        self.update_main_stall(sample.yaw_deg, sample.timestamp_ms);
 
         let (left, right) = self.calculate_motor_speeds();
         self.phase = Phase::Waiting {
@@ -486,6 +501,24 @@ impl RotationState {
             .map_or(0.0, |rate| rate_toward_target(rate, self.direction));
         let predicted_remaining = remaining - rate_toward * self.stop_model.stop_time_ms();
         predicted_remaining <= HANDOFF_MARGIN_DEG
+    }
+
+    /// Track stationary main-phase yaw progress and engage the stall boost after
+    /// a full window without movement. Progress above the threshold resets the
+    /// anchor and clears the boost, so the normal ramp returns once the robot
+    /// moves again; a renewed stall window re-engages it.
+    fn update_main_stall(&mut self, yaw_deg: f32, timestamp_ms: u64) {
+        match self.main_progress_anchor {
+            None => self.main_progress_anchor = Some((yaw_deg, timestamp_ms)),
+            Some((anchor_yaw, anchor_ms)) => {
+                if normalize_angle(yaw_deg - anchor_yaw).abs() > MAIN_STALL_MOVE_DEG {
+                    self.main_progress_anchor = Some((yaw_deg, timestamp_ms));
+                    self.main_stall_boost = false;
+                } else if !self.main_stall_boost && timestamp_ms.saturating_sub(anchor_ms) >= MAIN_STALL_WINDOW_MS {
+                    self.main_stall_boost = true;
+                }
+            }
+        }
     }
 
     /// Brake for the Undershoot Handoff and seed Fine Correction.
@@ -772,11 +805,15 @@ impl RotationState {
 
         let rotation_speed = match self.motion {
             RotationMotion::Stationary { speed } => {
-                // Keep a floor of SPEED_MIN to overcome static friction, but
-                // still taper near the target to limit overshoot.
+                // Keep a stationary floor to overcome static friction on carpet,
+                // but still taper near the target to limit overshoot.
                 let requested = speed.clamp(0, 100);
                 if remaining_degrees < RAMP_DOWN_START_DEG {
-                    let min = SPEED_MIN;
+                    let min = if self.main_stall_boost {
+                        STATIONARY_STALL_SPEED
+                    } else {
+                        STATIONARY_SPEED_MIN
+                    };
                     let max = requested.max(min);
                     let speed_range = max - min;
                     let speed_factor = remaining_degrees / RAMP_DOWN_START_DEG;

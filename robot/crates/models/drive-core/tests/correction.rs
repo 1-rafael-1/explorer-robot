@@ -274,7 +274,7 @@ fn convergence_at_braked_rest_finishes_without_a_step() {
     let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
     let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
 
-    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(47, -47), wait(1_040), BRAKE];
+    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(60, -60), wait(1_040), BRAKE];
     expected.extend(rest_waits(1_040));
     expected.push(FINISHED);
     assert_eq!(actions, expected);
@@ -291,7 +291,7 @@ fn a_move_during_the_braked_rest_window_restarts_the_settle() {
     let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
     let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
 
-    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(47, -47), wait(1_040), BRAKE];
+    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(60, -60), wait(1_040), BRAKE];
     expected.extend([
         wait(1_090),
         wait(1_140),
@@ -315,7 +315,7 @@ fn a_missing_rest_sample_fails_with_correction_timeout() {
     let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
     let (actions, finished_at) = run(&mut intent, START_MS, samples_at(samples));
 
-    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(47, -47), wait(1_040), BRAKE];
+    let mut expected = vec![tracks(0, 0), wait(1_020), tracks(60, -60), wait(1_040), BRAKE];
     expected.extend(rest_timeout_waits(1_040));
     expected.push(FINISHED);
     assert_eq!(actions, expected);
@@ -347,14 +347,14 @@ fn a_correction_step_ends_on_predicted_rest_using_the_observed_stop() {
     let mut expected = vec![
         tracks(0, 0),
         wait(1_020),
-        tracks(47, -47),
+        tracks(60, -60),
         wait(1_040),
         BRAKE,
         wait(1_090),
         wait(1_140),
         wait(1_190),
         wait(1_240),
-        correction_step(60, -60),
+        correction_step(55, -55),
         wait(1_245),
         wait(1_250),
         wait(1_255),
@@ -390,14 +390,14 @@ fn fine_correction_emits_correction_steps_not_set_tracks() {
     let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
     let (actions, _finished_at) = run(&mut intent, START_MS, sampled(samples));
 
-    assert_eq!(correction_steps(&actions), vec![(60, -60)]);
-    assert!(actions.contains(&tracks(47, -47)));
+    assert_eq!(correction_steps(&actions), vec![(55, -55)]);
+    assert!(actions.contains(&tracks(60, -60)));
 }
 
 #[test]
 fn a_sign_flip_after_rest_reverses_the_next_correction_step() {
     // The handoff rests at −11°, a 1° overshoot of the −10° target. The next
-    // Correction Step reverses direction (CCW, −60 / +60) and Predicted Rest
+    // Correction Step reverses direction (CCW, −55 / +55) and Predicted Rest
     // reaches the target at 1 260; the post-step rest at −10.1° converges.
     let samples = &[
         (1_020, 0.0),
@@ -409,26 +409,26 @@ fn a_sign_flip_after_rest_reverses_the_next_correction_step() {
     let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
     let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
 
-    assert_eq!(correction_steps(&actions), vec![(-60, 60)]);
+    assert_eq!(correction_steps(&actions), vec![(-55, 55)]);
     assert_eq!(finished_at, 1_460);
     assert_completed(&intent, Some(0.0), -10.1, 0.1, 460);
 }
 
 #[test]
 fn motion_onset_is_the_minimum_trigger_for_a_step() {
-    // After the handoff rests at −9° (1° short), the step sees a −9.08° sample
-    // at 1 260 and a −9.16° sample at 1 280 (rate 0.004°/ms, below the
-    // 0.005°/ms threshold), so motion onset is not seen and the step does not
+    // After the handoff rests at −9° (1° short), the step sees a −9.02° sample
+    // at 1 260 and a −9.04° sample at 1 280 (rate 0.001°/ms, below the
+    // 0.002°/ms threshold), so motion onset is not seen and the step does not
     // end on Predicted Rest; it stalls at its 1 390 stall deadline, brakes, and
-    // retries at 70 %. The retry sees a −9.36° sample at 1 610 (rate
-    // 0.010°/ms, above the threshold), reaches Predicted Rest, brakes, and rests
+    // retries at 65 %. The retry sees a −9.36° sample at 1 610 (rate
+    // 0.016°/ms, above the threshold), reaches Predicted Rest, brakes, and rests
     // at −10° to converge at 1 810.
     let samples = &[
         (1_020, 0.0),
         (1_040, -2.0),
         (1_060, -9.0),
-        (1_260, -9.08),
-        (1_280, -9.16),
+        (1_260, -9.02),
+        (1_280, -9.04),
         (1_600, -9.36),
         (1_620, -10.0),
     ];
@@ -437,7 +437,7 @@ fn motion_onset_is_the_minimum_trigger_for_a_step() {
 
     let step_index = actions
         .iter()
-        .position(|action| *action == correction_step(60, -60))
+        .position(|action| *action == correction_step(55, -55))
         .expect("a Correction Step is issued");
     let next_brake_offset = actions[step_index + 1..]
         .iter()
@@ -445,15 +445,35 @@ fn motion_onset_is_the_minimum_trigger_for_a_step() {
         .expect("the step ends with a brake");
     // 30 5 ms polls from 1 245 through 1 390, then the stall brake at 1 390.
     assert_eq!(next_brake_offset + 1, 31);
-    assert_eq!(correction_steps(&actions), vec![(60, -60), (70, -70)]);
+    assert_eq!(correction_steps(&actions), vec![(55, -55), (65, -65)]);
     assert_eq!(finished_at, 1_810);
     assert_completed(&intent, Some(0.0), -10.0, 0.0, 810);
 }
 
 #[test]
+fn a_low_rate_motion_onset_ends_the_step_before_it_overshoots() {
+    // After the handoff rests at −9° (1° short), the step sees steady motion at
+    // −0.003°/ms from 1 260. That is above the 0.002°/ms onset threshold (but
+    // was below the old 0.005°/ms one), so onset is recognised on the first
+    // moving sample and the step ends on Predicted Rest at 1 500 instead of
+    // stalling and retrying. The post-step rest at −10° converges at 1 700.
+    let mut samples = vec![(1_020, 0.0), (1_040, -2.0), (1_060, -9.0)];
+    for step in 1..=13_u64 {
+        samples.push((1_260 + 20 * (step - 1), -9.06 - 0.06 * (step - 1) as f32));
+    }
+    samples.push((1_520, -10.0));
+    let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, sampled(&samples));
+
+    assert_eq!(correction_steps(&actions), vec![(55, -55)]);
+    assert_eq!(finished_at, 1_700);
+    assert_completed(&intent, Some(0.0), -10.0, 0.0, 700);
+}
+
+#[test]
 fn a_stalled_step_retries_at_a_higher_effort_and_converges() {
-    // The handoff rests at −8° (2° short). The first 60 % step sees no motion
-    // onset, stalls at 1 390, brakes and rests; the 70 % retry starts at 1 590,
+    // The handoff rests at −8° (2° short). The first 55 % step sees no motion
+    // onset, stalls at 1 390, brakes and rests; the 65 % retry starts at 1 590,
     // breaks away on the 1 610 sample and rests at −10°.
     let samples = &[
         (1_020, 0.0),
@@ -465,7 +485,7 @@ fn a_stalled_step_retries_at_a_higher_effort_and_converges() {
     let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
     let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
 
-    assert_eq!(correction_steps(&actions), vec![(60, -60), (70, -70)]);
+    assert_eq!(correction_steps(&actions), vec![(55, -55), (65, -65)]);
     assert_eq!(finished_at, 1_810);
     assert_completed(&intent, Some(0.0), -10.0, 0.0, 810);
 }
@@ -473,15 +493,18 @@ fn a_stalled_step_retries_at_a_higher_effort_and_converges() {
 #[test]
 fn a_stalled_step_fails_at_the_effort_bound() {
     // The handoff rests at −80° (10° short) and no step ever breaks away. The
-    // bounded ladder runs 60 %, 70 % and 80 %, stalling and braking each time,
-    // then fails the correction after the 80 % rest check confirms at 2 290.
+    // bounded ladder runs 55 %, 65 %, 75 % and 80 %, stalling and braking each
+    // time, then fails the correction after the 80 % rest check confirms.
     let samples = &[(1_020, 0.0), (1_040, -90.0), (1_060, -80.0)];
     let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
     let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
 
-    assert_eq!(pulses(&actions), vec![(60, -60), (60, -60), (70, -70), (80, -80)]);
-    assert_eq!(finished_at, 2_290);
-    assert_failed(&intent, DriveFault::CorrectionExhausted, Some(0.0), -80.0, -10.0, 1_290);
+    assert_eq!(
+        pulses(&actions),
+        vec![(60, -60), (55, -55), (65, -65), (75, -75), (80, -80)]
+    );
+    assert_eq!(finished_at, 2_640);
+    assert_failed(&intent, DriveFault::CorrectionExhausted, Some(0.0), -80.0, -10.0, 1_640);
 }
 
 #[test]
@@ -501,7 +524,7 @@ fn a_correction_step_times_out_after_motion_onset() {
 
     let step_index = actions
         .iter()
-        .position(|action| *action == correction_step(60, -60))
+        .position(|action| *action == correction_step(55, -55))
         .expect("a Correction Step is issued");
     let next_brake_offset = actions[step_index + 1..]
         .iter()
@@ -509,7 +532,7 @@ fn a_correction_step_times_out_after_motion_onset() {
         .expect("the step ends with a brake");
     // 81 5 ms polls from 1 245 through 1 645, then the timeout brake.
     assert_eq!(next_brake_offset + 1, 82);
-    assert_eq!(correction_steps(&actions), vec![(60, -60)]);
+    assert_eq!(correction_steps(&actions), vec![(55, -55)]);
     assert_eq!(finished_at, 1_845);
     assert_completed(&intent, Some(0.0), -89.8, -0.2, 845);
 }
@@ -523,7 +546,7 @@ fn an_overshoot_ending_inside_tolerance_still_completes() {
     let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
     let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
 
-    assert_eq!(correction_steps(&actions), vec![(60, -60)]);
+    assert_eq!(correction_steps(&actions), vec![(55, -55)]);
     assert_eq!(finished_at, 1_460);
     assert_completed(&intent, Some(0.0), -10.3, 0.3, 460);
 }
@@ -542,7 +565,7 @@ fn the_correction_exhausts_after_fifteen_overshoot_iterations() {
     let (actions, finished_at) = run(&mut intent, START_MS, sampled(&samples));
 
     let expected_steps: Vec<(i8, i8)> = (0..15)
-        .map(|index| if index % 2 == 0 { (60, -60) } else { (-60, 60) })
+        .map(|index| if index % 2 == 0 { (55, -55) } else { (-55, 55) })
         .collect();
     assert_eq!(correction_steps(&actions), expected_steps);
     assert_eq!(finished_at, 4_540);
@@ -563,7 +586,25 @@ fn the_overall_turn_timeout_bounds_the_correction_phase() {
     let mut intent = Intent::new(rotate(90.0, CW, SPEED), START_MS);
     let (actions, finished_at) = run(&mut intent, START_MS, sampled(&samples));
 
-    assert_eq!(pulses(&actions), vec![(60, -60); 14]);
+    assert_eq!(
+        pulses(&actions),
+        vec![
+            (60, -60),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55)
+        ]
+    );
     assert_eq!(finished_at, 9_005);
     assert_failed(&intent, DriveFault::RotationTimeout, Some(0.0), -86.5, -3.5, 8_005);
 }
@@ -587,7 +628,7 @@ fn steps_approach_from_one_side_and_reverse_only_after_overshoot() {
     let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
     let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
 
-    assert_eq!(correction_steps(&actions), vec![(60, -60), (60, -60), (-60, 60)]);
+    assert_eq!(correction_steps(&actions), vec![(55, -55), (55, -55), (-55, 55)]);
     assert_eq!(finished_at, 1_900);
     assert_completed(&intent, Some(0.0), -10.0, 0.0, 900);
 }
@@ -595,10 +636,11 @@ fn steps_approach_from_one_side_and_reverse_only_after_overshoot() {
 #[test]
 fn rest_delta_adaptation_changes_the_next_step_trigger() {
     // Both runs take the same first step and end it at −8.84° on Predicted Rest.
-    // Run A rests at −14° (6° rest delta): the adaptive target is a 1/3 shortfall
-    // and the reversed step ends on its first 1 500 sample. Run B rests at −16°
-    // (8° rest delta): the shortfall is 2° and the reversed step runs one more
-    // sample to 1 520 before braking. Both then rest at −10°.
+    // Run A rests at −14° (6° rest delta): the gain blends to 1.799 with a
+    // 1.776° shortfall, and the slip response ratio 2.597 drops the next step
+    // effort to 45%. Run B rests at −16° (8° rest delta): ratio 3.463 blends
+    // the gain to 2.232 with a 3.311° shortfall, also dropping to 45%. Both
+    // reversed steps end on their first 1 500 sample and rest at −10°.
     let run_rest = |rest_yaw: f32, second_sample: Option<(u64, f32)>, rest_after: u64| {
         let mut samples: Vec<(u64, f32)> = vec![
             (1_020, 0.0),
@@ -620,11 +662,11 @@ fn rest_delta_adaptation_changes_the_next_step_trigger() {
     };
 
     let (run_a, actions_a, finished_a) = run_rest(-14.0, None, 1_510);
-    assert_eq!(correction_steps(&actions_a), vec![(60, -60), (-60, 60)]);
+    assert_eq!(correction_steps(&actions_a), vec![(55, -55), (-45, 45)]);
     let brake_offset_a = {
         let step = actions_a
             .iter()
-            .rposition(|action| *action == correction_step(-60, 60))
+            .rposition(|action| *action == correction_step(-45, 45))
             .expect("the reversed step is issued");
         actions_a[step + 1..]
             .iter()
@@ -637,11 +679,11 @@ fn rest_delta_adaptation_changes_the_next_step_trigger() {
     assert_completed(&run_a, Some(0.0), -10.0, 0.0, 700);
 
     let (run_b, actions_b, finished_b) = run_rest(-16.0, Some((1_520, -15.18)), 1_530);
-    assert_eq!(correction_steps(&actions_b), vec![(60, -60), (-60, 60)]);
+    assert_eq!(correction_steps(&actions_b), vec![(55, -55), (-45, 45)]);
     let brake_offset_b = {
         let step = actions_b
             .iter()
-            .rposition(|action| *action == correction_step(-60, 60))
+            .rposition(|action| *action == correction_step(-45, 45))
             .expect("the reversed step is issued");
         actions_b[step + 1..]
             .iter()
@@ -649,9 +691,58 @@ fn rest_delta_adaptation_changes_the_next_step_trigger() {
             .expect("the reversed step brakes")
             + 1
     };
-    assert_eq!(brake_offset_b, 9);
-    assert_eq!(finished_b, 1_720);
-    assert_completed(&run_b, Some(0.0), -10.0, 0.0, 720);
+    assert_eq!(brake_offset_b, 5);
+    assert_eq!(finished_b, 1_700);
+    assert_completed(&run_b, Some(0.0), -10.0, 0.0, 700);
+}
+
+#[test]
+fn a_slippery_step_lowers_the_effort_and_a_stall_retries_upward_from_it() {
+    // The first step skids to −14° (ratio 2.597), lowering the next step's
+    // start effort to 45%. That reversed step sees no motion, stalls, and its
+    // retry adds the usual 10 points from 45% instead of restarting at 55%.
+    let samples = &[
+        (1_020, 0.0),
+        (1_040, -2.0),
+        (1_060, -8.0),
+        (1_260, -8.42),
+        (1_280, -8.84),
+        (1_330, -14.0),
+        (1_850, -13.5),
+        (1_870, -10.0),
+    ];
+    let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
+
+    assert_eq!(correction_steps(&actions), vec![(55, -55), (-45, 45), (-55, 55)]);
+    assert_eq!(finished_at, 2_050);
+    assert_completed(&intent, Some(0.0), -10.0, 0.0, 1_050);
+}
+
+#[test]
+fn a_sticky_step_recovers_the_effort_by_half_steps() {
+    // The first step skids to −14° (ratio 2.597) so the reversed step starts
+    // at 45%. That reversed step rests at −11.8°, close to its predicted
+    // −11.776° target (ratio ~0.99), so the effort recovers halfway toward
+    // 55%: the next step starts at 50%.
+    let samples = &[
+        (1_020, 0.0),
+        (1_040, -2.0),
+        (1_060, -8.0),
+        (1_260, -8.42),
+        (1_280, -8.84),
+        (1_330, -14.0),
+        (1_500, -13.59),
+        (1_510, -11.8),
+        (1_720, -10.5),
+        (1_740, -10.0),
+    ];
+    let mut intent = Intent::new(rotate(10.0, CW, SPEED), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, sampled(samples));
+
+    assert_eq!(correction_steps(&actions), vec![(55, -55), (-45, 45), (-50, 50)]);
+    assert_eq!(finished_at, 1_920);
+    assert_completed(&intent, Some(0.0), -10.0, 0.0, 920);
 }
 
 // ── While-moving separation ───────────────────────────────────────────────────

@@ -179,7 +179,7 @@ fn a_main_phase_trace_carries_yaw_rate_and_predicted_rest() {
     // -2° over 20 ms is -0.1°/ms; the 80 ms default predicts rest at
     // -2 + (-0.1 × 80) = -10°.
     let step = intent.step(&observation(1_040, yaw(1_040, -2.0)));
-    assert_eq!(step.action, IntentAction::SetTracks { left: 52, right: -52 });
+    assert_eq!(step.action, IntentAction::SetTracks { left: 60, right: -60 });
     let trace = trace_of(step);
     assert_eq!(trace.handoff_state, Some(HandoffState::Main));
     assert_eq!(trace.yaw_rate_deg_per_ms, Some(-0.1));
@@ -375,10 +375,10 @@ fn a_correction_step_trace_carries_its_track_speeds() {
     let _ = intent.step(&observation(1_190, yaw(1_190, -80.0)));
 
     let step = intent.step(&observation(1_240, yaw(1_240, -80.0)));
-    assert_eq!(step.action, IntentAction::CorrectionStep { left: 60, right: -60 });
+    assert_eq!(step.action, IntentAction::CorrectionStep { left: 55, right: -55 });
     let trace = trace_of(step);
-    assert_eq!(trace.left, Some(60));
-    assert_eq!(trace.right, Some(-60));
+    assert_eq!(trace.left, Some(55));
+    assert_eq!(trace.right, Some(-55));
     assert_eq!(trace.handoff_state, Some(HandoffState::FineCorrection));
     assert_eq!(trace.correction_step, Some(0));
     assert_eq!(trace.step_outcome, Some(StepOutcome::Running));
@@ -452,8 +452,8 @@ fn a_fine_correction_trace_carries_step_outcomes_and_resting_state() {
     assert_eq!(running.1.handoff_state, Some(HandoffState::FineCorrection));
     assert_eq!(running.1.correction_step, Some(0));
     assert_eq!(running.1.step_outcome, Some(StepOutcome::Running));
-    assert_eq!(running.1.left, Some(60));
-    assert_eq!(running.1.right, Some(-60));
+    assert_eq!(running.1.left, Some(55));
+    assert_eq!(running.1.right, Some(-55));
 
     let step_brake = steps
         .iter()
@@ -472,7 +472,7 @@ fn a_fine_correction_trace_carries_step_outcomes_and_resting_state() {
     assert_eq!(last_trace.yaw_rate_deg_per_ms, Some(0.0));
     assert!((last_trace.predicted_rest_yaw_deg.expect("a Predicted Rest") + 10.0).abs() < 1e-3);
     assert_eq!(last_trace.correction_rest_delta_deg, Some(2.0));
-    assert_eq!(last_trace.correction_effort, Some(60));
+    assert_eq!(last_trace.correction_effort, Some(55));
     assert_eq!(last_trace.correction_retry, Some(0));
     assert_eq!(last_trace.correction_stalled, Some(false));
 }
@@ -520,25 +520,33 @@ fn next_correction_step_trace(rest_yaw: f32) -> Trace {
 #[test]
 fn a_rest_delta_adaptation_moves_the_next_step_target() {
     // The first step ends at −8.84° on Predicted Rest with a 2.31° predicted
-    // delta. A −14° rest is a 6° rest delta: the ratio clamps to 2 and the gain
-    // blends to 1.5, leaving a 4° / 3 = 1.333° shortfall, so the reversed step
-    // targets −11.333° instead of the −10° final target.
+    // delta. A −14° rest is a 6° rest delta: the ratio 6/2.31 = 2.597 blends
+    // the gain to 1.799, leaving a 1.776° shortfall, so the reversed step
+    // targets −11.776° instead of the −10° final target; the same ratio is in
+    // the slip band and lowers the next step effort to 45%.
     let far = next_correction_step_trace(-14.0);
     assert_eq!(far.correction_step, Some(1));
     assert_eq!(far.step_outcome, Some(StepOutcome::Running));
     assert_close(far.correction_rest_delta_deg.expect("a rest delta"), 6.0);
-    assert_eq!(far.correction_effort, Some(60));
+    assert_eq!(far.correction_effort, Some(45));
     assert_eq!(far.correction_retry, Some(0));
     assert_eq!(far.correction_stalled, Some(false));
     assert_close(far.target_yaw_deg.expect("the final target"), -10.0);
-    assert_close(far.correction_step_target_yaw_deg.expect("a step target"), -11.333_333);
+    assert_close(far.correction_step_target_yaw_deg.expect("a step target"), -11.776_173);
 
     // A −10.8° rest is a 2.8° rest delta: the ratio is 1.212 and the gain blends
     // to 1.106, leaving an 0.077° shortfall and a −10.077° step target.
     let near = next_correction_step_trace(-10.8);
     assert_close(near.correction_rest_delta_deg.expect("a rest delta"), 2.8);
     assert_eq!(near.correction_step, Some(1));
+    assert_eq!(near.correction_effort, Some(55));
     assert_close(near.correction_step_target_yaw_deg.expect("a step target"), -10.076_712);
+
+    // A −11° rest is a 3.0° rest delta: the ratio 1.299 sits inside the slip
+    // band, giving a rounded 53% effort between the 55% start and 45% floor.
+    let middle = next_correction_step_trace(-11.0);
+    assert_close(middle.correction_rest_delta_deg.expect("a rest delta"), 3.0);
+    assert_eq!(middle.correction_effort, Some(53));
 }
 
 #[test]
@@ -547,8 +555,8 @@ fn a_stalled_step_trace_carries_retry_effort_and_stall_state() {
         (1_020, 0.0),
         (1_040, -2.0),
         (1_060, -9.0),
-        (1_260, -9.08),
-        (1_280, -9.16),
+        (1_260, -9.02),
+        (1_280, -9.04),
         (1_600, -9.36),
         (1_620, -10.0),
     ];
@@ -570,7 +578,7 @@ fn a_stalled_step_trace_carries_retry_effort_and_stall_state() {
         .expect("the first Correction Step");
     assert_eq!(first.1.correction_step, Some(0));
     assert_eq!(first.1.step_outcome, Some(StepOutcome::Running));
-    assert_eq!(first.1.correction_effort, Some(60));
+    assert_eq!(first.1.correction_effort, Some(55));
     assert_eq!(first.1.correction_retry, Some(0));
     assert_eq!(first.1.correction_stalled, Some(false));
     assert_eq!(first.1.correction_rest_delta_deg, None);
@@ -581,7 +589,7 @@ fn a_stalled_step_trace_carries_retry_effort_and_stall_state() {
         .find(|(action, trace)| *action == IntentAction::BrakeAll && trace.step_outcome == Some(StepOutcome::Stalled))
         .expect("the stalled step brakes");
     assert_eq!(stalled.1.correction_step, Some(0));
-    assert_eq!(stalled.1.correction_effort, Some(60));
+    assert_eq!(stalled.1.correction_effort, Some(55));
     assert_eq!(stalled.1.correction_retry, Some(0));
     assert_eq!(stalled.1.correction_stalled, Some(true));
 
@@ -592,11 +600,11 @@ fn a_stalled_step_trace_carries_retry_effort_and_stall_state() {
         .expect("the retry Correction Step");
     assert_eq!(second.1.correction_step, Some(0));
     assert_eq!(second.1.step_outcome, Some(StepOutcome::Running));
-    assert_eq!(second.1.correction_effort, Some(70));
+    assert_eq!(second.1.correction_effort, Some(65));
     assert_eq!(second.1.correction_retry, Some(1));
     assert_eq!(second.1.correction_stalled, Some(true));
-    // The low-rate samples moved the yaw 0.16° before the stall window braked.
-    assert_close(second.1.correction_rest_delta_deg.expect("a rest delta"), 0.16);
+    // The low-rate samples moved the yaw 0.04° before the stall window braked.
+    assert_close(second.1.correction_rest_delta_deg.expect("a rest delta"), 0.04);
 
     let reached = steps
         .iter()
@@ -604,12 +612,12 @@ fn a_stalled_step_trace_carries_retry_effort_and_stall_state() {
             *action == IntentAction::BrakeAll && trace.step_outcome == Some(StepOutcome::PredictedRestReached)
         })
         .expect("the retry ends on Predicted Rest");
-    assert_eq!(reached.1.correction_effort, Some(70));
+    assert_eq!(reached.1.correction_effort, Some(65));
     assert_eq!(reached.1.correction_retry, Some(1));
     assert_eq!(reached.1.correction_stalled, Some(false));
 
     let (last_action, last_trace) = steps.last().expect("a terminal step");
     assert_eq!(*last_action, IntentAction::Finished);
     assert_eq!(last_trace.step_outcome, Some(StepOutcome::Converged));
-    assert_close(last_trace.correction_rest_delta_deg.expect("a rest delta"), 0.84);
+    assert_close(last_trace.correction_rest_delta_deg.expect("a rest delta"), 0.96);
 }

@@ -109,6 +109,10 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: rotate_correction_motion_onset,
     },
     Scenario {
+        name: "rotate_correction_low_rate_onset",
+        run: rotate_correction_low_rate_onset,
+    },
+    Scenario {
         name: "rotate_correction_sign_flip",
         run: rotate_correction_sign_flip,
     },
@@ -763,25 +767,25 @@ fn rotate_stationary_cw() -> Result<(), &'static str> {
         &[
             set_tracks(0, 0),
             wait(1_020),
-            set_tracks(52, -52),
+            set_tracks(60, -60),
             wait(1_040),
-            set_tracks(52, -52),
+            set_tracks(60, -60),
             wait(1_060),
-            set_tracks(51, -51),
+            set_tracks(60, -60),
             wait(1_080),
-            set_tracks(51, -51),
+            set_tracks(60, -60),
             wait(1_100),
-            set_tracks(50, -50),
+            set_tracks(60, -60),
             wait(1_120),
-            set_tracks(50, -50),
+            set_tracks(60, -60),
             wait(1_140),
-            set_tracks(49, -49),
+            set_tracks(60, -60),
             wait(1_160),
-            set_tracks(49, -49),
+            set_tracks(60, -60),
             wait(1_180),
-            set_tracks(48, -48),
+            set_tracks(60, -60),
             wait(1_200),
-            set_tracks(48, -48),
+            set_tracks(60, -60),
             wait(1_220),
             IntentAction::BrakeAll,
             wait(1_270),
@@ -804,7 +808,7 @@ fn rotate_stationary_ccw() -> Result<(), &'static str> {
         &[
             set_tracks(0, 0),
             wait(1_020),
-            set_tracks(-47, 47),
+            set_tracks(-60, 60),
             wait(1_040),
             IntentAction::BrakeAll,
             wait(1_090),
@@ -947,15 +951,15 @@ fn rotate_first_sample_anchoring() -> Result<(), &'static str> {
         &[
             set_tracks(0, 0),
             wait(1_020),
-            set_tracks(50, -50),
+            set_tracks(60, -60),
             wait(1_040),
-            set_tracks(49, -49),
+            set_tracks(60, -60),
             wait(1_060),
-            set_tracks(49, -49),
+            set_tracks(60, -60),
             wait(1_080),
-            set_tracks(48, -48),
+            set_tracks(60, -60),
             wait(1_100),
-            set_tracks(48, -48),
+            set_tracks(60, -60),
             wait(1_120),
             IntentAction::BrakeAll,
             wait(1_170),
@@ -973,15 +977,15 @@ fn rotate_first_sample_anchoring() -> Result<(), &'static str> {
         &[
             set_tracks(0, 0),
             wait(1_020),
-            set_tracks(-50, 50),
+            set_tracks(-60, 60),
             wait(1_040),
-            set_tracks(-49, 49),
+            set_tracks(-60, 60),
             wait(1_060),
-            set_tracks(-49, 49),
+            set_tracks(-60, 60),
             wait(1_080),
-            set_tracks(-48, 48),
+            set_tracks(-60, 60),
             wait(1_100),
-            set_tracks(-48, 48),
+            set_tracks(-60, 60),
             wait(1_120),
             IntentAction::BrakeAll,
             wait(1_170),
@@ -1013,15 +1017,15 @@ fn rotate_yaw_wrap() -> Result<(), &'static str> {
         &[
             set_tracks(0, 0),
             wait(1_020),
-            set_tracks(50, -50),
+            set_tracks(60, -60),
             wait(1_040),
-            set_tracks(49, -49),
+            set_tracks(60, -60),
             wait(1_060),
-            set_tracks(49, -49),
+            set_tracks(60, -60),
             wait(1_080),
-            set_tracks(48, -48),
+            set_tracks(60, -60),
             wait(1_100),
-            set_tracks(48, -48),
+            set_tracks(60, -60),
             wait(1_120),
             IntentAction::BrakeAll,
             wait(1_170),
@@ -1075,19 +1079,19 @@ fn rotate_ramp_down() -> Result<(), &'static str> {
             wait(1_140),
             set_tracks(70, -70),
             wait(1_160),
-            set_tracks(67, -67),
+            set_tracks(69, -69),
             wait(1_180),
-            set_tracks(65, -65),
+            set_tracks(68, -68),
             wait(1_200),
-            set_tracks(63, -63),
+            set_tracks(67, -67),
             wait(1_220),
-            set_tracks(61, -61),
+            set_tracks(66, -66),
             wait(1_240),
-            set_tracks(59, -59),
+            set_tracks(65, -65),
             wait(1_260),
-            set_tracks(57, -57),
+            set_tracks(65, -65),
             wait(1_280),
-            set_tracks(55, -55),
+            set_tracks(64, -64),
             wait(1_300),
             IntentAction::BrakeAll,
         ],
@@ -1108,7 +1112,7 @@ fn rotate_tolerance_completion() -> Result<(), &'static str> {
         &[
             set_tracks(0, 0),
             wait(1_020),
-            set_tracks(47, -47),
+            set_tracks(60, -60),
             wait(1_040),
             IntentAction::BrakeAll,
             wait(1_090),
@@ -1131,7 +1135,7 @@ fn rotate_overshoot_reverse() -> Result<(), &'static str> {
         &[
             set_tracks(0, 0),
             wait(1_020),
-            set_tracks(47, -47),
+            set_tracks(60, -60),
             wait(1_040),
             IntentAction::BrakeAll,
             wait(1_090),
@@ -1141,7 +1145,7 @@ fn rotate_overshoot_reverse() -> Result<(), &'static str> {
             FINISHED,
         ],
     )?;
-    expect_pulses(&run, &[(47, -47)])?;
+    expect_pulses(&run, &[(60, -60)])?;
     expect_completed(&run, -10.2, 0.2, 240)
 }
 
@@ -1230,14 +1234,14 @@ fn rotate_correction_predicted_rest() -> Result<(), &'static str> {
         &[
             set_tracks(0, 0),
             wait(1_020),
-            set_tracks(47, -47),
+            set_tracks(60, -60),
             wait(1_040),
             IntentAction::BrakeAll,
             wait(1_090),
             wait(1_140),
             wait(1_190),
             wait(1_240),
-            correction_step(60, -60),
+            correction_step(55, -55),
             wait(1_245),
             wait(1_250),
             wait(1_255),
@@ -1267,7 +1271,7 @@ fn rotate_correction_after_settle() -> Result<(), &'static str> {
         &[
             set_tracks(0, 0),
             wait(1_020),
-            set_tracks(47, -47),
+            set_tracks(60, -60),
             wait(1_040),
             IntentAction::BrakeAll,
             wait(1_090),
@@ -1282,15 +1286,15 @@ fn rotate_correction_after_settle() -> Result<(), &'static str> {
     expect_completed(&run, -9.8, -0.2, 340)
 }
 
-/// A low-rate step stalls instead of ending on Predicted Rest, then its 70 % retry converges.
+/// A sub-threshold motion sample stalls the step, then its 65 % retry converges.
 fn rotate_correction_motion_onset() -> Result<(), &'static str> {
     const SAMPLES: &[(u64, f32)] = &[
         (1_020, 0.0),
         (1_040, -2.0),
         (1_060, -9.0),
-        (1_260, -9.3),
-        (1_280, -9.55),
-        (1_600, -9.97),
+        (1_260, -9.02),
+        (1_280, -9.04),
+        (1_600, -9.36),
         (1_620, -10.0),
     ];
     let run = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(SAMPLES))?;
@@ -1300,21 +1304,57 @@ fn rotate_correction_motion_onset() -> Result<(), &'static str> {
         &[
             set_tracks(0, 0),
             wait(1_020),
-            set_tracks(47, -47),
+            set_tracks(60, -60),
             wait(1_040),
             IntentAction::BrakeAll,
             wait(1_090),
             wait(1_140),
             wait(1_190),
             wait(1_240),
-            correction_step(60, -60),
+            correction_step(55, -55),
         ],
     )?;
     if run.end_ms != 1_810 {
         return Err("unexpected motion-onset end time");
     }
-    expect_pulses(&run, &[(47, -47), (60, -60), (70, -70)])?;
+    expect_pulses(&run, &[(60, -60), (55, -55), (65, -65)])?;
     expect_completed(&run, -10.0, 0.0, 810)
+}
+
+/// A 0.003°/ms motion onset ends the step on Predicted Rest without a retry.
+fn rotate_correction_low_rate_onset() -> Result<(), &'static str> {
+    let mut samples: Vec<(u64, f32), 32> = Vec::new();
+    samples
+        .extend_from_slice(&[(1_020, 0.0), (1_040, -2.0), (1_060, -9.0)])
+        .map_err(|_| "sample table overflow")?;
+    for step in 0..13_u16 {
+        samples
+            .push((1_260 + 20 * u64::from(step), -9.06 - 0.06 * f32::from(step)))
+            .map_err(|_| "sample table overflow")?;
+    }
+    samples.push((1_520, -10.0)).map_err(|_| "sample table overflow")?;
+    let run = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(&samples))?;
+
+    expect_prefix(
+        &run,
+        &[
+            set_tracks(0, 0),
+            wait(1_020),
+            set_tracks(60, -60),
+            wait(1_040),
+            IntentAction::BrakeAll,
+            wait(1_090),
+            wait(1_140),
+            wait(1_190),
+            wait(1_240),
+            correction_step(55, -55),
+        ],
+    )?;
+    if run.end_ms != 1_700 {
+        return Err("unexpected low-rate onset end time");
+    }
+    expect_pulses(&run, &[(60, -60), (55, -55)])?;
+    expect_completed(&run, -10.0, 0.0, 700)
 }
 
 /// A sign flip after the rest check reverses the next Correction Step.
@@ -1331,23 +1371,23 @@ fn rotate_correction_sign_flip() -> Result<(), &'static str> {
     if run.end_ms != 1_460 {
         return Err("unexpected sign-flip end time");
     }
-    expect_pulses(&run, &[(47, -47), (-60, 60)])?;
+    expect_pulses(&run, &[(60, -60), (-55, 55)])?;
     expect_completed(&run, -10.1, 0.1, 460)
 }
 
-/// The bounded 60/70/80 % stalled-step ladder fails the correction.
+/// The bounded 55/65/75/80 % stalled-step ladder fails the correction.
 fn rotate_correction_exhausted() -> Result<(), &'static str> {
     const SAMPLES: &[(u64, f32)] = &[(1_020, 0.0), (1_040, -90.0), (1_060, -80.0)];
     let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, sampled_table(SAMPLES))?;
 
-    expect_pulses(&run, &[(60, -60), (60, -60), (70, -70), (80, -80)])?;
-    if run.end_ms != 2_290 {
+    expect_pulses(&run, &[(60, -60), (55, -55), (65, -65), (75, -75), (80, -80)])?;
+    if run.end_ms != 2_640 {
         return Err("unexpected exhaustion end time");
     }
-    expect_failed(&run, DriveFault::CorrectionExhausted, -80.0, -10.0, 1_290)
+    expect_failed(&run, DriveFault::CorrectionExhausted, -80.0, -10.0, 1_640)
 }
 
-/// A stalled 60 % step retries at 70 % and converges.
+/// A stalled 55 % step retries at 65 % and converges.
 fn rotate_correction_stall_retry() -> Result<(), &'static str> {
     const SAMPLES: &[(u64, f32)] = &[
         (1_020, 0.0),
@@ -1358,7 +1398,7 @@ fn rotate_correction_stall_retry() -> Result<(), &'static str> {
     ];
     let run = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(SAMPLES))?;
 
-    expect_pulses(&run, &[(47, -47), (60, -60), (70, -70)])?;
+    expect_pulses(&run, &[(60, -60), (55, -55), (65, -65)])?;
     if run.end_ms != 1_810 {
         return Err("unexpected stalled-retry end time");
     }
@@ -1375,14 +1415,14 @@ fn rotate_correction_overshoot_tolerance() -> Result<(), &'static str> {
         &[
             set_tracks(0, 0),
             wait(1_020),
-            set_tracks(47, -47),
+            set_tracks(60, -60),
             wait(1_040),
             IntentAction::BrakeAll,
             wait(1_090),
             wait(1_140),
             wait(1_190),
             wait(1_240),
-            correction_step(60, -60),
+            correction_step(55, -55),
             wait(1_245),
             wait(1_250),
             wait(1_255),
@@ -1395,11 +1435,11 @@ fn rotate_correction_overshoot_tolerance() -> Result<(), &'static str> {
             FINISHED,
         ],
     )?;
-    expect_pulses(&run, &[(47, -47), (60, -60)])?;
+    expect_pulses(&run, &[(60, -60), (55, -55)])?;
     expect_completed(&run, -10.3, 0.3, 460)
 }
 
-/// A larger observed rest delta shortens the next step's trigger.
+/// A larger observed rest delta raises the adaptive shortfall and lowers the next step effort.
 fn rotate_correction_adaptation() -> Result<(), &'static str> {
     let samples_a: &[(u64, f32)] = &[
         (1_020, 0.0),
@@ -1412,7 +1452,7 @@ fn rotate_correction_adaptation() -> Result<(), &'static str> {
         (1_510, -10.0),
     ];
     let run_a = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(samples_a))?;
-    expect_pulses(&run_a, &[(47, -47), (60, -60), (-60, 60)])?;
+    expect_pulses(&run_a, &[(60, -60), (55, -55), (-45, 45)])?;
     if run_a.end_ms != 1_700 {
         return Err("unexpected run-A adaptation end time");
     }
@@ -1430,11 +1470,11 @@ fn rotate_correction_adaptation() -> Result<(), &'static str> {
         (1_530, -10.0),
     ];
     let run_b = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(samples_b))?;
-    expect_pulses(&run_b, &[(47, -47), (60, -60), (-60, 60)])?;
-    if run_b.end_ms != 1_720 {
+    expect_pulses(&run_b, &[(60, -60), (55, -55), (-45, 45)])?;
+    if run_b.end_ms != 1_700 {
         return Err("unexpected run-B adaptation end time");
     }
-    expect_completed(&run_b, -10.0, 0.0, 720)
+    expect_completed(&run_b, -10.0, 0.0, 700)
 }
 
 /// Fifteen alternating overshoot steps exhaust the correction iteration budget.
@@ -1452,9 +1492,9 @@ fn rotate_correction_iteration_exhausted() -> Result<(), &'static str> {
     let run = run_sim(rotate(10.0, CW, SPEED_60), START_MS, sampled_table(&samples))?;
 
     let mut expected = [(0_i8, 0_i8); 16];
-    expected[0] = (47, -47);
+    expected[0] = (60, -60);
     for (index, pulse) in expected[1..].iter_mut().enumerate() {
-        *pulse = if index % 2 == 0 { (60, -60) } else { (-60, 60) };
+        *pulse = if index % 2 == 0 { (55, -55) } else { (-55, 55) };
     }
     expect_pulses(&run, &expected)?;
     if run.end_ms != 4_540 {
@@ -1478,7 +1518,7 @@ fn rotate_correction_step_timeout() -> Result<(), &'static str> {
     samples.push((1_660, -89.8)).map_err(|_| "sample table overflow")?;
     let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, sampled_table(&samples))?;
 
-    expect_pulses(&run, &[(60, -60), (60, -60)])?;
+    expect_pulses(&run, &[(60, -60), (55, -55)])?;
     if run.end_ms != 1_845 {
         return Err("unexpected step-timeout end time");
     }
@@ -1499,7 +1539,25 @@ fn rotate_correction_turn_timeout() -> Result<(), &'static str> {
     }
     let run = run_sim(rotate(90.0, CW, SPEED_60), START_MS, sampled_table(&samples))?;
 
-    expect_pulses(&run, &[(60, -60); 14])?;
+    expect_pulses(
+        &run,
+        &[
+            (60, -60),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+            (55, -55),
+        ],
+    )?;
     if run.end_ms != 9_005 {
         return Err("unexpected correction turn-timeout end time");
     }

@@ -29,18 +29,21 @@
 //!    accepted from a moving sample.
 //! 2. **Iteration entry** — converge at the resting yaw if
 //!    `|error| <= TOLERANCE_DEG`. Otherwise emit the next **Correction Step**
-//!    from rest at [`STEP_SPEED_START`] breakaway effort, toward the error's
-//!    direction; a reversal happens only when the resting error has crossed the
-//!    target. When an earlier step's measured rest delta exceeded its predicted
-//!    delta, the response gain shrinks the next step's heading target short of
-//!    the final target so every step approaches from one side.
+//!    from rest at the adaptive step effort, toward the error's direction; a
+//!    reversal happens only when the resting error has crossed the target. When
+//!    an earlier step's measured rest delta exceeded its predicted delta, the
+//!    response gain shrinks the next step's heading target short of the final
+//!    target so every step approaches from one side, and the slip response
+//!    scales the step effort down from [`STEP_SPEED_START`] toward
+//!    [`STEP_SPEED_MIN`] (a high-friction floor that matches its prediction
+//!    keeps the full breakaway effort).
 //! 3. **Correction Step** — while the step runs, feed fresh samples to the
 //!    yaw-rate estimator. The step ends when **Predicted Rest** reaches the
 //!    step's heading target, provided **motion onset** has been seen (the
 //!    minimum trigger), or when the heading crosses the target (overshoot), or
 //!    at the per-step timeout. If no motion onset arrives inside
 //!    [`STALL_WINDOW_MS`], the step is stalled: it brakes and retries at the
-//!    next effort in the bounded [`STEP_SPEED_START`]..[`STEP_SPEED_MAX`] ladder.
+//!    next effort in the bounded [`STEP_SPEED_MIN`]..[`STEP_SPEED_MAX`] ladder.
 //!    Any end brakes immediately and hands over to the post-step rest check; a
 //!    while-moving sample is never the terminal yaw. The bounded ladder failing
 //!    breakaway is reported as `CorrectionExhausted`.
@@ -73,10 +76,22 @@ const REST_DELTA_DEG: f32 = 0.2;
 const REST_WINDOW_MS: u64 = 150;
 /// Breakaway effort for a new Correction Step (0-100 %).
 ///
-/// The assembled robot needs at least 50 % to break away reliably; 60 % sits in
-/// the existing 50–60 % breakaway band. The step starts here and escalates only
-/// when a retry fails to break away.
-const STEP_SPEED_START: u8 = 60;
+/// The assembled robot needs at least 50 % to break away reliably; 55 % sits
+/// just above that band and coincides with the measured carpet rolling
+/// threshold, keeping minimum Correction Steps small. The step starts here and
+/// escalates only when a retry fails to break away.
+const STEP_SPEED_START: u8 = 55;
+/// Lowest Correction Step effort after a skidding Step Response (0-100 %).
+///
+/// A measured response ratio at or above [`SLIP_RATIO_FULL_REDUCTION`] lowers
+/// the next step's start effort to this floor; a high-friction floor whose rest
+/// delta matches its prediction keeps [`STEP_SPEED_START`].
+const STEP_SPEED_MIN: u8 = 45;
+/// Step-response ratio at or below which the full breakaway effort is kept.
+const SLIP_RATIO_KEEP_EFFORT: f32 = 1.25;
+/// Step-response ratio at or above which the step effort falls to
+/// [`STEP_SPEED_MIN`].
+const SLIP_RATIO_FULL_REDUCTION: f32 = 1.5;
 /// Effort increase for each stalled-step retry (percentage points).
 const STEP_SPEED_RETRY_STEP: u8 = 10;
 /// Maximum effort a stalled-step retry ladder may reach (0-100 %).
@@ -100,9 +115,12 @@ const POLL_INTERVAL_MS: u64 = 5;
 /// A step cannot end on Predicted Rest alone before this trigger is seen, so a
 /// predicted step that is too small cannot stall the controller; the per-step
 /// timeout remains the escape hatch.
-/// Tuning iteration from the observed short-step response (5 °/s); 20 °/s
-/// delayed onset during the motor's ~100 ms acceleration and overshot.
-const MOTION_ONSET_RATE_DEG_PER_MS: f32 = 0.005;
+/// Tuning iteration 01 lowered 20 °/s → 5 °/s because the ~100 ms motor
+/// acceleration delayed onset and overshot. Iteration 07 lowered 5 °/s → 2 °/s:
+/// hardwood Fine Correction steps still moved ~1–2° before the filtered rate
+/// crossed 5 °/s, overshooting the adaptive step target into a limit cycle.
+/// 2 °/s remains far above the ~3e-6 °/ms stationary yaw-rate noise.
+const MOTION_ONSET_RATE_DEG_PER_MS: f32 = 0.002;
 /// Weight of a new observed response ratio in the adaptive response gain.
 const RESPONSE_GAIN_ALPHA: f32 = 0.5;
 /// Smallest adaptive response gain.
@@ -112,7 +130,13 @@ const RESPONSE_GAIN_ALPHA: f32 = 0.5;
 /// steps always approach from one side.
 const MIN_RESPONSE_GAIN: f32 = 1.0;
 /// Largest adaptive response gain, bounding the adaptive target shortfall.
-const MAX_RESPONSE_GAIN: f32 = 2.0;
+///
+/// Iteration 08 raised 2 → 4 after hardwood/tiles Fine Correction steps still
+/// overshot: a gain of 2 capped the shortfall at half the remaining error, so
+/// an overshooting step still aimed too close to target. A gain of 4 caps the
+/// shortfall at 75%, letting an overshooting step brake earlier while keeping
+/// the target on the approaching side.
+const MAX_RESPONSE_GAIN: f32 = 4.0;
 /// Smallest predicted step delta trusted for a response-gain observation
 /// (degrees).
 const MIN_PREDICTED_STEP_DELTA_DEG: f32 = 0.1;
@@ -245,8 +269,10 @@ pub struct Correction {
     pending_step: Option<StepResponse>,
     /// The latest measured rest delta in the step's direction (degrees).
     last_rest_delta_deg: Option<f32>,
-    /// Adaptive response gain, bounded to [`MIN_RESPONSE_GAIN`]..[`MAX_RESPONSE_GAIN`].
+    /// Active response gain, bounded to [`MIN_RESPONSE_GAIN`]..[`MAX_RESPONSE_GAIN`].
     response_gain: f32,
+    /// Adaptive start effort for the next Correction Step.
+    step_start_effort: u8,
     /// Signed remaining-error target for the current or next Correction Step.
     step_target_error: f32,
     /// Signed remaining error when the current step started, in degrees.
@@ -306,6 +332,7 @@ impl Correction {
             pending_step: None,
             last_rest_delta_deg: None,
             response_gain: MIN_RESPONSE_GAIN,
+            step_start_effort: STEP_SPEED_START,
             step_target_error: 0.0,
             step_start_remaining: 0.0,
             effort: STEP_SPEED_START,
@@ -339,7 +366,7 @@ impl Correction {
                     }
 
                     self.retry = 0;
-                    self.effort = STEP_SPEED_START;
+                    self.effort = self.step_start_effort;
                     self.stalled = false;
                     let sign = self.error_sign();
                     self.set_step_target(sign);
@@ -594,9 +621,29 @@ impl Correction {
         if !response.adapt || response.expected_delta < MIN_PREDICTED_STEP_DELTA_DEG {
             return;
         }
-        let ratio = (rest_delta / response.expected_delta).clamp(MIN_RESPONSE_GAIN, MAX_RESPONSE_GAIN);
+        let slip_ratio = rest_delta / response.expected_delta;
+        let ratio = slip_ratio.clamp(MIN_RESPONSE_GAIN, MAX_RESPONSE_GAIN);
         let blended = self.response_gain + RESPONSE_GAIN_ALPHA * (ratio - self.response_gain);
         self.response_gain = blended.clamp(MIN_RESPONSE_GAIN, MAX_RESPONSE_GAIN);
+        self.update_step_effort(slip_ratio);
+    }
+
+    /// Adapt the next step's start effort from the observed rest response.
+    ///
+    /// A response ratio at or below [`SLIP_RATIO_KEEP_EFFORT`] is treated as a
+    /// high-friction floor and keeps the full breakaway effort; a ratio at or
+    /// above [`SLIP_RATIO_FULL_REDUCTION`] reduces the effort to
+    /// [`STEP_SPEED_MIN`], linearly in between. Reductions apply immediately;
+    /// recovery toward full effort advances halfway toward the target per
+    /// observed response so a single sticky sample does not jump the pulse back
+    /// to full aggressiveness.
+    fn update_step_effort(&mut self, ratio: f32) {
+        let target = start_effort_for_slip_ratio(ratio);
+        if target < self.step_start_effort {
+            self.step_start_effort = target;
+        } else if target > self.step_start_effort {
+            self.step_start_effort = (self.step_start_effort + target).div_ceil(2);
+        }
     }
 
     /// Record the current error as the start of a step and derive its adaptive
@@ -777,6 +824,22 @@ impl Correction {
             achieved_right_counts: None,
         }
     }
+}
+
+/// Map a measured rest-delta-to-predicted-delta ratio to a start effort.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn start_effort_for_slip_ratio(ratio: f32) -> u8 {
+    if !ratio.is_finite() || ratio <= SLIP_RATIO_KEEP_EFFORT {
+        return STEP_SPEED_START;
+    }
+    if ratio >= SLIP_RATIO_FULL_REDUCTION {
+        return STEP_SPEED_MIN;
+    }
+    let span = SLIP_RATIO_FULL_REDUCTION - SLIP_RATIO_KEEP_EFFORT;
+    let fraction = (ratio - SLIP_RATIO_KEEP_EFFORT) / span;
+    let range = f32::from(STEP_SPEED_START - STEP_SPEED_MIN);
+    let rounded = (f32::from(STEP_SPEED_START) - fraction * range + 0.5) as u8;
+    rounded.clamp(STEP_SPEED_MIN, STEP_SPEED_START)
 }
 
 /// The opposite rotation direction.

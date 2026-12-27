@@ -11,12 +11,13 @@ The Turns Test showed the main phase handing over on a moving sample inside tole
 - Keep the fixed pulse ladder and terminate on target crossing. Rejected: crossing-based termination guarantees overshoot by the stopping distance; the loop is an undamped bang-bang.
 - Predictive-stop medium pulses followed by motion-onset micro-steps. Rejected: unnecessary once the handoff already lands short; one step controller is simpler.
 - Motion-onset steps with no predicted-rest term. Rejected: they cannot size a step for a multi-degree gap; motion onset remains the minimum trigger inside the chosen controller.
-- Lower the pulse duty or crawl at low speed. Rejected: the ramp-down left yaw rate nearly unchanged, and below the **Calibration Floor** the drivetrain is stiction-limited.
+- Lower the pulse duty or crawl at low speed. Rejected as a fixed policy: the ramp-down left yaw rate nearly unchanged, and below the **Calibration Floor** the drivetrain is stiction-limited; only a bounded adaptive reduction after a measured skidding **Step Response** is allowed.
 - Add a per-turn bias table or external correction. Rejected for now: the cumulative four-turn check is an acceptance signal, not a per-floor control input.
 
 **Consequences**
 
 - The moving-sample main-phase completion and main-phase reversal at speed are retired; the correction phase is one step controller rather than a torque ladder.
-- **Correction Steps** depend on the guard bypass in ADR-0067 and on a filtered yaw-rate estimate in Drive Core; each step's measured rest delta adapts the next step's heading target toward the approaching side, a stalled step retries within a bounded effort ladder, and new logging remains under `telemetry_logs`.
+- **Correction Steps** depend on the guard bypass in ADR-0067 and on a filtered yaw-rate estimate in Drive Core; each step's **Step Response** adapts the next step's heading target toward the approaching side and its start effort within a bounded breakaway band, a stalled step retries within a bounded effort ladder from the adapted effort, and new logging remains under `telemetry_logs`.
+- The stationary main phase may raise its ramp-down floor after a stall window (**Main-phase Stall Boost**), clearing once progress resumes so the normal ramp-down remains for a non-stalled approach.
 - Per-turn tolerance stays ±0.5°; the four-turn block versus initial-heading limit of ≤1° remains an acceptance/verification target that exposes systematic bias, alongside the external resting-heading measurement.
 - Steady-state rate-versus-duty and short-step breakaway measurements run in a feature-gated bench harness before the step profile is tuned; no per-floor lookup table is added.
