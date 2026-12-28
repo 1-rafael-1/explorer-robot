@@ -210,6 +210,14 @@ Three data flow patterns coexist, chosen by latency requirements:
 - **Bridge Identity** — The Bridge firmware's **Build Identity**, carried by `BRIDGE_INFO`. The robot retains it in **Link State** with its own freshness; the app's `identity.bridge` comes from the Bridge stream. On an old Bridge it is absent and reads `—` (ADR-0063).
 - **Relay Identity** — The daemon's **Build Identity**, which is also the embedded app's because the daemon compiles the assets in. It is the app's `identity.relay` and the body of `/version.json` (ADR-0063).
 
+## Firmware Logs
+
+- **Firmware Log** — One diagnostic log record emitted by the robot firmware. High-rate Firmware Logs are compiled only under the `telemetry_logs` build feature; the default build is quiet. It is distinct from a telemetry **Stream** and from the Remote daemon's own diagnostics.
+  _Avoid_: telemetry log
+- **Log Stream** — The Link Protocol **Stream** that carries **Firmware Logs** from the robot to the Remote.
+- **Log Capture** — The Remote daemon's mode that requests the **Log Stream** without a **Remote App** and writes decoded **Firmware Logs** to its output.
+- **Log View** — The Remote App's live display of **Firmware Logs**; live-only and never part of the retained **App Snapshot** (planned, not yet built).
+
 ## Driving
 
 The `drive` module tree owns all motion control. Commands flow through a thin dispatch that constructs the active **Drive Core** `Intent`; the **Drive Task** is the model's adapter. Two public entry points: `send_drive_command` (queue a command) and `send_drive_interrupt` (preempt).
