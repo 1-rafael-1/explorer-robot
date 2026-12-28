@@ -106,7 +106,7 @@ pub const DEFAULT_HEARTBEAT_MS: [u64; Stream::COUNT] = [
     100,   // PERCEPTION
     100,   // LIDAR_CLOUD
     5_000, // CALIBRATION
-    100,   // LOG: unused; unchanged LOG batches are not heartbeated
+    0,     // LOG: no heartbeat (an emitted batch is never repeated)
 ];
 
 /// The timing values `LinkCore` runs with.

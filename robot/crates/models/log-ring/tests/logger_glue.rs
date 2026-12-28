@@ -107,6 +107,7 @@ fn logger_acquire_write_release_commits_whole_frames_and_counts_oversize() {
     let (dropped, records) = parse_batch(&out[..len]);
     assert_eq!(dropped, 1, "the oversize frame is counted in the emitted batch");
     assert_eq!(records, [b"FRM\x11\x22\x33".as_slice(), b"next".as_slice()]);
+    logger.ring.confirm_emitted();
     assert!(
         logger.ring.drain_batch(&mut out).is_none(),
         "all records and drops drained"
@@ -163,6 +164,7 @@ fn link_task_drain_waits_for_request_and_pending_batch_then_reports_drops() {
 
     // The previous batch emits; the next tick drains at most one batch again.
     pending = false;
+    ring.confirm_emitted();
     if requested && !pending {
         let Some(len) = ring.drain_batch(&mut out) else {
             return;
@@ -183,6 +185,7 @@ fn link_task_drain_waits_for_request_and_pending_batch_then_reports_drops() {
     let (dropped, records) = parse_batch(&out[..len]);
     assert_eq!(dropped, 1);
     assert_eq!(records.len(), 0);
+    ring.confirm_emitted();
 
     // Empty ring with no pending drops produces no batch.
     assert!(ring.drain_batch(&mut out).is_none());

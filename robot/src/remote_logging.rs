@@ -156,3 +156,15 @@ pub fn drain_batch(out: &mut [u8; MAX_BATCH_BYTES]) -> Option<usize> {
         ring.drain_batch(out)
     })
 }
+
+/// Marks the last drained batch as emitted by the Link Core.
+///
+/// Called from the Link Task after the emitted `LOG` frame leaves the core; the next drain then
+/// carries only new drops. Without this confirmation the next drain keeps the in-flight count.
+pub fn confirm_emitted() {
+    critical_section::with(|_cs| {
+        // SAFETY: the closure runs in a critical section, so the producer cannot access the ring.
+        let ring = unsafe { &mut *LOGGER.ring.get() };
+        ring.confirm_emitted();
+    });
+}

@@ -3,7 +3,10 @@
 //! Everything goes through the real contract: `LinkCore` stores and emits a `LOG` batch, the
 //! simulated `Wire` carries the bytes and `FakeRemote` decodes them with the shared codec.
 
-use link_core::{Config, LinkCore, STREAM_STAGING_BUDGET_BYTES, STREAM_STAGING_BYTES, timing::DEFAULT_RATES_CHZ};
+use link_core::{
+    Config, LinkCore, STREAM_STAGING_BUDGET_BYTES, STREAM_STAGING_BYTES,
+    timing::{DEFAULT_HEARTBEAT_MS, DEFAULT_RATES_CHZ},
+};
 use link_protocol::{
     Caps, Class, Direction, Frame, MAX_ROBOT_TO_PC_FRAME, PROTOCOL_MAJOR, PROTOCOL_MINOR, PayloadCodec, StreamSample,
     ThrottleAction, ThrottleHint,
@@ -87,6 +90,7 @@ fn log_has_a_zero_baseline_and_no_emission_without_a_request() {
     assert_eq!(STREAM_STAGING_BYTES, 1791, "the LOG slot adds 1024 bytes");
     assert_eq!(STREAM_STAGING_BUDGET_BYTES, 2048, "the budget covers the seven slots");
     assert_eq!(DEFAULT_RATES_CHZ[Stream::Log.index()], 0, "LOG baseline is zero");
+    assert_eq!(DEFAULT_HEARTBEAT_MS[Stream::Log.index()], 0, "LOG has no heartbeat");
 
     let (mut core, _wire, _remote) = harness();
     publish_log(&mut core, 1, b"hello", 0);

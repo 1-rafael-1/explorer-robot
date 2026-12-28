@@ -26,9 +26,9 @@ a logger. `remote_logging` is orthogonal and replaces `defmt-rtt` with the Link-
 | Features | Logger | Log content |
 | --- | --- | --- |
 | default | `defmt-rtt` | default log sites over RTT |
-| `telemetry_logs` | `defmt-rtt` | telemetry log sites over RTT |
+| `telemetry_logs` | `defmt-rtt` | Firmware Log sites over RTT |
 | `remote_logging` | Link-backed | default log sites over the `LOG` Stream |
-| `telemetry_logs,remote_logging` | Link-backed | telemetry log sites over the `LOG` Stream |
+| `telemetry_logs,remote_logging` | Link-backed | Firmware Log sites over the `LOG` Stream |
 
 There is no RTT tee: a `remote_logging` build links no RTT log sink and has no local RTT log
 output (a panic goes to the log ring and can be lost if the Link is down). New log points are

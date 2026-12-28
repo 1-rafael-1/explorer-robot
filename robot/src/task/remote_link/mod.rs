@@ -149,8 +149,8 @@ const RATE_MAX_CHZ: u16 = 1_000;
 /// without the firmware fetching faster than its tick; `LOG` keeps its zero
 /// baseline and is emitted only when a Log Capture requests it (ADR-0070). The
 /// heartbeat array is ADR-0031's: `POWER` and `CALIBRATION` every 5 s, `MOTION`
-/// and `ACTIVITY` every 1 s, `PERCEPTION`/`LIDAR_CLOUD` every 100 ms; the `LOG`
-/// entry is unused because a batch is emitted once and never heartbeated. The
+/// and `ACTIVITY` every 1 s, `PERCEPTION`/`LIDAR_CLOUD` every 100 ms; `LOG` is 0
+/// because a batch is emitted once and never heartbeated. The
 /// robot advertises `THROTTLE_SUPPORT` because the core honours the Bridge's
 /// advisory hints; it advertises no other mode in v1.
 fn link_config() -> LinkConfig {
@@ -166,7 +166,7 @@ fn link_config() -> LinkConfig {
             RATE_MAX_CHZ,
             0,
         ],
-        heartbeat_ms: [5_000, 1_000, 1_000, 100, 100, 5_000, 100],
+        heartbeat_ms: [5_000, 1_000, 1_000, 100, 100, 5_000, 0],
         robot_caps: Caps::THROTTLE_SUPPORT,
         ..LinkConfig::default()
     }
@@ -786,6 +786,13 @@ async fn flush_tx(core: &mut LinkCore, uart: &mut BufferedUart<'_>, scratch: &mu
             };
             scratch.len = len;
             scratch.written = 0;
+            #[cfg(feature = "remote_logging")]
+            if let Ok(frame) = link_protocol::Frame::decode(&scratch.buf[..len], link_protocol::Direction::RobotToPc)
+                && frame.header.class == link_protocol::Class::Stream
+                && link_protocol::ids::Stream::from_wire(frame.header.id) == Some(link_protocol::ids::Stream::Log)
+            {
+                crate::remote_logging::confirm_emitted();
+            }
         }
 
         let remaining = &scratch.buf[scratch.written..scratch.len];

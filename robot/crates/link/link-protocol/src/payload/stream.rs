@@ -405,10 +405,13 @@ impl<'a> PayloadCodec<'a> for Calibration {
 /// The largest `LOG` batch payload, equal to the robot-to-PC stream payload cap.
 pub const LOG_PAYLOAD_MAX: usize = 1024;
 
+/// The bytes of the little-endian record length prefix in a `LOG` batch.
+const LOG_RECORD_LENGTH_BYTES: usize = 2;
+
 /// The largest single defmt frame a `LOG` batch can carry.
 ///
 /// A record is one complete defmt frame, never truncated or split (ADR-0070).
-pub const LOG_RECORD_MAX: usize = LOG_PAYLOAD_MAX - Log::HEADER_LEN - 2;
+pub const LOG_RECORD_MAX: usize = LOG_PAYLOAD_MAX - Log::HEADER_LEN - LOG_RECORD_LENGTH_BYTES;
 
 /// A `LOG` sample: one batch of Firmware Logs (ADR-0070).
 ///
@@ -443,7 +446,7 @@ impl<'a> Iterator for LogRecords<'a> {
             return None;
         }
         let len = usize::from(read_u16_le(self.bytes, 0));
-        let (record, rest) = self.bytes[2..].split_at(len);
+        let (record, rest) = self.bytes[LOG_RECORD_LENGTH_BYTES..].split_at(len);
         self.bytes = rest;
         Some(record)
     }
@@ -496,17 +499,17 @@ impl<'a> Log<'a> {
 /// Validates a length-prefixed record region strictly.
 fn validate_records(mut bytes: &[u8]) -> Result<(), CodecError> {
     while !bytes.is_empty() {
-        if bytes.len() < 2 {
+        if bytes.len() < LOG_RECORD_LENGTH_BYTES {
             return Err(CodecError::Length);
         }
         let len = usize::from(read_u16_le(bytes, 0));
         if len == 0 {
             return Err(CodecError::Value);
         }
-        if len > LOG_RECORD_MAX || bytes.len() - 2 < len {
+        if len > LOG_RECORD_MAX || bytes.len() - LOG_RECORD_LENGTH_BYTES < len {
             return Err(CodecError::Length);
         }
-        bytes = &bytes[2 + len..];
+        bytes = &bytes[LOG_RECORD_LENGTH_BYTES + len..];
     }
     Ok(())
 }
@@ -558,7 +561,7 @@ where
         }
         let len = u16::try_from(frame.len()).map_err(|_| EncodeError::Value)?;
         let end = written
-            .checked_add(2)
+            .checked_add(LOG_RECORD_LENGTH_BYTES)
             .and_then(|value| value.checked_add(frame.len()))
             .ok_or(EncodeError::Value)?;
         if end > LOG_PAYLOAD_MAX {
@@ -568,7 +571,7 @@ where
             return Err(EncodeError::BufferTooSmall);
         }
         write_u16_le(out, written, len);
-        out[written + 2..end].copy_from_slice(frame);
+        out[written + LOG_RECORD_LENGTH_BYTES..end].copy_from_slice(frame);
         written = end;
     }
     Ok(written)

@@ -80,7 +80,8 @@ ADR-0031's `POWER` convention; reserved flag bits are sent as zero and cleared b
 The Bridge is the originator for both frames. `0x0007` is a Bridge-originated stream, not a robot
 stream the Bridge happens to carry: it is deliberately not a variant of the robot's `Stream` enum,
 so the robot's catalogue stays exactly six entries and `remote-link`'s stream slots stay
-robot-shaped. The robot's `remote-link::LinkCore` decodes the control snapshot, stores it and
+robot-shaped. (ADR-0070 subsequently added the seventh robot stream `LOG` (`0x0014`); the
+Bridge-originated IDs remain outside `Stream` and `Stream::COUNT`.) The robot's `remote-link::LinkCore` decodes the control snapshot, stores it and
 exposes `bridge_status()` for the future panel; it does not re-emit the payload. The daemon decodes
 the stream and relays it to the app as part of its snapshot. The Bridge remains an envelope-aware
 forwarder for everything else, but it now samples and encodes one payload of its own.

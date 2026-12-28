@@ -135,8 +135,10 @@ pub struct LogRing {
     used: usize,
     /// The number of complete records currently stored.
     records: usize,
-    /// The saturating count of dropped records since the previous emitted batch.
+    /// Drops not yet included in any drained batch.
     dropped: u16,
+    /// Drops included in the last drained batch and not yet confirmed emitted.
+    unemitted_dropped: u16,
 }
 
 impl LogRing {
@@ -149,6 +151,7 @@ impl LogRing {
             used: 0,
             records: 0,
             dropped: 0,
+            unemitted_dropped: 0,
         }
     }
 
@@ -203,18 +206,21 @@ impl LogRing {
     /// `len: u16` little-endian length-prefixed complete records. When the ring has no records but
     /// drops are pending, it returns a marker-only batch. When there is neither a record nor a
     /// pending drop, it returns [`None`].
+    ///
+    /// The batch's drop count remains in flight until [`LogRing::confirm_emitted`] is called. If
+    /// the Link Core is replaced before emission, the next drain carries the unconfirmed count
+    /// forward instead of silently losing it.
     pub fn drain_batch(&mut self, out: &mut [u8; MAX_BATCH_BYTES]) -> Option<usize> {
+        if self.records == 0 && self.dropped == 0 && self.unemitted_dropped == 0 {
+            return None;
+        }
+
+        let dropped = self.take_dropped();
+        out[..BATCH_HEADER_BYTES].copy_from_slice(&dropped.to_le_bytes());
         if self.records == 0 {
-            if self.dropped == 0 {
-                return None;
-            }
-            let dropped = core::mem::take(&mut self.dropped);
-            out[..BATCH_HEADER_BYTES].copy_from_slice(&dropped.to_le_bytes());
             return Some(BATCH_HEADER_BYTES);
         }
 
-        let dropped = core::mem::take(&mut self.dropped);
-        out[..BATCH_HEADER_BYTES].copy_from_slice(&dropped.to_le_bytes());
         let mut offset = BATCH_HEADER_BYTES;
         while self.records > 0 {
             let framed = RECORD_LENGTH_BYTES + self.length_at(0);
@@ -226,6 +232,22 @@ impl LogRing {
             offset += framed;
         }
         Some(offset)
+    }
+
+    /// Marks the last drained batch as emitted, releasing its in-flight drop count.
+    ///
+    /// The Link Task calls this when the Link Core reports the `LOG` batch emitted. Drops that
+    /// occurred after the drain stay pending for the next batch.
+    pub const fn confirm_emitted(&mut self) {
+        self.unemitted_dropped = 0;
+    }
+
+    /// Takes the drop count for a new batch, folding any unconfirmed in-flight count back in.
+    const fn take_dropped(&mut self) -> u16 {
+        let total = self.dropped.saturating_add(self.unemitted_dropped);
+        self.dropped = 0;
+        self.unemitted_dropped = total;
+        total
     }
 
     /// Returns the number of framed bytes currently buffered.
@@ -250,6 +272,12 @@ impl LogRing {
     #[must_use]
     pub const fn pending_dropped(&self) -> u16 {
         self.dropped
+    }
+
+    /// Returns the drop count carried by the last drained but unconfirmed batch.
+    #[must_use]
+    pub const fn unemitted_dropped(&self) -> u16 {
+        self.unemitted_dropped
     }
 
     /// Maps a logical byte offset from the head to a physical index in `bytes`.

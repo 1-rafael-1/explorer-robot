@@ -302,9 +302,9 @@ sink** (no RTT tee):
 | Build features | Global logger | Streamed log content |
 | --- | --- | --- |
 | default | `defmt-rtt` | default log sites over RTT |
-| `telemetry_logs` | `defmt-rtt` | telemetry log sites over RTT |
+| `telemetry_logs` | `defmt-rtt` | Firmware Log sites over RTT |
 | `remote_logging` | Link-backed | default log sites over the `LOG` Stream |
-| `telemetry_logs,remote_logging` | Link-backed | telemetry log sites over the `LOG` Stream |
+| `telemetry_logs,remote_logging` | Link-backed | Firmware Log sites over the `LOG` Stream |
 
 The Link-backed logger encodes each defmt frame into 512-byte staging and
 commits complete frames to an 8 KiB drop-oldest ring; an oversize frame is

@@ -148,6 +148,7 @@ fn drop_oldest_keeps_the_newest_records_in_order() {
         assert_eq!(dropped, if expected == 2 { 2 } else { 0 });
         assert_eq!(records.len(), 1, "one full record fills a batch");
         assert_eq!(records[0], vec![expected; 510].as_slice());
+        ring.confirm_emitted();
     }
     assert_eq!(ring.record_count(), 0);
     assert_eq!(ring.pending_dropped(), 0);
@@ -180,6 +181,7 @@ fn overflow_evicts_multiple_oldest_records_whole() {
         assert_eq!(dropped, if expected == 2 { 2 } else { 0 });
         assert_eq!(records.len(), 1);
         assert_eq!(records[0], vec![expected; 510].as_slice());
+        ring.confirm_emitted();
     }
 
     let drained = ring.drain_batch(&mut out);
@@ -189,6 +191,7 @@ fn overflow_evicts_multiple_oldest_records_whole() {
     assert_eq!(dropped, 0);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0], big.as_slice(), "the big record must be complete");
+    ring.confirm_emitted();
     assert!(ring.drain_batch(&mut out).is_none());
 }
 
@@ -218,6 +221,7 @@ fn a_record_that_wraps_at_the_ring_end_stays_complete() {
         assert_eq!(dropped, if fill == 0x81 { 17 } else { 0 });
         assert_eq!(records.len(), 1);
         assert_eq!(records[0], vec![fill; 510].as_slice());
+        ring.confirm_emitted();
     }
 
     let drained = ring.drain_batch(&mut out);
@@ -227,6 +231,7 @@ fn a_record_that_wraps_at_the_ring_end_stays_complete() {
     assert_eq!(dropped, 0);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0], wrapping.as_slice(), "the wrapped record must be intact");
+    ring.confirm_emitted();
     assert!(ring.drain_batch(&mut out).is_none());
 }
 
@@ -274,10 +279,29 @@ fn marker_only_batch_carries_little_endian_drops_and_resets() {
     assert_eq!(dropped, 258);
     assert_eq!(records.len(), 0);
     assert_eq!(ring.pending_dropped(), 0, "the emitted batch consumes the drop count");
+    ring.confirm_emitted();
     assert!(
         ring.drain_batch(&mut out).is_none(),
-        "a consumed marker must not repeat"
+        "a confirmed marker must not repeat"
     );
+
+    // If the drained marker never emits (for example the Link Core is replaced), the next drain
+    // must carry its count forward instead of losing the loss count.
+    for _ in 0..3 {
+        assert_eq!(ring.push_record(&oversize), Admission::Oversize);
+    }
+    let Some(len) = ring.drain_batch(&mut out) else {
+        return;
+    };
+    let (dropped, _) = parse_batch(&out[..len]);
+    assert_eq!(dropped, 3);
+    let Some(len) = ring.drain_batch(&mut out) else {
+        return;
+    };
+    let (dropped, _) = parse_batch(&out[..len]);
+    assert_eq!(dropped, 3, "an unconfirmed marker is carried into the next drain");
+    ring.confirm_emitted();
+    assert!(ring.drain_batch(&mut out).is_none());
 }
 
 /// Ring-overflow drops saturate at the u16 maximum and the batch header carries it.
@@ -464,6 +488,7 @@ fn saturation_scenario_drains_6_kb_per_second_then_stall_reports_exact_drops() {
             assert_numbered_record(record, expected_id, RECORD_BYTES);
             expected_id += 1;
         }
+        ring.confirm_emitted();
         batches += 1;
     }
 
