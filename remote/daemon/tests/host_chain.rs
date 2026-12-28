@@ -24,8 +24,8 @@ use bridge_net::{
 };
 use bridge_stub::{Scenario, ScriptLogBatch, StreamRate, Stub};
 use capture_support::{
-    ERROR_LINE, INFO_LINE, WARN_LINE, capture_fixture, error_frame, firmware_elf, fixture_path, info_frame,
-    malformed_frame, warn_frame,
+    ERROR_LINE, INFO_LINE, WARN_LINE, capture_fixture, capture_with_elf, error_frame, firmware_elf, fixture_path,
+    info_frame, malformed_frame, rzcobs_encode, rzcobs_firmware_elf, warn_frame,
 };
 use link_protocol::Stream;
 use remote_daemon::{
@@ -703,6 +703,52 @@ async fn logs_mode_serves_the_app_concurrently_and_keeps_log_out_of_the_snapshot
     );
     assert!(!snapshot_has_log, "LOG must not enter the App Snapshot");
     assert!(!app_saw_log, "LOG must not reach the app as a stream");
+
+    must(host.stop().await, "stop host");
+}
+
+/// Log Capture decodes rzCOBS records against a table whose ELF declares defmt's default encoding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn logs_mode_decodes_rzcobs_records_from_a_firmware_table() {
+    let (discovery, beacon_target) = discovery();
+    let _stub = stub_with_logs(
+        beacon_target,
+        TOKEN,
+        vec![
+            ScriptLogBatch::new(
+                0,
+                vec![
+                    rzcobs_encode(&info_frame(1_234_567, 42), true),
+                    rzcobs_encode(&warn_frame(2_000_000, 7), false),
+                    rzcobs_encode(&error_frame(3_500_000, 9), false),
+                ],
+            )
+            .with_seq(1),
+        ],
+    );
+    let (_dir, store) = store_with(Some(DeviceId::new(DEVICE)), TOKEN);
+    let fixture = capture_with_elf(&rzcobs_firmware_elf());
+    let host = start_host_with(discovery, store, Some(Arc::clone(&fixture.capture))).await;
+
+    assert!(
+        wait_until(Duration::from_secs(10), || fixture.out.contains(ERROR_LINE)).await,
+        "rzcobs decoded lines did not arrive: {}\nstderr: {}",
+        fixture.out.text(),
+        fixture.err.text()
+    );
+    assert_eq!(
+        fixture.out.lines(),
+        vec![
+            String::from(INFO_LINE),
+            String::from(WARN_LINE),
+            String::from(ERROR_LINE)
+        ]
+    );
+    assert_eq!(
+        fixture.err.text(),
+        "",
+        "a clean rzcobs capture writes nothing to stderr"
+    );
 
     must(host.stop().await, "stop host");
 }

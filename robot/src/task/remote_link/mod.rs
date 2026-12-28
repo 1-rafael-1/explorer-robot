@@ -149,7 +149,8 @@ const RATE_MAX_CHZ: u16 = 1_000;
 /// without the firmware fetching faster than its tick; `LOG` keeps its zero
 /// baseline and is emitted only when a Log Capture requests it (ADR-0070). The
 /// heartbeat array is ADR-0031's: `POWER` and `CALIBRATION` every 5 s, `MOTION`
-/// and `ACTIVITY` every 1 s, `PERCEPTION`/`LIDAR_CLOUD`/`LOG` every 100 ms. The
+/// and `ACTIVITY` every 1 s, `PERCEPTION`/`LIDAR_CLOUD` every 100 ms; the `LOG`
+/// entry is unused because a batch is emitted once and never heartbeated. The
 /// robot advertises `THROTTLE_SUPPORT` because the core honours the Bridge's
 /// advisory hints; it advertises no other mode in v1.
 fn link_config() -> LinkConfig {

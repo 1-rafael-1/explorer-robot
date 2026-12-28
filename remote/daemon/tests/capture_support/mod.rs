@@ -4,7 +4,8 @@
 //! against it: index 0 is `INFO "Hello from firmware: {=u8}!"`, index 1 is
 //! `WARN "warn value {=u16}"`, index 2 is `ERROR "error code {=u8}"`, and the timestamp format
 //! is `{=u32:us}`. The output streams record written bytes and flushes so the tests assert the
-//! exact stdout/stderr split without touching the process's streams.
+//! exact stdout/stderr split without touching the process's streams. A second fixture declares
+//! defmt's default rzCOBS encoding for the record-framing path.
 
 #![allow(dead_code)]
 
@@ -47,6 +48,12 @@ pub fn fixture_path(name: &str) -> PathBuf {
 #[must_use]
 pub fn firmware_elf() -> PathBuf {
     fixture_path("firmware.elf")
+}
+
+/// Returns the rzCOBS-encoded firmware fixture ELF (defmt's default encoding).
+#[must_use]
+pub fn rzcobs_firmware_elf() -> PathBuf {
+    fixture_path("firmware_rzcobs.elf")
 }
 
 /// A shared, thread-safe writer that records everything written and counts flushes.
@@ -180,6 +187,54 @@ pub fn error_frame(timestamp_us: u32, value: u8) -> Vec<u8> {
     frame.extend_from_slice(&timestamp_us.to_le_bytes());
     frame.push(value);
     frame
+}
+
+/// Encodes one raw defmt frame the way `defmt::Encoder` does under rzCOBS.
+///
+/// `leading_separator` mirrors the encoder's first-frame `0x00`; later frames in the same
+/// encoder start directly with the encoded body and end with one `0x00` separator.
+#[must_use]
+pub fn rzcobs_encode(raw: &[u8], leading_separator: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    if leading_separator {
+        out.push(0);
+    }
+    let mut run = 0u8;
+    let mut zeros = 0u8;
+    for &byte in raw {
+        if run < 7 {
+            if byte == 0 {
+                zeros |= 1 << run;
+            } else {
+                out.push(byte);
+            }
+            run += 1;
+            if run == 7 && zeros != 0 {
+                out.push(zeros);
+                run = 0;
+                zeros = 0;
+            }
+        } else if byte == 0 {
+            out.push((run - 7) | 0x80);
+            run = 0;
+            zeros = 0;
+        } else {
+            out.push(byte);
+            run += 1;
+            if run == 134 {
+                out.push(0xFF);
+                run = 0;
+                zeros = 0;
+            }
+        }
+    }
+    match run {
+        0 => {}
+        1..=6 => out.push((zeros | (0xFF << run)) & 0x7F),
+        _ => out.push((run - 7) | 0x80),
+    }
+    out.push(0);
+    out
 }
 
 /// A structurally valid defmt frame whose index is absent from the fixture table.

@@ -257,9 +257,12 @@ impl HostHandle {
 ///
 /// Returns [`HostError`] when startup fails or the app server fails while serving.
 pub async fn run(host: Host) -> Result<(), HostError> {
+    // In Log Capture mode stdout belongs to decoded Firmware Logs and loss markers only, so the
+    // daemon's URL and build stamp move to stderr (ADR-0070).
+    let logs_mode = host.log_capture.is_some();
     let handle = host.start().await?;
-    println!("{}", handle.url());
-    println!(
+    let url = handle.url().to_owned();
+    let stamp = format!(
         "{PROGRAM_NAME}: version={} commit={} full={} dirty={} build_unix={}",
         crate::build_identity::VERSION,
         crate::build_identity::COMMIT_SHORT,
@@ -267,6 +270,13 @@ pub async fn run(host: Host) -> Result<(), HostError> {
         crate::build_identity::dirty(),
         crate::build_identity::BUILD_UNIX,
     );
+    if logs_mode {
+        eprintln!("{url}");
+        eprintln!("{stamp}");
+    } else {
+        println!("{url}");
+        println!("{stamp}");
+    }
     if let Err(error) = tokio::signal::ctrl_c().await {
         eprintln!("{PROGRAM_NAME}: the interrupt handler failed: {error}");
     }

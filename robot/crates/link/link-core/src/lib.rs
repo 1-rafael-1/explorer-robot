@@ -1510,6 +1510,13 @@ impl LinkCore {
             return true;
         };
         let elapsed_ms = self.now_ms.saturating_sub(last_emit_ms);
+        if stream == Stream::Log {
+            // A LOG payload is a batch of Firmware Logs, not a state snapshot: it is emitted once
+            // when published and never re-emitted as an unchanged heartbeat, which would duplicate
+            // every decoded line at the peer. A new batch published over the emitted slot sets
+            // `pending` again and is due after the spacing.
+            return schedule.pending && elapsed_ms >= min_spacing_ms;
+        }
         let wait_ms = if schedule.changed {
             min_spacing_ms
         } else {

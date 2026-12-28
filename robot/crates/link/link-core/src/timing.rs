@@ -94,10 +94,11 @@ pub const DEFAULT_RATES_CHZ: [u16; Stream::COUNT] = [
 
 /// The robot's heartbeat cadence per stream, in milliseconds, indexed by [`Stream::index`].
 ///
-/// An unchanged sample is not retransmitted before its heartbeat. The values follow ADR-0031:
-/// `POWER` and `CALIBRATION` report on change at least every 5 s, `ACTIVITY` and `MOTION` every
-/// 1 s, `PERCEPTION` and `LIDAR_CLOUD` every 100 ms, and `LOG` every 100 ms at its 10 Hz Log
-/// Capture cadence.
+/// An unchanged state sample is not retransmitted before its heartbeat. The values follow
+/// ADR-0031: `POWER` and `CALIBRATION` report on change at least every 5 s, `ACTIVITY` and
+/// `MOTION` every 1 s, and `PERCEPTION`/`LIDAR_CLOUD` every 100 ms. `LOG` is a batch of Firmware
+/// Logs, not a state snapshot: it is emitted once per new batch at the 10 Hz Log Capture cadence
+/// and an unchanged batch is never heartbeated (its entry is retained for uniform indexing).
 pub const DEFAULT_HEARTBEAT_MS: [u64; Stream::COUNT] = [
     5_000, // POWER
     1_000, // MOTION
@@ -105,7 +106,7 @@ pub const DEFAULT_HEARTBEAT_MS: [u64; Stream::COUNT] = [
     100,   // PERCEPTION
     100,   // LIDAR_CLOUD
     5_000, // CALIBRATION
-    100,   // LOG
+    100,   // LOG: unused; unchanged LOG batches are not heartbeated
 ];
 
 /// The timing values `LinkCore` runs with.

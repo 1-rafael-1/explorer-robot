@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use defmt_decoder::{DecodeError, Table};
+use defmt_decoder::{DecodeError, Encoding, Table};
 use link_protocol::payload::stream::Log;
 
 use crate::PROGRAM_NAME;
@@ -167,15 +167,52 @@ impl FirmwareLogs {
 
     /// Decodes one complete length-prefixed record against the table.
     ///
+    /// The record's encoding follows the ELF's defmt table: raw builds decode directly, while
+    /// defmt's default rzCOBS builds carry one encoded frame (optional leading separator byte,
+    /// encoded body, one trailing `0x00` separator).
+    ///
     /// # Errors
     ///
     /// Returns [`DecodeRecordError`] when defmt rejects the record or the table produces an
     /// incomplete frame that leaves trailing bytes in the record.
     pub fn decode_record(&self, record: &[u8]) -> Result<String, DecodeRecordError> {
+        match self.table.encoding() {
+            Encoding::Raw => self.decode_raw_record(record),
+            Encoding::Rzcobs => self.decode_rzcobs_record(record),
+            // `Encoding` is non-exhaustive; an encoding this decoder does not know cannot be
+            // decoded and is reported as a bad record rather than guessed at.
+            _ => Err(DecodeRecordError::Defmt(DecodeError::Malformed)),
+        }
+    }
+
+    /// Decodes one raw (unframed) defmt record.
+    fn decode_raw_record(&self, record: &[u8]) -> Result<String, DecodeRecordError> {
         let (frame, consumed) = self.table.decode(record).map_err(DecodeRecordError::Defmt)?;
         if consumed != record.len() {
             return Err(DecodeRecordError::Trailing(record.len() - consumed));
         }
+        Ok(frame.display(false).to_string())
+    }
+
+    /// Decodes one rzCOBS-encoded record containing exactly one complete frame.
+    ///
+    /// An rzCOBS encoded body never contains `0x00`; a frame ends with one `0x00` separator,
+    /// and the first frame of a stream may start with one as well. The stream decoder is built
+    /// per record so records stay independent, and the record must end at the first separator.
+    fn decode_rzcobs_record(&self, record: &[u8]) -> Result<String, DecodeRecordError> {
+        let first_nonzero = record.iter().position(|&byte| byte != 0).unwrap_or(record.len());
+        let encoded = &record[first_nonzero..];
+        let Some(separator) = encoded.iter().position(|&byte| byte == 0) else {
+            return Err(DecodeRecordError::Defmt(DecodeError::UnexpectedEof));
+        };
+        let trailing = encoded.len() - separator - 1;
+        if trailing != 0 {
+            return Err(DecodeRecordError::Trailing(trailing));
+        }
+
+        let mut decoder = self.table.new_stream_decoder();
+        decoder.received(encoded);
+        let frame = decoder.decode().map_err(DecodeRecordError::Defmt)?;
         Ok(frame.display(false).to_string())
     }
 }

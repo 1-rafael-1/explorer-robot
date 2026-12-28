@@ -164,10 +164,21 @@ fn a_hello_requesting_log_emits_at_the_10hz_schedule() {
     core.tick(150);
     assert!(emit_bytes(&mut core).is_none(), "still inside the 100 ms spacing");
     core.tick(200);
+    assert!(
+        emit_bytes(&mut core).is_none(),
+        "an emitted LOG batch is never repeated as an unchanged heartbeat"
+    );
+    core.tick(1_000);
+    assert!(emit_bytes(&mut core).is_none(), "no heartbeat later either");
+
+    // A new batch with the same rendered bytes is still a new publish and is emitted once.
+    publish_log(&mut core, 1, b"second", 1_100);
+    assert!(core.stream_pending(Stream::Log), "the new publish is pending");
     let Some((_, seq, _)) = emit_stream(&mut core) else {
         return;
     };
-    assert_eq!(seq, 2, "the unchanged batch heartbeats on the 10 Hz schedule");
+    assert_eq!(seq, 2, "the new identical batch is a fresh emission");
+    assert!(emit_bytes(&mut core).is_none(), "and it is not repeated");
 }
 
 /// The sequence increments only when a batch is emitted, and a lost batch is a visible gap.
