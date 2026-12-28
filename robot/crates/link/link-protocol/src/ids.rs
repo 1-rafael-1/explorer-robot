@@ -13,7 +13,8 @@
 //! | `0x0011` | `POSE_TRAIL` | reserved |
 //! | `0x0012` | `MAP` | reserved |
 //! | `0x0013` | `CAMERA_DETECTIONS` | reserved |
-//! | `0x0014` | `LOG` | reserved |
+//!
+//! `0x0014` `LOG` is implemented as [`Stream::Log`] in wire version 2.4.0 (ADR-0070).
 //!
 //! Reserved command ids (never variants until implemented):
 //!
@@ -56,17 +57,20 @@ pub enum Stream {
     LidarCloud = 0x0005,
     /// `CALIBRATION`: the four calibration status bytes.
     Calibration = 0x0006,
+    /// `LOG`: one batch of Firmware Logs (ADR-0070).
+    Log = 0x0014,
 }
 
 impl Stream {
     /// Every implemented stream, in wire order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Power,
         Self::Motion,
         Self::Activity,
         Self::Perception,
         Self::LidarCloud,
         Self::Calibration,
+        Self::Log,
     ];
 
     /// The number of implemented streams.
@@ -90,6 +94,7 @@ impl Stream {
             Self::Perception => 3,
             Self::LidarCloud => 4,
             Self::Calibration => 5,
+            Self::Log => 6,
         }
     }
 
@@ -106,6 +111,7 @@ impl Stream {
             0x0004 => Some(Self::Perception),
             0x0005 => Some(Self::LidarCloud),
             0x0006 => Some(Self::Calibration),
+            0x0014 => Some(Self::Log),
             _ => None,
         }
     }
@@ -282,7 +288,7 @@ impl Control {
 /// A Bridge-originated stream id (Bridge to PC, lossy and latest-wins).
 ///
 /// Stream ids are namespaced by class, so the band allocates `0x0007` to `BRIDGE_STATUS` and
-/// `0x0008` to `BRIDGE_INFO` while the robot's [`Stream`] catalogue stays exactly six entries and
+/// `0x0008` to `BRIDGE_INFO` while the robot's [`Stream`] catalogue stays exactly seven entries and
 /// keeps the ids outside that band. This is a separate enum rather than a [`Stream`] variant
 /// because `link-core::StreamSlots` and [`Stream::COUNT`] are robot-shaped; [`Stream::from_wire`]
 /// deliberately returns [`None`] for `0x0007` and `0x0008`.

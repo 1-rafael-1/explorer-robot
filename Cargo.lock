@@ -1211,7 +1211,7 @@ dependencies = [
 
 [[package]]
 name = "link-protocol"
-version = "2.3.0"
+version = "2.4.0"
 
 [[package]]
 name = "link-state"
@@ -1240,6 +1240,10 @@ name = "log"
 version = "0.4.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
+
+[[package]]
+name = "log-ring"
+version = "0.1.0"
 
 [[package]]
 name = "loom"

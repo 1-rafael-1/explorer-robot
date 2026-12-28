@@ -97,7 +97,7 @@ baud that needs to be higher today.
 |---|---|---|
 | robot UART1 RX (`BufferedUart`) | 4 KiB | ≈44 ms of PC→robot traffic; the task also wakes on RX, so this only covers scheduling stalls |
 | robot UART1 TX (`BufferedUart`) | 2 KiB | holds a 1036-byte frame plus a control frame; a full max frame drains in 11.2 ms |
-| robot `LinkCore` | ~3.6 KiB | ADR-0030's protocol buffers, unchanged |
+| robot `LinkCore` | ~4.6 KiB | ADR-0030's protocol buffers, including the 1 KiB `LOG` slot (ADR-0070) |
 | Bridge robot-facing RX | 8 KiB coalescing ring | one frame per stream plus the event ring; latest-wins means state, not a backlog |
 | Bridge UHCI DMA buffer | 4 KiB | ≈43 ms of DMA slack; the esp-hal UHCI example uses 4092 B |
 | Bridge robot-facing TX | 1 KiB | PC→robot commands are ≤268 B and rare |
@@ -105,13 +105,13 @@ baud that needs to be higher today.
 
 The Bridge's buffering is **coalescing, not delay**: 8 KiB is ~89 ms of raw arrival at
 921600, but because a newer snapshot replaces the pending one per stream, the ring holds the
-current state of six streams plus events, not seconds of history. A Wi-Fi stall longer than
+current state of each stream plus events, not seconds of history. A Wi-Fi stall longer than
 that fills the ring, the Bridge emits `THROTTLE`, and the robot coalesces or drops; the link is
 designed to lose streams. Reliable events are the only thing that must survive, and eight
 entries fit in under 0.5 KiB, so the Bridge reserves room for them before it drops a stream.
 
 The ring's descriptor table is also a limit: it holds 16 entries, and the robot's worst-case mix
-(six coalesced streams plus many small reliable events) reaches that limit at roughly 2–3 KiB,
+(the coalesced streams plus many small reliable events) reaches that limit at roughly 2–3 KiB,
 well below the 6 KiB byte watermark. A byte-only policy therefore drops frames without ever
 asking the robot to slow down — ticket 14's induced-stall run caught exactly that
 (`ring_entries=16`, `ring_used=736B`, no hint). The Bridge now watches both dimensions: it pauses
@@ -169,3 +169,11 @@ payload robot→PC (40 B/s on the wire with the 12-byte header, at 1 Hz) and ~40
 control frame (28 B plus the header). The daemon-side status is coalesced in the existing 8 KiB
 ring, so it adds no backlog and no new buffer. No ring size or baud changes; the budget's ~11%
 utilisation moves by well under a tenth of a percent (ADR-0042).
+
+**Amendment (2026-12-28, ADR-0070).** The `LOG` Stream adds one 1024-byte latest-wins slot to
+the robot's `LinkCore`: the stream staging total grows from 767 to 1791 bytes (budget 1 KiB →
+2 KiB), lifting the robot's protocol buffers from ~3.6 KiB to ~4.6 KiB. `LOG`'s baseline rate
+is 0, so a robot with no Log Capture request adds no traffic and the budget above is unchanged;
+when requested at 10 Hz × 1 KiB it adds up to ~10.2 KB/s, taking the worst case to ~22% of
+921600. The Bridge needs no change: its ring coalesces the new id latest-wins and its wildcard
+`THROTTLE` pauses and resumes `LOG` like every other stream.

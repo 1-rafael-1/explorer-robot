@@ -37,5 +37,6 @@ pub use event::{
     ProcedureCompleted, RotateCompleted,
 };
 pub use stream::{
-    Activity, ActivityStage, Calibration, CalibrationStatus, LidarCloud, Motion, Perception, PerceptionFlags, Power,
+    Activity, ActivityStage, Calibration, CalibrationStatus, LOG_PAYLOAD_MAX, LOG_RECORD_MAX, LidarCloud, Log,
+    LogRecords, Motion, Perception, PerceptionFlags, Power, encode_log_batch,
 };

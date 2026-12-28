@@ -78,8 +78,10 @@ pub const FRAME_TIMEOUT_MS: u32 = 50;
 ///
 /// The values follow ADR-0031: `POWER` and `CALIBRATION` report on change at least every 5 s,
 /// `MOTION` idles at 1 Hz, and `ACTIVITY` reports at 1 Hz while `PERCEPTION` and `LIDAR_CLOUD`
-/// run at 10 Hz. A Session's Requested Rate overrides these while a session is active; when the
-/// `HELLO` omits a stream, these are the baseline the emission schedule falls back to.
+/// run at 10 Hz. `LOG` has a baseline of **0** (disabled): it is emitted only when a Session
+/// requests it, as a Log Capture does at 10 Hz (ADR-0070). A Session's Requested Rate overrides
+/// these while a session is active; when the `HELLO` omits a stream, these are the baseline the
+/// emission schedule falls back to.
 pub const DEFAULT_RATES_CHZ: [u16; Stream::COUNT] = [
     20,    // POWER: 5 s heartbeat
     100,   // MOTION: 1 Hz idle
@@ -87,13 +89,15 @@ pub const DEFAULT_RATES_CHZ: [u16; Stream::COUNT] = [
     1_000, // PERCEPTION: 10 Hz
     1_000, // LIDAR_CLOUD: 10 Hz
     20,    // CALIBRATION: 5 s heartbeat
+    0,     // LOG: disabled unless requested (ADR-0070)
 ];
 
 /// The robot's heartbeat cadence per stream, in milliseconds, indexed by [`Stream::index`].
 ///
 /// An unchanged sample is not retransmitted before its heartbeat. The values follow ADR-0031:
 /// `POWER` and `CALIBRATION` report on change at least every 5 s, `ACTIVITY` and `MOTION` every
-/// 1 s, and `PERCEPTION` and `LIDAR_CLOUD` every 100 ms.
+/// 1 s, `PERCEPTION` and `LIDAR_CLOUD` every 100 ms, and `LOG` every 100 ms at its 10 Hz Log
+/// Capture cadence.
 pub const DEFAULT_HEARTBEAT_MS: [u64; Stream::COUNT] = [
     5_000, // POWER
     1_000, // MOTION
@@ -101,6 +105,7 @@ pub const DEFAULT_HEARTBEAT_MS: [u64; Stream::COUNT] = [
     100,   // PERCEPTION
     100,   // LIDAR_CLOUD
     5_000, // CALIBRATION
+    100,   // LOG
 ];
 
 /// The timing values `LinkCore` runs with.

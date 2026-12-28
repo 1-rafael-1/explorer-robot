@@ -342,10 +342,10 @@ fn ids_are_namespaced_by_class() {
     assert_eq!(
         Stream::from_wire(0x0007),
         None,
-        "the robot's stream catalogue stays six"
+        "the robot's stream catalogue stays seven"
     );
     assert_eq!(Stream::from_wire(0x0008), None);
-    assert_eq!(Stream::COUNT, 6);
+    assert_eq!(Stream::COUNT, 7);
 }
 
 /// `decode_control`/`encode_control` carry the snapshot under `Control::BridgeStatus`, and the ACK

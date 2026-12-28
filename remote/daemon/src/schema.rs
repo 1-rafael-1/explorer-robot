@@ -234,18 +234,22 @@ pub enum StreamName {
 }
 
 impl StreamName {
-    /// Returns the name of the wire stream it mirrors.
+    /// Returns the name of the wire stream it mirrors, or [`None`] for a stream that is not part
+    /// of the App Boundary.
     ///
     /// The wire's `LIDAR_CLOUD` is the app's `lidar`; every other name matches its stream.
+    /// `LOG` is deliberately absent: Firmware Logs are routed to Log Capture and never enter the
+    /// Relay's slots or App Snapshot (ADR-0070).
     #[must_use]
-    pub const fn from_wire(stream: link_protocol::Stream) -> Self {
+    pub const fn from_wire(stream: link_protocol::Stream) -> Option<Self> {
         match stream {
-            link_protocol::Stream::Power => Self::Power,
-            link_protocol::Stream::Motion => Self::Motion,
-            link_protocol::Stream::Activity => Self::Activity,
-            link_protocol::Stream::Perception => Self::Perception,
-            link_protocol::Stream::LidarCloud => Self::Lidar,
-            link_protocol::Stream::Calibration => Self::Calibration,
+            link_protocol::Stream::Power => Some(Self::Power),
+            link_protocol::Stream::Motion => Some(Self::Motion),
+            link_protocol::Stream::Activity => Some(Self::Activity),
+            link_protocol::Stream::Perception => Some(Self::Perception),
+            link_protocol::Stream::LidarCloud => Some(Self::Lidar),
+            link_protocol::Stream::Calibration => Some(Self::Calibration),
+            link_protocol::Stream::Log => None,
         }
     }
 }

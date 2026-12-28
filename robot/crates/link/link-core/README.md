@@ -17,6 +17,10 @@ context is in the [robot page](../../../../docs/components/robot.md).
   frame; **`tick(now_ms)`** — lease, Deadman, retries and throttle expiry.
 - **`publish_stream(&StreamSample, requested_rate, now_ms)`** — replace a stream's pending
   sample; **`publish_event(&EventMessage, now_ms)`** — append to the event ring (`Publish`).
+  **`stream_pending(stream)`** / **`stream_emitted(stream)`** report whether the latest
+  published sample is still un-emitted; the Link Task uses the guard before replacing the
+  `LOG` batch (ADR-0070). `LOG` has a zero baseline rate and its 1 KiB slot raises the stream
+  staging total to 1791 bytes.
 - **`poll()`** — yields one `Inbound`: a `Command`, an `EventAck`, a `ControlReply` or a
   `ControlTimeout`.
 - **`ack_command(seq, status, result)`** — answer the command awaiting a reply.

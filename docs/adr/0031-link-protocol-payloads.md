@@ -69,7 +69,7 @@ pending snapshot; a newer sample replaces it.
 | `0x0011` | `POSE_TRAIL` | reserved | — |
 | `0x0012` | `MAP` | reserved | — |
 | `0x0013` | `CAMERA_DETECTIONS` | reserved | — |
-| `0x0014` | `LOG` | reserved | — |
+| `0x0014` | `LOG` | `dropped u16` little-endian, zero or more (`len u16`, `len` opaque defmt frame bytes); payload ≤1024 B (ADR-0070) | baseline 0; 10 Hz when a Log Capture requests it |
 
 `ACTIVITY` encodes `procedure_id` 0 = idle, 1 = boot, `2..` = a startable Procedure; `stage`
 0 = running, 1 = complete, 2 = failed. `LIDAR_CLOUD` is the crate's 360-slot grid quantised to
@@ -264,3 +264,18 @@ BRIDGE_STATUS`, `0x0008 BRIDGE_INFO`; the rest of the band stays free. `Command:
 catalogue stays exactly six entries, and the core stream ids outside the Bridge band are unchanged.
 `BRIDGE_INFO` is unacknowledged (control and stream) and carries the 16-byte `BuildInfo`; the typed
 `GET_IDENTITY` ACK carries its payload with no status byte, like `GET_CATALOGUE` and `GET_STATUS`.
+
+---
+
+**Amendment (2026-12-28, ADR-0070).** The reserved `0x0014` `LOG` stream is implemented as
+`Stream::Log`, raising the robot's `Stream` catalogue to **seven** entries (superseding the
+"exactly six" wording in the earlier amendments) and the payload staging total to 1791 bytes
+(767 + the 1024-byte `LOG` slot). The payload is a batch: a little-endian `u16` saturating
+dropped count followed by zero or more records, each a little-endian `u16` length and that many
+opaque bytes of one complete defmt frame; the batch is at most the 1024-byte stream payload cap,
+records are never truncated or split, and decoding rejects a truncated record, a zero-length
+record, an over-cap payload and trailing bytes. `LOG`'s baseline rate is 0: it is emitted only
+when a Session requests it (a Log Capture requests 1000 centi-Hz, the 10 Hz schedule), and a
+zero-rate `HELLO_ACK` entry is advertised disabled. `LOG` keeps the standard latest-wins stream
+contract; `LinkCore` exposes a pending/emitted guard so the Link Task does not publish over an
+un-emitted batch. It never enters the Relay's stream names, stream slots or App Snapshot.

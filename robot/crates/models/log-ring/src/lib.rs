@@ -1,0 +1,321 @@
+//! Pure Firmware Log buffering for the Log Stream (ADR-0070).
+//!
+//! [`LogRing`] owns the robot-side Firmware Log buffering rules: a fixed 8 KiB drop-oldest ring
+//! of complete encoded frames, a saturating dropped-record count and packing into a Log Stream
+//! batch of at most 1024 bytes. [`StagingBuffer`] owns the 512-byte staging acceptance for one
+//! frame across a defmt logger's `acquire`/`write`/`release` cycle.
+//!
+//! The crate is `#![no_std]` and depends on neither `defmt` nor the firmware or a HAL. The
+//! logger glue, the critical section and the Link Task supply those; the `std` feature exists only
+//! for the host test harness.
+
+#![no_std]
+#![warn(missing_docs)]
+
+/// Maximum bytes in one complete encoded Firmware Log record.
+pub const MAX_RECORD_BYTES: usize = 512;
+
+/// Fixed ring capacity in bytes, including each stored record's two-byte length prefix.
+pub const RING_BYTES: usize = 8 * 1024;
+
+/// Maximum Log Stream batch payload in bytes.
+pub const MAX_BATCH_BYTES: usize = 1024;
+
+/// Bytes in a batch's leading dropped-record count.
+pub const BATCH_HEADER_BYTES: usize = 2;
+
+/// Bytes prefixed to each record in the ring and in a batch.
+pub const RECORD_LENGTH_BYTES: usize = 2;
+
+/// The outcome of offering one encoded record to [`LogRing`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// The complete record was stored in the ring.
+    Stored,
+    /// The record had zero length and was ignored without changing the drop count.
+    Empty,
+    /// The record exceeded the staging cap or ring capacity and was rejected whole and counted.
+    Oversize,
+}
+
+/// A 512-byte staging buffer for one frame across a defmt logger's `acquire`/`write`/`release`.
+///
+/// Writes that would exceed [`MAX_RECORD_BYTES`] mark the buffer overflowed and leave it with no
+/// accepted bytes, so a caller can never commit a truncated frame.
+#[derive(Debug)]
+pub struct StagingBuffer {
+    /// The accepted frame bytes.
+    bytes: [u8; MAX_RECORD_BYTES],
+    /// The number of bytes written while the frame fit.
+    len: usize,
+    /// Whether a write exceeded [`MAX_RECORD_BYTES`].
+    overflowed: bool,
+}
+
+impl StagingBuffer {
+    /// Creates an empty staging buffer.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            bytes: [0; MAX_RECORD_BYTES],
+            len: 0,
+            overflowed: false,
+        }
+    }
+
+    /// Clears the buffer for the next frame.
+    pub const fn reset(&mut self) {
+        self.len = 0;
+        self.overflowed = false;
+    }
+
+    /// Appends a fragment of the frame, or marks the whole frame overflowed if it does not fit.
+    ///
+    /// Once overflowed, the buffer accepts no further fragments and reports no accepted bytes
+    /// until [`StagingBuffer::reset`] starts the next frame.
+    pub fn write(&mut self, chunk: &[u8]) {
+        if self.overflowed {
+            return;
+        }
+        let Some(end) = self.len.checked_add(chunk.len()) else {
+            self.overflowed = true;
+            return;
+        };
+        if end > MAX_RECORD_BYTES {
+            self.overflowed = true;
+            return;
+        }
+        self.bytes[self.len..end].copy_from_slice(chunk);
+        self.len = end;
+    }
+
+    /// Returns whether a write exceeded [`MAX_RECORD_BYTES`].
+    #[must_use]
+    pub const fn is_overflowed(&self) -> bool {
+        self.overflowed
+    }
+
+    /// Returns whether there are no accepted bytes, including after an overflow rejection.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Returns the accepted frame length, or zero when the frame overflowed.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        if self.overflowed { 0 } else { self.len }
+    }
+
+    /// Returns the accepted frame bytes, or an empty slice when the frame overflowed.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        if self.overflowed { &[] } else { &self.bytes[..self.len] }
+    }
+}
+
+impl Default for StagingBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The fixed drop-oldest ring of complete Firmware Log records.
+///
+/// Records are stored as `len: u16` little-endian followed by the complete frame bytes, matching
+/// the record encoding inside a Log Stream batch. The ring holds at most [`RING_BYTES`] bytes of
+/// framed records and drops the oldest record whenever a new record needs space.
+#[derive(Debug)]
+pub struct LogRing {
+    /// The circular byte storage.
+    bytes: [u8; RING_BYTES],
+    /// The physical index of the oldest record's length prefix.
+    head: usize,
+    /// The number of framed bytes currently stored.
+    used: usize,
+    /// The number of complete records currently stored.
+    records: usize,
+    /// The saturating count of dropped records since the previous emitted batch.
+    dropped: u16,
+}
+
+impl LogRing {
+    /// Creates an empty ring with no pending drops.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            bytes: [0; RING_BYTES],
+            head: 0,
+            used: 0,
+            records: 0,
+            dropped: 0,
+        }
+    }
+
+    /// Offers one complete encoded record to the ring.
+    ///
+    /// A zero-length record is ignored without changing the drop count. A record longer than
+    /// [`MAX_RECORD_BYTES`] is rejected whole and counted. A valid record is stored whole,
+    /// evicting the oldest records first when the ring is full.
+    pub fn push_record(&mut self, record: &[u8]) -> Admission {
+        if record.is_empty() {
+            return Admission::Empty;
+        }
+        if record.len() > MAX_RECORD_BYTES {
+            self.count_drop();
+            return Admission::Oversize;
+        }
+        let Ok(len) = u16::try_from(record.len()) else {
+            self.count_drop();
+            return Admission::Oversize;
+        };
+        let framed = RECORD_LENGTH_BYTES + record.len();
+        if framed > RING_BYTES {
+            self.count_drop();
+            return Admission::Oversize;
+        }
+        while self.used + framed > RING_BYTES {
+            self.evict_oldest();
+        }
+        let tail = self.used;
+        self.write_at(tail, &len.to_le_bytes());
+        self.write_at(tail + RECORD_LENGTH_BYTES, record);
+        self.used += framed;
+        self.records += 1;
+        Admission::Stored
+    }
+
+    /// Commits a completed staging buffer to the ring.
+    ///
+    /// An overflowed staging buffer is dropped whole and counted. Otherwise the staged bytes are
+    /// offered to [`LogRing::push_record`].
+    pub fn commit_staged(&mut self, staging: &StagingBuffer) -> Admission {
+        if staging.is_overflowed() {
+            self.count_drop();
+            return Admission::Oversize;
+        }
+        self.push_record(staging.bytes())
+    }
+
+    /// Drains at most one 1024-byte batch payload into `out`.
+    ///
+    /// The payload starts with the little-endian pending dropped count, followed by zero or more
+    /// `len: u16` little-endian length-prefixed complete records. When the ring has no records but
+    /// drops are pending, it returns a marker-only batch. When there is neither a record nor a
+    /// pending drop, it returns [`None`].
+    pub fn drain_batch(&mut self, out: &mut [u8; MAX_BATCH_BYTES]) -> Option<usize> {
+        if self.records == 0 {
+            if self.dropped == 0 {
+                return None;
+            }
+            let dropped = core::mem::take(&mut self.dropped);
+            out[..BATCH_HEADER_BYTES].copy_from_slice(&dropped.to_le_bytes());
+            return Some(BATCH_HEADER_BYTES);
+        }
+
+        let dropped = core::mem::take(&mut self.dropped);
+        out[..BATCH_HEADER_BYTES].copy_from_slice(&dropped.to_le_bytes());
+        let mut offset = BATCH_HEADER_BYTES;
+        while self.records > 0 {
+            let framed = RECORD_LENGTH_BYTES + self.length_at(0);
+            if offset + framed > MAX_BATCH_BYTES {
+                break;
+            }
+            self.copy_from_ring(0, &mut out[offset..offset + framed]);
+            self.advance_head(framed);
+            offset += framed;
+        }
+        Some(offset)
+    }
+
+    /// Returns the number of framed bytes currently buffered.
+    #[must_use]
+    pub const fn buffered_bytes(&self) -> usize {
+        self.used
+    }
+
+    /// Returns the number of complete records currently buffered.
+    #[must_use]
+    pub const fn record_count(&self) -> usize {
+        self.records
+    }
+
+    /// Returns whether there are no buffered records.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.records == 0
+    }
+
+    /// Returns the pending saturating dropped-record count.
+    #[must_use]
+    pub const fn pending_dropped(&self) -> u16 {
+        self.dropped
+    }
+
+    /// Maps a logical byte offset from the head to a physical index in `bytes`.
+    const fn physical(&self, offset: usize) -> usize {
+        let index = self.head + offset;
+        if index >= RING_BYTES { index - RING_BYTES } else { index }
+    }
+
+    /// Increments the dropped-record count with saturation.
+    const fn count_drop(&mut self) {
+        self.dropped = self.dropped.saturating_add(1);
+    }
+
+    /// Reads one byte at a logical offset from the head.
+    const fn read_byte(&self, offset: usize) -> u8 {
+        self.bytes[self.physical(offset)]
+    }
+
+    /// Reads the little-endian record length at a logical offset from the head.
+    fn length_at(&self, offset: usize) -> usize {
+        let low = self.read_byte(offset);
+        let high = self.read_byte(offset + 1);
+        usize::from(u16::from_le_bytes([low, high]))
+    }
+
+    /// Copies `dst.len()` bytes from a logical offset from the head, wrapping at the ring end.
+    fn copy_from_ring(&self, offset: usize, dst: &mut [u8]) {
+        let mut source = self.physical(offset);
+        let mut copied = 0;
+        while copied < dst.len() {
+            let count = (RING_BYTES - source).min(dst.len() - copied);
+            dst[copied..copied + count].copy_from_slice(&self.bytes[source..source + count]);
+            copied += count;
+            source = 0;
+        }
+    }
+
+    /// Writes `chunk` at a logical offset from the head, wrapping at the end of the ring.
+    fn write_at(&mut self, offset: usize, chunk: &[u8]) {
+        let mut destination = self.physical(offset);
+        let mut copied = 0;
+        while copied < chunk.len() {
+            let count = (RING_BYTES - destination).min(chunk.len() - copied);
+            self.bytes[destination..destination + count].copy_from_slice(&chunk[copied..copied + count]);
+            copied += count;
+            destination = 0;
+        }
+    }
+
+    /// Advances the head past the framed record of `framed` bytes.
+    const fn advance_head(&mut self, framed: usize) {
+        self.head = self.physical(framed);
+        self.used -= framed;
+        self.records -= 1;
+    }
+
+    /// Evicts the oldest complete record and counts it as dropped.
+    fn evict_oldest(&mut self) {
+        let framed = RECORD_LENGTH_BYTES + self.length_at(0);
+        self.advance_head(framed);
+        self.count_drop();
+    }
+}
+
+impl Default for LogRing {
+    fn default() -> Self {
+        Self::new()
+    }
+}

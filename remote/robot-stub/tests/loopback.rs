@@ -60,7 +60,14 @@ fn hello_round_trip_crosses_the_transport_without_a_bridge() {
             let entry = entries[stream.index()];
             assert_eq!(entry.stream_id, stream.wire_id());
             assert_eq!(entry.rate_chz, DEFAULT_RATES_CHZ[stream.index()]);
-            assert!(entry.flags.is_enabled());
+            assert_eq!(
+                entry.flags.is_enabled(),
+                entry.rate_chz != 0,
+                "{stream:?} is enabled iff its default rate is non-zero"
+            );
         }
+        let log = entries[Stream::Log.index()];
+        assert_eq!(log.rate_chz, 0, "LOG has a zero baseline");
+        assert!(!log.flags.is_enabled(), "zero-rate LOG is advertised disabled");
     }
 }

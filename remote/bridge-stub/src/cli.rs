@@ -322,6 +322,7 @@ fn parse_stream_name(name: &str) -> Result<Stream, String> {
         "perception" => Ok(Stream::Perception),
         "lidar_cloud" => Ok(Stream::LidarCloud),
         "calibration" => Ok(Stream::Calibration),
+        "log" => Ok(Stream::Log),
         other => Err(format!("unknown stream {other}")),
     }
 }

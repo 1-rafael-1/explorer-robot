@@ -42,11 +42,12 @@
 //!
 //! # Telemetry and events
 //!
-//! The 10 Hz tick samples the six ADR-0031 Streams through [`streams`]; the
-//! orchestrator forwards the curated bus Events through [`events`]. The core
-//! owns every rate, change and retry rule, so sampling only reports the current
-//! value and never blocks. The cloud is encoded under the perception lock and
-//! skipped until its sequence advances.
+//! The 10 Hz tick samples the six state ADR-0031 Streams through [`streams`]; the
+//! `LOG` Stream stays at its zero baseline until a Log Capture requests it
+//! (ADR-0070). The orchestrator forwards the curated bus Events through
+//! [`events`]. The core owns every rate, change and retry rule, so sampling only
+//! reports the current value and never blocks. The cloud is encoded under the
+//! perception lock and skipped until its sequence advances.
 //!
 //! # Commands
 //!
@@ -144,16 +145,27 @@ const RATE_MAX_CHZ: u16 = 1_000;
 
 /// The firmware's Link Core configuration.
 ///
-/// The baseline of 10 Hz per stream lets a Session request a higher rate
-/// without the firmware fetching faster than its tick. The heartbeat array is
-/// ADR-0031's: `POWER` and `CALIBRATION` every 5 s, `MOTION` and `ACTIVITY`
-/// every 1 s, and `PERCEPTION`/`LIDAR_CLOUD` every 100 ms. The robot advertises
-/// `THROTTLE_SUPPORT` because the core honours the Bridge's advisory hints; it
-/// advertises no other mode in v1.
+/// The baseline of 10 Hz per state stream lets a Session request a higher rate
+/// without the firmware fetching faster than its tick; `LOG` keeps its zero
+/// baseline and is emitted only when a Log Capture requests it (ADR-0070). The
+/// heartbeat array is ADR-0031's: `POWER` and `CALIBRATION` every 5 s, `MOTION`
+/// and `ACTIVITY` every 1 s, `PERCEPTION`/`LIDAR_CLOUD`/`LOG` every 100 ms. The
+/// robot advertises `THROTTLE_SUPPORT` because the core honours the Bridge's
+/// advisory hints; it advertises no other mode in v1.
 fn link_config() -> LinkConfig {
     LinkConfig {
-        default_rates_chz: [RATE_MAX_CHZ; link_protocol::Stream::COUNT],
-        heartbeat_ms: [5_000, 1_000, 1_000, 100, 100, 5_000],
+        // Indexed by Stream::index: POWER, MOTION, ACTIVITY, PERCEPTION, LIDAR_CLOUD,
+        // CALIBRATION, LOG.
+        default_rates_chz: [
+            RATE_MAX_CHZ,
+            RATE_MAX_CHZ,
+            RATE_MAX_CHZ,
+            RATE_MAX_CHZ,
+            RATE_MAX_CHZ,
+            RATE_MAX_CHZ,
+            0,
+        ],
+        heartbeat_ms: [5_000, 1_000, 1_000, 100, 100, 5_000, 100],
         robot_caps: Caps::THROTTLE_SUPPORT,
         ..LinkConfig::default()
     }

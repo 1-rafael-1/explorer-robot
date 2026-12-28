@@ -1129,6 +1129,11 @@ impl Session {
         let Ok(sample) = decode_stream(stream, &frame.payload) else {
             return;
         };
+        // ADR-0070: Firmware Logs never enter the Relay's stream slots or App Snapshot. The
+        // Log Capture sink is added by the daemon capture path.
+        if matches!(sample, StreamSample::Log(_)) {
+            return;
+        }
         let mut guard = lock(relay);
         match sample {
             StreamSample::Power(power) => {
@@ -1149,6 +1154,7 @@ impl Session {
             StreamSample::Calibration(calibration) => {
                 let _ = guard.on_calibration(&calibration, now_ms);
             }
+            StreamSample::Log(_) => {}
         }
     }
 
@@ -1381,6 +1387,51 @@ mod tests {
         assert!(
             !is_bridge_telemetry(&frame(Class::Stream, 0x00FF)),
             "an unassigned stream id is not Bridge telemetry"
+        );
+    }
+
+    /// `LOG` frames are never part of the Relay's stream names, stream slots or App Snapshot.
+    #[test]
+    fn log_frames_never_enter_the_relay_or_snapshot() {
+        use std::sync::Mutex;
+
+        use link_protocol::payload::stream::{LOG_PAYLOAD_MAX, encode_log_batch};
+
+        use crate::{relay::Relay, schema::StreamName};
+
+        assert_eq!(
+            StreamName::from_wire(Stream::Log),
+            None,
+            "LOG has no app-boundary stream name"
+        );
+
+        let mut payload = [0u8; LOG_PAYLOAD_MAX];
+        let Ok(len) = encode_log_batch(2, [b"frame".as_slice()], &mut payload) else {
+            return;
+        };
+        let frame = RawFrame {
+            class: Class::Stream,
+            flags: LinkFlags::default(),
+            id: Stream::Log.wire_id(),
+            seq: 1,
+            payload: payload[..len].to_vec(),
+        };
+
+        let mut relay = Relay::new();
+        relay.session_up(7, 0);
+        let app = relay.connect_app(0);
+        let _ = relay.poll(app, 0);
+        let relay = Mutex::new(relay);
+
+        Session::handle_stream(&frame, &relay, 10);
+
+        let snapshot = lock(&relay).snapshot(app, 20);
+        let Some(snapshot) = snapshot else {
+            return;
+        };
+        assert!(
+            snapshot.streams.is_empty(),
+            "LOG must not enter the Relay's stream slots or snapshot"
         );
     }
 

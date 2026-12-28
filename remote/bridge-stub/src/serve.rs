@@ -27,7 +27,8 @@ use link_protocol::{
         command::{AckPayload, CatalogueEntry, GetCatalogue, StatusSnapshot, encode_catalogue_page},
         event::EVENT_PAYLOAD_MAX,
         stream::{
-            Activity, ActivityStage, Calibration, CalibrationStatus, LIDAR_SLOTS, LidarCloud, Motion, Perception, Power,
+            Activity, ActivityStage, Calibration, CalibrationStatus, LIDAR_SLOTS, LidarCloud, Log, Motion, Perception,
+            Power,
         },
     },
 };
@@ -556,6 +557,7 @@ fn sample_for(stream: Stream, seq: u16) -> StreamSample<'static> {
             mag: CalibrationStatus::Loaded,
             distance: CalibrationStatus::Loaded,
         }),
+        Stream::Log => StreamSample::Log(Log::marker(seq % 10)),
     }
 }
 

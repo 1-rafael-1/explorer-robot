@@ -10,7 +10,7 @@ use link_protocol::ids::{Caps, ProcedureId, Stream};
 /// `ALL` covers every variant, and the ids are unique, in range and round-trip.
 #[test]
 fn all_covers_every_variant_with_unique_in_range_ids() {
-    assert_eq!(Stream::ALL.len(), 6, "the v1 catalogue has six streams");
+    assert_eq!(Stream::ALL.len(), 7, "the catalogue has seven streams");
 
     let mut ids = HashSet::new();
     let mut indices = HashSet::new();
@@ -31,10 +31,19 @@ fn all_covers_every_variant_with_unique_in_range_ids() {
     }
 }
 
+/// `LOG` implements the reserved `0x0014` id as the seventh stream (ADR-0070).
+#[test]
+fn log_is_the_seventh_stream_at_0x0014() {
+    assert_eq!(Stream::Log.wire_id(), 0x0014);
+    assert_eq!(Stream::Log.index(), 6);
+    assert_eq!(Stream::from_wire(0x0014), Some(Stream::Log));
+    assert_eq!(Stream::ALL[Stream::Log.index()], Stream::Log);
+}
+
 /// Reserved and unassigned ids are unknown rather than a panic or a wrong variant.
 #[test]
 fn reserved_and_unassigned_ids_are_none() {
-    for id in [0x0000, 0x0007, 0x0008, 0x000F, 0x0010, 0x0014, 0x00FF, 0xFFFF] {
+    for id in [0x0000, 0x0007, 0x0008, 0x000F, 0x0010, 0x0015, 0x00FF, 0xFFFF] {
         assert_eq!(Stream::from_wire(id), None, "{id:#06x} must be unknown");
     }
 }

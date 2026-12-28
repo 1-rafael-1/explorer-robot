@@ -245,12 +245,16 @@ fn unknown_inbound_stream_ids_are_ignored_and_counted() {
     );
 }
 
-/// The six v1 slots fit the staging budget with the `LiDAR` cloud dominating.
+/// The seven slots fit the staging budget, with `LOG` and `LiDAR` dominating.
 #[test]
 fn stream_staging_fits_the_adr_budget() {
     assert_eq!(
-        STREAM_STAGING_BYTES, 767,
-        "the v1 payloads plus the activity detail sum to 767 bytes"
+        STREAM_STAGING_BYTES, 1791,
+        "the seven payloads plus the activity detail sum to 1791 bytes"
+    );
+    assert_eq!(
+        STREAM_STAGING_BUDGET_BYTES, 2048,
+        "the 2 KiB budget covers LOG's 1 KiB slot with the original headroom"
     );
     const {
         assert!(
@@ -259,7 +263,7 @@ fn stream_staging_fits_the_adr_budget() {
         );
     };
     const {
-        assert!(STREAM_STAGING_BYTES < 1_100, "the slots must stay well below 1.1 KB");
+        assert!(STREAM_STAGING_BYTES < 2_100, "the slots must stay below 2.1 KB");
     };
 }
 

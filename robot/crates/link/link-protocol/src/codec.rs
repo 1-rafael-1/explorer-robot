@@ -23,7 +23,7 @@ use crate::{
             CalibrationLoaded, DriveDistanceCompleted, EventAck, EventOverflow, FloorDrop, Obstacle,
             ProcedureCompleted, RotateCompleted,
         },
-        stream::{Activity, Calibration, LidarCloud, Motion, Perception, Power},
+        stream::{Activity, Calibration, LidarCloud, Log, Motion, Perception, Power},
     },
 };
 
@@ -51,9 +51,9 @@ pub trait PayloadCodec<'a>: Sized {
 
 /// One telemetry sample tagged with the stream it belongs to.
 ///
-/// The borrow is only used by `ACTIVITY`'s detail; every other variant owns its data. The cloud
-/// variant is 720 bytes by design: boxing it would require an allocator and break `Copy`, and the
-/// sample is passed by reference into the robot's `publish_stream`.
+/// The borrow is used by `ACTIVITY`'s detail and `LOG`'s record batches; every other variant owns
+/// its data. The cloud variant is 720 bytes by design: boxing it would require an allocator and
+/// break `Copy`, and the sample is passed by reference into the robot's `publish_stream`.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamSample<'a> {
@@ -69,6 +69,8 @@ pub enum StreamSample<'a> {
     LidarCloud(LidarCloud),
     /// A `CALIBRATION` sample.
     Calibration(Calibration),
+    /// A `LOG` batch of Firmware Logs.
+    Log(Log<'a>),
 }
 
 impl StreamSample<'_> {
@@ -82,6 +84,7 @@ impl StreamSample<'_> {
             Self::Perception(_) => Stream::Perception,
             Self::LidarCloud(_) => Stream::LidarCloud,
             Self::Calibration(_) => Stream::Calibration,
+            Self::Log(_) => Stream::Log,
         }
     }
 }
@@ -99,6 +102,7 @@ pub fn decode_stream(stream: Stream, bytes: &[u8]) -> Result<StreamSample<'_>, C
         Stream::Perception => Perception::decode(bytes).map(StreamSample::Perception),
         Stream::LidarCloud => LidarCloud::decode(bytes).map(StreamSample::LidarCloud),
         Stream::Calibration => Calibration::decode(bytes).map(StreamSample::Calibration),
+        Stream::Log => Log::decode(bytes).map(StreamSample::Log),
     }
 }
 
@@ -116,6 +120,7 @@ pub fn encode_stream(sample: &StreamSample<'_>, out: &mut [u8]) -> Result<usize,
         StreamSample::Perception(perception) => perception.encode_into(out),
         StreamSample::LidarCloud(cloud) => cloud.encode_into(out),
         StreamSample::Calibration(calibration) => calibration.encode_into(out),
+        StreamSample::Log(log) => log.encode_into(out),
     }
 }
 
