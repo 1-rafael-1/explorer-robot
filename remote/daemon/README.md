@@ -153,9 +153,12 @@ flag and requires the matching firmware ELF; there is no auto-search, no separat
 fails fast with a clear stderr message.
 
 The daemon loads the ELF's defmt table, wants and holds a robot Session without an
-app, and requests `LOG` at 10 Hz (1000 centi-Hz) in `HELLO`. The app server still
-runs and the app may attach concurrently; `LOG` frames go only to Log Capture and
-never enter the Relay's stream slots, App Snapshot or App Boundary.
+app, and requests `LOG` at 10 Hz (1000 centi-Hz) in `HELLO`. The robot drains at
+most one 1 KiB batch per 10 Hz tick, emits a published batch once (unchanged
+batches are not re-heartbeated), and accumulates logs in its 8 KiB ring while a
+batch is pending or throttled. The app server still runs and the app may attach
+concurrently; `LOG` frames go only to Log Capture and never enter the Relay's
+stream slots, App Snapshot or App Boundary.
 
 Output is split by stream:
 

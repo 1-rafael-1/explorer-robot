@@ -151,7 +151,7 @@ cd remote && cargo build --workspace
 Expected output: the crates compile and the run ends with exit 0:
 
 ```text
-   Compiling remote-daemon v0.2.0 (remote/daemon)
+   Compiling remote-daemon v0.2.3 (remote/daemon)
     Finished `dev` profile [unoptimized + debuginfo] target(s) in ...
 ```
 
@@ -254,11 +254,13 @@ browser launch was not exercised headlessly.
 | `--verbose` | trace discovery and Session changes to stderr |
 
 `--logs <ELF>` is one path-valued flag: missing, unreadable, non-ELF or
-`.defmt`-less input fails fast, decoded Firmware Logs and the two loss markers go
-to line-flushed stdout, and diagnostics, decode errors, `--verbose` traces and
-the 5 s no-log warning stay on stderr. The app may still attach, but `LOG` never
+`.defmt`-less input fails fast, decoded Firmware Logs and the two loss markers
+(`!! firmware-logs dropped: N` and `!! log batch gap: seq A -> B`) go to
+line-flushed stdout, and diagnostics, decode errors, `--verbose` traces and the
+5 s no-log warning stay on stderr. The app may still attach, but `LOG` never
 enters the Relay's stream slots or App Snapshot, and the Bridge's single-client
-rule means a running daemon must be stopped or given the flag. The
+rule means the systemd user unit or another daemon must be stopped or given the
+flag for a capture to connect. The
 [daemon README](../../remote/daemon/README.md#capturing-firmware-logs---logs-)
 has the capture workflow and caveats.
 

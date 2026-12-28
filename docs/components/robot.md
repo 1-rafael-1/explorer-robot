@@ -161,7 +161,8 @@ probe-rs --version                             # separate install, not pinned he
 
 These are the robot commands from the `robot` job in
 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml); the workflow also
-runs an `--all-features` clippy pass and builds the crate examples.
+runs the feature-combination clippy and release-build gates, an `--all-features`
+clippy pass and builds the crate examples.
 
 ### Build
 
@@ -181,13 +182,14 @@ changed. Either way the last line is the invariant:
 The firmware binary is
 `target/thumbv8m.main-none-eabihf/release/explorer-robot`.
 
-The logging features are orthogonal and must build and lint independently:
+The logging features are orthogonal and must build and lint independently. The
+workspace release build above covers the default build; CI gates the three
+non-default combinations at release:
 
 ```sh
-cargo check -p explorer-robot --target thumbv8m.main-none-eabihf
-cargo check -p explorer-robot --target thumbv8m.main-none-eabihf --features telemetry_logs
-cargo check -p explorer-robot --target thumbv8m.main-none-eabihf --features remote_logging
-cargo check -p explorer-robot --target thumbv8m.main-none-eabihf --features telemetry_logs,remote_logging
+cargo build -p explorer-robot --release --target thumbv8m.main-none-eabihf --features telemetry_logs
+cargo build -p explorer-robot --release --target thumbv8m.main-none-eabihf --features remote_logging
+cargo build -p explorer-robot --release --target thumbv8m.main-none-eabihf --features telemetry_logs,remote_logging
 ```
 
 ### Formatting
@@ -203,6 +205,10 @@ files and exits non-zero.
 
 ```sh
 cargo clippy --workspace --target thumbv8m.main-none-eabihf --no-deps -- -D warnings
+cargo clippy --workspace --target thumbv8m.main-none-eabihf --all-features --no-deps -- -D warnings
+cargo clippy -p explorer-robot --target thumbv8m.main-none-eabihf --features telemetry_logs --no-deps -- -D warnings
+cargo clippy -p explorer-robot --target thumbv8m.main-none-eabihf --features remote_logging --no-deps -- -D warnings
+cargo clippy -p explorer-robot --target thumbv8m.main-none-eabihf --features telemetry_logs,remote_logging --no-deps -- -D warnings
 ```
 
 Expected: `Checking`/`Compiling` lines for the workspace crates, then:
@@ -211,7 +217,9 @@ Expected: `Checking`/`Compiling` lines for the workspace crates, then:
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.15s
 ```
 
-There are no warnings; `-D warnings` promotes any to an error.
+There are no warnings; `-D warnings` promotes any to an error. The
+`--all-features` pass covers the bench features together with both logging
+features; the three per-package passes prove the orthogonal logging combinations.
 
 ### Host tests
 
@@ -301,8 +309,11 @@ sink** (no RTT tee):
 The Link-backed logger encodes each defmt frame into 512-byte staging and
 commits complete frames to an 8 KiB drop-oldest ring; an oversize frame is
 dropped whole and counted. The 10 Hz Link Task drains at most one 1 KiB batch
-per tick, only while `LOG` is requested and the previous batch has emitted.
-`LOG`'s baseline rate is 0, so a build without a Log Capture stays quiet. In a
+per tick, only while `LOG` is requested and the previous batch has emitted; a
+published batch is emitted once and unchanged batches are not re-heartbeated.
+`LOG`'s baseline rate is 0, so a build without a Log Capture stays quiet. Loss
+is visible in the daemon's stdout: `!! firmware-logs dropped: N` for ring overflow
+or an oversize record and `!! log batch gap: seq A -> B` for lost batches. In a
 `remote_logging` build `probe-rs` sees no log output, and a panic goes to the
 log ring and can be lost if the Link is down. See
 [ADR-0070](../adr/0070-firmware-logs-over-the-link.md).

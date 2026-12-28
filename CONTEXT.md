@@ -212,10 +212,10 @@ Three data flow patterns coexist, chosen by latency requirements:
 
 ## Firmware Logs
 
-- **Firmware Log** — One diagnostic log record emitted by the robot firmware. High-rate Firmware Logs are compiled only under the `telemetry_logs` build feature; the default build is quiet. It is distinct from a telemetry **Stream** and from the Remote daemon's own diagnostics.
+- **Firmware Log** — One diagnostic log record emitted by the robot firmware. High-rate Firmware Logs are compiled only under the `telemetry_logs` build feature; the default build is quiet. The orthogonal `remote_logging` feature sends Firmware Logs over the **Log Stream** instead of `defmt-rtt`, with no RTT tee. It is distinct from a telemetry **Stream** and from the Remote daemon's own diagnostics.
   _Avoid_: telemetry log
-- **Log Stream** — The Link Protocol **Stream** that carries **Firmware Logs** from the robot to the Remote.
-- **Log Capture** — The Remote daemon's mode that requests the **Log Stream** without a **Remote App** and writes decoded **Firmware Logs** to its output.
+- **Log Stream** — The Link Protocol **Stream** (`0x0014`) that carries **Firmware Logs** from the robot to the Remote. Its baseline rate is zero; only a **Log Capture** requests it (10 Hz), and a published batch is emitted once rather than re-heartbeated.
+- **Log Capture** — The Remote daemon's `--logs <ELF>` mode that requests the **Log Stream** and owns the **Session** without a **Remote App**, using the matching firmware ELF to decode **Firmware Logs** and both loss markers to stdout while diagnostics stay on stderr.
 - **Log View** — The Remote App's live display of **Firmware Logs**; live-only and never part of the retained **App Snapshot** (planned, not yet built).
 
 ## Driving

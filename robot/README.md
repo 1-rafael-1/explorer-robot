@@ -32,7 +32,11 @@ a logger. `remote_logging` is orthogonal and replaces `defmt-rtt` with the Link-
 
 There is no RTT tee: a `remote_logging` build links no RTT log sink and has no local RTT log
 output (a panic goes to the log ring and can be lost if the Link is down). New log points are
-ordinary `#[cfg(feature = "telemetry_logs")] info!` calls with no new message type. See
+ordinary `#[cfg(feature = "telemetry_logs")] info!` calls with no new message type. The Link
+Task drains at most one 1 KiB `LOG` batch per 10 Hz tick and emits a published batch once;
+unchanged batches are not re-heartbeated. The daemon captures them with `--logs <ELF>` (the
+matching firmware ELF), writing decoded lines and the loss markers `!! firmware-logs dropped: N`
+and `!! log batch gap: seq A -> B` to stdout. See
 [ADR-0070](../docs/adr/0070-firmware-logs-over-the-link.md) and the [operator page](../docs/components/robot.md).
 
 Run the robot commands from the repository root; see the operator page.

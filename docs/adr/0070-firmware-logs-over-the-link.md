@@ -64,7 +64,9 @@ count. Nothing in the producer path awaits, yields or blocks.
 
 The existing 10 Hz Link Task drains at most **1024 bytes** of complete records per tick into the
 `LOG` Stream's payload slot, and only when the previous `LOG` batch has been emitted, so the
-`LinkCore` latest-wins slot does not overwrite un-sent logs. The payload is a batch:
+`LinkCore` latest-wins slot does not overwrite un-sent logs. A published batch is emitted once;
+an unchanged `LOG` batch is not re-heartbeated, because a batch is a group of records rather
+than a state snapshot and repeating it would duplicate decoded lines. The payload is a batch:
 
 | offset | field | encoding |
 |---|---|---|
@@ -102,12 +104,13 @@ The daemon gains a path-valued `--logs <ELF>` flag. It fails fast if the ELF is 
 unreadable or has no defmt table; there is no auto-search and no `--elf`-less capture. With the
 flag, the daemon wants a Session without any Remote App attached (the Bridge still permits only
 one client, so a systemd unit already holding it must be stopped or the flag added to it),
-requests `LOG` at 10 Hz, and decodes each record with `defmt-decoder` against the ELF's table. It
-writes one decoded Firmware Log per line to **stdout**, line-flushed, using defmt's own decoded
-timestamp/level/text form; daemon diagnostics remain on **stderr**. The app server still runs and
-the app may still attach; `LOG` frames are routed to the capture sink and never enter the Relay's
-stream slots or App Snapshot, so the App Boundary is unchanged. If no `LOG` frames arrive after a
-short timeout following Session bring-up, the daemon warns on stderr and keeps the Session alive.
+requests `LOG` at 10 Hz, and decodes each record with `defmt-decoder` against the ELF's table,
+following the table's defmt encoding (raw or rzCOBS). It writes one decoded Firmware Log per line
+to **stdout**, line-flushed, using defmt's own decoded timestamp/level/text form; daemon
+diagnostics, including the startup URL and build stamp, remain on **stderr**. The app server still
+runs and the app may still attach; `LOG` frames are routed to the capture sink and never enter the
+Relay's stream slots or App Snapshot, so the App Boundary is unchanged. If no `LOG` frames arrive
+within 5 s following Session bring-up, the daemon warns on stderr and keeps the Session alive.
 
 The Remote App **Log View** is deliberately deferred; its raw requirement is recorded separately
 and is not part of this feature.
