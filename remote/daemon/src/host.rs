@@ -29,6 +29,7 @@ use crate::{
     config::{ConfigError, Store},
     discovery::{Choice, Discovery, DiscoveryHandle},
     link::{Link, LinkConfig, LinkError, LinkHandle, LinkState},
+    log_capture::LogCapture,
     relay::Relay,
     schema::{Connection, ConnectionState},
 };
@@ -110,6 +111,8 @@ pub struct Host {
     pub port: Option<u16>,
     /// Whether to open the default browser once the URL is known.
     pub open_browser: bool,
+    /// The Log Capture sink when `--logs <ELF>` is supplied; it owns the Session headlessly.
+    pub log_capture: Option<Arc<Mutex<LogCapture>>>,
     /// Whether to trace discovery and Session changes to stderr.
     pub verbose: bool,
 }
@@ -130,6 +133,7 @@ impl Host {
             bind,
             port,
             open_browser,
+            log_capture,
             verbose,
         } = self;
 
@@ -139,19 +143,21 @@ impl Host {
 
         let (control, commands) = mpsc::unbounded_channel();
         let (manager_stop, manager_stopped) = watch::channel(false);
+        let headless_capture = log_capture.is_some();
         let manager = Manager {
             relay: Arc::clone(&relay),
             store: Arc::clone(&store),
             discovery: discovery.clone(),
             epoch,
             verbose,
+            log_capture,
             control: commands,
             link: None,
             manual: None,
             cached: store.last_endpoint(),
-            active: false,
+            active: headless_capture,
             auto_connect: true,
-            acquired_ms: None,
+            acquired_ms: headless_capture.then(clock::now_ms),
             grace_until: None,
             blocked: None,
             retry_blocked: false,
@@ -363,6 +369,8 @@ struct Manager {
     epoch: u32,
     /// Whether to trace state changes.
     verbose: bool,
+    /// The Log Capture sink when `--logs <ELF>` owns the Session headlessly.
+    log_capture: Option<Arc<Mutex<LogCapture>>>,
     /// The control channel from the app hooks.
     control: mpsc::UnboundedReceiver<Control>,
     /// The running link, when a Session is wanted.
@@ -402,6 +410,9 @@ struct Manager {
 impl Manager {
     /// Runs the control loop until shutdown.
     async fn run(mut self, mut stop: watch::Receiver<bool>) {
+        if self.log_capture.is_some() {
+            self.trace("Log Capture owns the Session");
+        }
         let mut interval = time::interval(MANAGER_POLL);
         interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         loop {
@@ -443,17 +454,25 @@ impl Manager {
                 self.trace("an app authenticated; a Session is wanted");
             }
             Control::Release => {
-                self.active = false;
-                self.grace_until = Some(Instant::now() + POST_APP_GRACE);
-                self.trace("the last app closed; holding the Session through the grace");
+                if self.log_capture.is_some() {
+                    self.trace("the last app closed; Log Capture holds the Session");
+                } else {
+                    self.active = false;
+                    self.grace_until = Some(Instant::now() + POST_APP_GRACE);
+                    self.trace("the last app closed; holding the Session through the grace");
+                }
             }
             Control::Disconnect => {
-                self.active = false;
-                self.auto_connect = false;
-                self.grace_until = None;
-                self.stop_link();
-                self.publish(ConnectionState::Searching, clock::now_ms(), None, None, None);
-                self.trace("an app disconnected; the Session is released");
+                if self.log_capture.is_some() {
+                    self.trace("an app disconnected; Log Capture holds the Session");
+                } else {
+                    self.active = false;
+                    self.auto_connect = false;
+                    self.grace_until = None;
+                    self.stop_link();
+                    self.publish(ConnectionState::Searching, clock::now_ms(), None, None, None);
+                    self.trace("an app disconnected; the Session is released");
+                }
             }
             Control::Manual(host, port) => {
                 self.active = true;
@@ -645,7 +664,11 @@ impl Manager {
         let device = choice.as_ref().and_then(device_of);
         let _ = self.store.set_last(endpoint, device);
         let config = LinkConfig::with_epoch(endpoint, token, self.epoch);
-        self.link = Some(Link::new(config, Arc::clone(&self.relay)).spawn());
+        let link = match &self.log_capture {
+            Some(capture) => Link::with_log_capture(config, Arc::clone(&self.relay), Arc::clone(capture)),
+            None => Link::new(config, Arc::clone(&self.relay)),
+        };
+        self.link = Some(link.spawn());
         self.opened = choice;
         self.detail = detail;
         self.robot = robot;

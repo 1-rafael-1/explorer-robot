@@ -6,12 +6,15 @@
 //! second scripted event can only flow once the first is `ACKed`), and a command round-trips with a
 //! configurable ACK status.
 
+mod capture_support;
+
 use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
-use bridge_stub::{Deny, Scenario, ScriptEvent, StreamRate, Stub, preamble::DenyReason};
+use bridge_stub::{Deny, Scenario, ScriptEvent, ScriptLogBatch, StreamRate, Stub, preamble::DenyReason};
+use capture_support::{INFO_LINE, WARN_LINE, capture_fixture, info_frame, warn_frame};
 use link_protocol::{Command, OBSTACLE_SOURCE_LIDAR, RetryPolicy, Status as WireStatus, Stream};
 use remote_daemon::{
     link::{Link, LinkConfig, LinkHandle, LinkState},
@@ -466,6 +469,104 @@ async fn busy_is_retried() {
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(!handle.is_finished(), "busy is retried, not fatal");
     assert!(!lock(&relay).is_connected(), "the retries never opened a Session");
+
+    handle.stop();
+    handle.wait().await;
+}
+
+/// `LOG` batches decode to stdout lines with the dropped and sequence-gap markers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn log_batches_decode_with_dropped_and_gap_markers() {
+    let mut scenario = Scenario::new(TOKEN);
+    scenario.traffic.streams = vec![StreamRate {
+        stream: Stream::Log,
+        rate_chz: 1_000,
+    }];
+    scenario.traffic.log_batches = vec![
+        ScriptLogBatch::new(0, vec![info_frame(1_234_567, 42)]).with_seq(1),
+        ScriptLogBatch::new(4, vec![warn_frame(2_000_000, 7)]).with_seq(3),
+    ];
+    let stub = start(scenario);
+    let relay = Arc::new(Mutex::new(Relay::new()));
+    let fixture = capture_fixture();
+    let handle = Link::with_log_capture(config(&stub), Arc::clone(&relay), Arc::clone(&fixture.capture)).spawn();
+
+    assert!(
+        wait_connected(&handle).await,
+        "the capture Session did not come up: {:?}",
+        handle.state()
+    );
+    assert!(
+        wait_for(Duration::from_secs(5), || fixture.out.contains(WARN_LINE)).await,
+        "the scripted LOG batch did not decode: out={} err={}",
+        fixture.out.text(),
+        fixture.err.text()
+    );
+    assert_eq!(
+        fixture.out.lines(),
+        vec![
+            String::from(INFO_LINE),
+            String::from("!! log batch gap: seq 1 -> 3"),
+            String::from("!! firmware-logs dropped: 4"),
+            String::from(WARN_LINE),
+        ]
+    );
+    assert_eq!(fixture.err.text(), "", "a clean capture writes nothing to stderr");
+
+    handle.stop();
+    handle.wait().await;
+}
+
+/// No `LOG` frames within the timeout warn on stderr and keep the capture Session alive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_log_frames_warn_on_stderr_and_keep_the_session_alive() {
+    let mut scenario = Scenario::new(TOKEN);
+    scenario.traffic.streams = Vec::new();
+    scenario.traffic.events = Vec::new();
+    let stub = start(scenario);
+    let relay = Arc::new(Mutex::new(Relay::new()));
+    let fixture = capture_fixture();
+    let mut config = config(&stub);
+    config.stall = Duration::from_millis(300);
+    config.stall_cap = Duration::from_secs(10);
+    config.ping_interval = Duration::from_millis(100);
+    assert_eq!(
+        config.no_log_warning,
+        Duration::from_secs(5),
+        "the real 5 s warning is exercised here"
+    );
+    let handle = Link::with_log_capture(config, Arc::clone(&relay), Arc::clone(&fixture.capture)).spawn();
+
+    assert!(
+        wait_connected(&handle).await,
+        "the capture Session did not come up: {:?}",
+        handle.state()
+    );
+    assert!(
+        wait_for(Duration::from_secs(7), || fixture.err.contains("no Firmware Logs")).await,
+        "the no-log warning did not reach stderr: {}",
+        fixture.err.text()
+    );
+    assert!(
+        fixture.err.contains("within 5 s"),
+        "the warning names the 5 s timeout: {}",
+        fixture.err.text()
+    );
+    assert!(fixture.out.text().is_empty(), "the warning stays on stderr");
+    assert!(
+        fixture.err.contains("keeping the Session open"),
+        "the warning is explicit: {}",
+        fixture.err.text()
+    );
+    // PING keeps the headless Session live past the stall window without any app or LOG traffic.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        matches!(handle.state(), LinkState::Connected { .. }),
+        "the no-log warning must keep the Session alive: {:?}",
+        handle.state()
+    );
+    assert!(!handle.is_finished(), "the capture continues");
+    assert_eq!(stub.accepts(), 1, "the headless Session kept its single connection");
 
     handle.stop();
     handle.wait().await;

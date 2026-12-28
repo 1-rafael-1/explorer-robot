@@ -18,6 +18,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 #[cfg(feature = "bench_bridge_telemetry")]
 use defmt::info;
 use link_core::LinkCore;
+#[cfg(feature = "remote_logging")]
+use link_protocol::{PayloadCodec, payload::stream::Log};
 use link_protocol::{
     ProcedureId, Stream, StreamSample,
     payload::stream::{
@@ -78,6 +80,8 @@ pub async fn sample_and_publish(core: &mut LinkCore, now_ms: u64) {
     sample_cloud(core, now_ms).await;
     sample_motion(core, now_ms);
     sample_activity(core, now_ms).await;
+    #[cfg(feature = "remote_logging")]
+    sample_log(core, now_ms);
 }
 
 /// Every Procedure, in the panel's menu and Catalogue order.
@@ -259,6 +263,27 @@ fn sample_motion(core: &mut LinkCore, now_ms: u64) {
 pub(super) fn motion_sample() -> Motion {
     let (left, right) = motion::get_track_speeds_atomic();
     Motion { left, right }
+}
+
+/// Drain and publish at most one `LOG` batch when a Log Capture has requested `LOG`.
+///
+/// `LOG` keeps a zero baseline rate, so nothing is drained until a Session requests it. The batch
+/// is taken only while the previous `LOG` batch has been emitted (`!stream_pending`), so an
+/// un-emitted batch waiting on `THROTTLE` is never overwritten and the ring accumulates meanwhile.
+#[cfg(feature = "remote_logging")]
+fn sample_log(core: &mut LinkCore, now_ms: u64) {
+    if core.stream_pending(Stream::Log) || !core.stream_requested(Stream::Log) {
+        return;
+    }
+
+    let mut batch = [0u8; log_ring::MAX_BATCH_BYTES];
+    let Some(len) = crate::remote_logging::drain_batch(&mut batch) else {
+        return;
+    };
+    let Ok(log) = Log::decode(&batch[..len]) else {
+        return;
+    };
+    core.publish_stream(&StreamSample::Log(log), 0, now_ms);
 }
 
 /// Publish the Activity snapshot, borrowing a Manual Drive label when needed.

@@ -9,10 +9,11 @@
 //! `no_robots`.
 
 mod app_support;
+mod capture_support;
 
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -21,13 +22,18 @@ use bridge_net::{
     beacon,
     identity::{DeviceId, Flags, Name},
 };
-use bridge_stub::{Scenario, StreamRate, Stub};
+use bridge_stub::{Scenario, ScriptLogBatch, StreamRate, Stub};
+use capture_support::{
+    ERROR_LINE, INFO_LINE, WARN_LINE, capture_fixture, error_frame, firmware_elf, fixture_path, info_frame,
+    malformed_frame, warn_frame,
+};
 use link_protocol::Stream;
 use remote_daemon::{
     app::Assets,
     config::Store,
     discovery::{Discovery, DiscoveryConfig},
     host::Host,
+    log_capture::{LogCapture, LogElfError},
 };
 use serde_json::{Value, json};
 
@@ -82,6 +88,15 @@ fn store_with(device: Option<DeviceId>, token: &str) -> (tempfile::TempDir, Arc<
 
 /// Starts the wired daemon on an ephemeral loopback port.
 async fn start_host(discovery: Discovery, store: Arc<Store>) -> remote_daemon::host::HostHandle {
+    start_host_with(discovery, store, None).await
+}
+
+/// Starts the wired daemon with an optional Log Capture sink.
+async fn start_host_with(
+    discovery: Discovery,
+    store: Arc<Store>,
+    log_capture: Option<Arc<Mutex<LogCapture>>>,
+) -> remote_daemon::host::HostHandle {
     let host = Host {
         discovery,
         store,
@@ -90,9 +105,37 @@ async fn start_host(discovery: Discovery, store: Arc<Store>) -> remote_daemon::h
         bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
         port: Some(0),
         open_browser: false,
+        log_capture,
         verbose: false,
     };
     must(host.start().await, "start host")
+}
+
+/// Starts a stub that scripts `LOG` batches at 10 Hz with the given sequence.
+fn stub_with_logs(beacon_target: SocketAddr, token: &str, batches: Vec<ScriptLogBatch>) -> Stub {
+    let mut scenario = Scenario::new(token.as_bytes());
+    scenario.beacon.target = beacon_target;
+    scenario.beacon.interval_ms = 50;
+    scenario.traffic.boot_id = 42;
+    scenario.traffic.streams = vec![StreamRate {
+        stream: Stream::Log,
+        rate_chz: 1_000,
+    }];
+    scenario.traffic.log_batches = batches;
+    scenario.traffic.events = Vec::new();
+    must(Stub::start(scenario), "start stub")
+}
+
+/// Polls until `predicate` returns true or `timeout` elapses.
+async fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if predicate() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    predicate()
 }
 
 /// Opens the app WebSocket, reads the greeting and sends the client `hello`.
@@ -486,6 +529,235 @@ async fn silence_becomes_no_robots() {
         wait_connection(&mut client, "no_robots", Duration::from_secs(5)).await,
         "silence did not settle into no_robots"
     );
+
+    must(host.stop().await, "stop host");
+}
+
+/// Extracts a startup ELF error, failing the test when loading unexpectedly succeeds.
+fn expect_elf_error(result: Result<LogCapture, LogElfError>) -> LogElfError {
+    if let Err(error) = result {
+        error
+    } else {
+        assert_eq!(0, usize::MAX, "expected an ELF error");
+        std::process::abort()
+    }
+}
+
+/// `--logs <ELF>` validation distinguishes missing, unreadable, non-ELF and table-less input.
+#[test]
+fn logs_elf_validation_fails_fast_with_clear_messages() {
+    let sink = || Box::new(std::io::sink());
+    let valid = LogCapture::from_elf_path(&firmware_elf(), sink(), sink());
+    assert!(
+        valid.is_ok(),
+        "the fixture ELF is valid: {}",
+        match &valid {
+            Ok(_) => String::from("ok"),
+            Err(error) => error.to_string(),
+        }
+    );
+
+    let missing = expect_elf_error(LogCapture::from_elf_path(&fixture_path("missing.elf"), sink(), sink()));
+    assert!(matches!(missing, LogElfError::Missing(_)));
+    assert!(missing.to_string().contains("does not exist"));
+
+    let dir = must(tempfile::tempdir(), "temp dir");
+    let unreadable = expect_elf_error(LogCapture::from_elf_path(dir.path(), sink(), sink()));
+    assert!(matches!(unreadable, LogElfError::Unreadable { .. }));
+    assert!(unreadable.to_string().contains("could not be read"));
+
+    let not_elf_path = dir.path().join("not-elf.bin");
+    must(std::fs::write(&not_elf_path, b"not an ELF"), "write non-ELF");
+    let not_elf = expect_elf_error(LogCapture::from_elf_path(&not_elf_path, sink(), sink()));
+    assert!(matches!(not_elf, LogElfError::NotElf(_)));
+    assert!(not_elf.to_string().contains("not an ELF"));
+
+    let table_less = expect_elf_error(LogCapture::from_elf_path(&fixture_path("no_defmt.elf"), sink(), sink()));
+    assert!(matches!(table_less, LogElfError::NoDefmtTable(_)));
+    assert!(table_less.to_string().contains("no .defmt table"));
+}
+
+/// The binary fails fast on a bad `--logs` path, before opening config or sockets.
+#[test]
+fn logs_cli_rejects_invalid_elf_with_a_clear_stderr_message() {
+    let dir = must(tempfile::tempdir(), "temp dir");
+    let not_elf = dir.path().join("not-elf.bin");
+    must(std::fs::write(&not_elf, b"not an ELF"), "write non-ELF");
+    let cases = [
+        (fixture_path("missing.elf"), "does not exist"),
+        (dir.path().to_path_buf(), "could not be read"),
+        (not_elf, "not an ELF"),
+        (fixture_path("no_defmt.elf"), "no .defmt table"),
+    ];
+    for (path, expected) in cases {
+        let output = must(
+            std::process::Command::new(env!("CARGO_BIN_EXE_explorer-robot-remote-daemon"))
+                .arg("--logs")
+                .arg(&path)
+                .output(),
+            "run the daemon binary",
+        );
+        assert!(!output.status.success(), "{} must fail fast", path.display());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{}: {stderr}", path.display());
+        assert!(output.stdout.is_empty(), "no stdout before the capture starts");
+    }
+}
+
+/// Without `--logs`, no Session opens without an app and no LOG is requested.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_logs_no_session_opens_without_an_app() {
+    let (discovery, beacon_target) = discovery();
+    let stub = stub(beacon_target, TOKEN);
+    let (_dir, store) = store_with(Some(DeviceId::new(DEVICE)), TOKEN);
+    let host = start_host(discovery, store).await;
+
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(stub.accepts(), 0, "default mode opens no Session without an app");
+
+    must(host.stop().await, "stop host");
+}
+
+/// Log Capture owns the Session headlessly and decodes scripted batches to line-flushed stdout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn logs_mode_holds_a_headless_session_and_decodes_to_stdout() {
+    let (discovery, beacon_target) = discovery();
+    let stub = stub_with_logs(
+        beacon_target,
+        TOKEN,
+        vec![
+            ScriptLogBatch::new(2, vec![info_frame(1_234_567, 42), warn_frame(2_000_000, 7)]).with_seq(1),
+            ScriptLogBatch::new(0, vec![error_frame(3_500_000, 9)]).with_seq(2),
+        ],
+    );
+    let (_dir, store) = store_with(Some(DeviceId::new(DEVICE)), TOKEN);
+    let fixture = capture_fixture();
+    let host = start_host_with(discovery, store, Some(Arc::clone(&fixture.capture))).await;
+
+    assert!(
+        wait_until(Duration::from_secs(10), || fixture.out.contains(ERROR_LINE)).await,
+        "decoded lines did not arrive: {}",
+        fixture.out.text()
+    );
+    assert_eq!(
+        fixture.out.lines(),
+        vec![
+            String::from("!! firmware-logs dropped: 2"),
+            String::from(INFO_LINE),
+            String::from(WARN_LINE),
+            String::from(ERROR_LINE),
+        ]
+    );
+    assert_eq!(fixture.err.text(), "", "a clean capture writes nothing to stderr");
+    assert!(
+        fixture.out.flushes() >= fixture.out.line_count(),
+        "every stdout line is flushed"
+    );
+    assert_eq!(stub.accepts(), 1, "the headless Session opened without an app");
+
+    must(host.stop().await, "stop host");
+}
+
+/// Log Capture and the app coexist; LOG never enters the App Snapshot or app streams.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn logs_mode_serves_the_app_concurrently_and_keeps_log_out_of_the_snapshot() {
+    let (discovery, beacon_target) = discovery();
+    let _stub = stub_with_logs(
+        beacon_target,
+        TOKEN,
+        vec![ScriptLogBatch::new(0, vec![info_frame(1_234_567, 42)]).with_seq(1)],
+    );
+    let (_dir, store) = store_with(Some(DeviceId::new(DEVICE)), TOKEN);
+    let fixture = capture_fixture();
+    let host = start_host_with(discovery, store, Some(Arc::clone(&fixture.capture))).await;
+
+    let mut client = open_app(&host).await;
+    let mut connected = false;
+    let mut snapshot_seen = false;
+    let mut snapshot_has_log = false;
+    let mut app_saw_log = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && !(connected && snapshot_seen && fixture.out.contains(INFO_LINE)) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let Some(Frame::Json(value)) = next_frame(&mut client, remaining.min(Duration::from_millis(300))).await else {
+            continue;
+        };
+        match value["type"].as_str() {
+            Some("connection") if value["state"] == "connected" => connected = true,
+            Some("snapshot") => {
+                snapshot_seen = true;
+                snapshot_has_log |= value["streams"]
+                    .as_array()
+                    .is_some_and(|streams| streams.iter().any(|stream| stream["name"] == "log"));
+            }
+            Some("stream") if value["name"] == "log" => app_saw_log = true,
+            _ => {}
+        }
+    }
+    assert!(connected, "the app saw the Session Log Capture holds");
+    assert!(snapshot_seen, "the app received its snapshot");
+    assert!(
+        fixture.out.contains(INFO_LINE),
+        "capture still decoded while the app was attached: {}",
+        fixture.out.text()
+    );
+    assert!(!snapshot_has_log, "LOG must not enter the App Snapshot");
+    assert!(!app_saw_log, "LOG must not reach the app as a stream");
+
+    must(host.stop().await, "stop host");
+}
+
+/// Undecodable records are skipped, reported once on stderr within the rate limit, and capture
+/// continues with the next record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn logs_mode_skips_decode_errors_and_rate_limits_stderr() {
+    let (discovery, beacon_target) = discovery();
+    let _stub = stub_with_logs(
+        beacon_target,
+        TOKEN,
+        vec![
+            ScriptLogBatch::new(
+                0,
+                vec![
+                    malformed_frame(),
+                    info_frame(1_234_567, 42),
+                    malformed_frame(),
+                    warn_frame(2_000_000, 7),
+                ],
+            )
+            .with_seq(1),
+        ],
+    );
+    let (_dir, store) = store_with(Some(DeviceId::new(DEVICE)), TOKEN);
+    let fixture = capture_fixture();
+    let host = start_host_with(discovery, store, Some(Arc::clone(&fixture.capture))).await;
+
+    assert!(
+        wait_until(Duration::from_secs(10), || fixture.out.contains(WARN_LINE)).await,
+        "capture did not continue past a bad record: {}\nstderr: {}",
+        fixture.out.text(),
+        fixture.err.text()
+    );
+    assert_eq!(
+        fixture.out.lines(),
+        vec![String::from(INFO_LINE), String::from(WARN_LINE)],
+        "bad records produce no stdout line"
+    );
+    let diagnostics = fixture.err.text();
+    assert!(
+        diagnostics.contains("log decode error"),
+        "stderr reports the decode error"
+    );
+    assert!(diagnostics.contains("record skipped"), "the skip is explicit");
+    assert_eq!(
+        diagnostics
+            .lines()
+            .filter(|line| line.contains("log decode error"))
+            .count(),
+        1,
+        "immediate decode errors are rate-limited to one stderr line"
+    );
+    assert!(!diagnostics.contains(INFO_LINE), "decoded lines stay off stderr");
 
     must(host.stop().await, "stop host");
 }

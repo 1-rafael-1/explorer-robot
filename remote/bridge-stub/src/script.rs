@@ -148,6 +148,8 @@ pub struct Traffic {
     pub event_retry: RetryPolicy,
     /// Per-command ACK statuses; unlisted commands are acknowledged `OK`.
     pub command_acks: Vec<(Command, Status)>,
+    /// Verbatim `LOG` batches for a `Stream::Log` rate; empty keeps the generated marker sample.
+    pub log_batches: Vec<ScriptLogBatch>,
 }
 
 impl Traffic {
@@ -170,6 +172,7 @@ impl Traffic {
             event_delay_ms: 0,
             event_retry: RetryPolicy::EVENT,
             command_acks: Vec::new(),
+            log_batches: Vec::new(),
         }
     }
 
@@ -190,6 +193,39 @@ pub struct StreamRate {
     pub stream: Stream,
     /// The rate in centihertz, the Requested Rate vocabulary; zero disables the stream.
     pub rate_chz: u16,
+}
+
+/// One verbatim `LOG` batch scripted for the `Stream::Log` rate.
+///
+/// The frames are complete defmt records encoded verbatim into the batch payload. An explicit
+/// `seq` scripts a sequence jump for gap tests; `None` continues the stream sequence from one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptLogBatch {
+    /// The batch's dropped Firmware Log count.
+    pub dropped: u16,
+    /// Complete defmt frame bytes, in wire order.
+    pub frames: Vec<Vec<u8>>,
+    /// An explicit stream sequence, or `None` to use the next consecutive sequence.
+    pub seq: Option<u16>,
+}
+
+impl ScriptLogBatch {
+    /// Builds a batch with the next consecutive stream sequence.
+    #[must_use]
+    pub const fn new(dropped: u16, frames: Vec<Vec<u8>>) -> Self {
+        Self {
+            dropped,
+            frames,
+            seq: None,
+        }
+    }
+
+    /// Pins this batch to an explicit stream sequence (for gap scripts).
+    #[must_use]
+    pub const fn with_seq(mut self, seq: u16) -> Self {
+        self.seq = Some(seq);
+        self
+    }
 }
 
 /// One scripted event, with owned detail fields.

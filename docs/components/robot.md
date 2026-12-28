@@ -181,6 +181,15 @@ changed. Either way the last line is the invariant:
 The firmware binary is
 `target/thumbv8m.main-none-eabihf/release/explorer-robot`.
 
+The logging features are orthogonal and must build and lint independently:
+
+```sh
+cargo check -p explorer-robot --target thumbv8m.main-none-eabihf
+cargo check -p explorer-robot --target thumbv8m.main-none-eabihf --features telemetry_logs
+cargo check -p explorer-robot --target thumbv8m.main-none-eabihf --features remote_logging
+cargo check -p explorer-robot --target thumbv8m.main-none-eabihf --features telemetry_logs,remote_logging
+```
+
 ### Formatting
 
 ```sh
@@ -230,6 +239,7 @@ cargo test -p link-core --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p claim-slot --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p indicator-led --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p link-state --features std --target x86_64-unknown-linux-gnu --tests
+cargo test -p log-ring --features std --target x86_64-unknown-linux-gnu --tests
 ```
 
 Expected, once per test binary:
@@ -263,9 +273,9 @@ uses SWD at 16 MHz (`--speed 16000` kHz).
 
 ### RTT and `defmt` logging
 
-The firmware logs through `defmt` over RTT (`defmt-rtt` is linked from
-`src/main.rs`). The default filter is `DEFMT_LOG=info` from
-`.cargo/config.toml`; override it in the environment:
+The firmware logs through `defmt`. By default (and with `telemetry_logs` alone)
+it uses `defmt-rtt`, linked from `src/main.rs`. The default filter is
+`DEFMT_LOG=info` from `.cargo/config.toml`; override it in the environment:
 
 ```sh
 DEFMT_LOG=debug cargo run -p explorer-robot --release
@@ -274,12 +284,46 @@ DEFMT_LOG=debug cargo run -p explorer-robot --release
 Because the log stream is RTT, `probe-rs` must stay attached; closing it stops
 the output. **Bench-required.**
 
+#### Logging feature matrix
+
+`remote_logging` is orthogonal to `telemetry_logs`: it does not imply it, and
+`telemetry_logs` itself does not select a logger. A `remote_logging` build
+replaces `defmt-rtt` with the Link-backed global logger and links **no RTT log
+sink** (no RTT tee):
+
+| Build features | Global logger | Streamed log content |
+| --- | --- | --- |
+| default | `defmt-rtt` | default log sites over RTT |
+| `telemetry_logs` | `defmt-rtt` | telemetry log sites over RTT |
+| `remote_logging` | Link-backed | default log sites over the `LOG` Stream |
+| `telemetry_logs,remote_logging` | Link-backed | telemetry log sites over the `LOG` Stream |
+
+The Link-backed logger encodes each defmt frame into 512-byte staging and
+commits complete frames to an 8 KiB drop-oldest ring; an oversize frame is
+dropped whole and counted. The 10 Hz Link Task drains at most one 1 KiB batch
+per tick, only while `LOG` is requested and the previous batch has emitted.
+`LOG`'s baseline rate is 0, so a build without a Log Capture stays quiet. In a
+`remote_logging` build `probe-rs` sees no log output, and a panic goes to the
+log ring and can be lost if the Link is down. See
+[ADR-0070](../adr/0070-firmware-logs-over-the-link.md).
+
+New logging points are ordinary `#[cfg(feature = "telemetry_logs")] info!` calls
+with no new message type; existing `info!` sites and the drive-core trace are
+unchanged and follow whichever global logger the feature combination selects.
+
 Some bring-up diagnostics are compiled only with the `telemetry_logs` feature:
 the boot reset cause, the LiDAR power/UART-up lines, and the room-scan intent.
 Use `--features telemetry_logs` when bench-testing those:
 
 ```sh
 cargo run -p explorer-robot --release --features telemetry_logs
+```
+
+To stream the telemetry set over the Link instead of RTT, add
+`remote_logging` (no probe tether needed once flashed):
+
+```sh
+cargo build -p explorer-robot --release --features telemetry_logs,remote_logging
 ```
 
 Turns Test also carries the telemetry-gated DMP lifecycle A/B. The baseline

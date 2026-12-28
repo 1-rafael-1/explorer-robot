@@ -27,8 +27,8 @@ use link_protocol::{
         command::{AckPayload, CatalogueEntry, GetCatalogue, StatusSnapshot, encode_catalogue_page},
         event::EVENT_PAYLOAD_MAX,
         stream::{
-            Activity, ActivityStage, Calibration, CalibrationStatus, LIDAR_SLOTS, LidarCloud, Log, Motion, Perception,
-            Power,
+            Activity, ActivityStage, Calibration, CalibrationStatus, LIDAR_SLOTS, LOG_PAYLOAD_MAX, LidarCloud, Log,
+            Motion, Perception, Power, encode_log_batch,
         },
     },
 };
@@ -396,8 +396,10 @@ struct TrafficState {
     events: std::vec::IntoIter<ScriptEvent>,
     /// The event in flight, with its encoded payload.
     pending: Option<PendingEvent>,
-    /// The retransmission tracker for the event in flight.
+    /// The event retransmission tracker for the event in flight.
     tracker: AckTracker,
+    /// The next scripted `LOG` batch index.
+    log_batch_index: usize,
 }
 
 impl TrafficState {
@@ -413,6 +415,7 @@ impl TrafficState {
             events: scenario.traffic.events.clone().into_iter(),
             pending: None,
             tracker: AckTracker::new(scenario.traffic.event_retry),
+            log_batch_index: 0,
         }
     }
 }
@@ -478,6 +481,41 @@ fn send_due_streams(stream: &mut TcpStream, scenario: &Scenario, state: &mut Tra
         }
         let slot = rate.stream.index();
         if now < state.next_due[slot] {
+            continue;
+        }
+        if rate.stream == Stream::Log && !scenario.traffic.log_batches.is_empty() {
+            let Some(batch) = scenario.traffic.log_batches.get(state.log_batch_index) else {
+                state.next_due[slot] = u64::MAX;
+                continue;
+            };
+            let seq = if let Some(seq) = batch.seq {
+                state.stream_seq[slot] = seq;
+                seq
+            } else {
+                let seq = state.stream_seq[slot].wrapping_add(1);
+                state.stream_seq[slot] = seq;
+                seq
+            };
+            let mut payload = [0u8; LOG_PAYLOAD_MAX];
+            let Ok(len) = encode_log_batch(batch.dropped, batch.frames.iter().map(Vec::as_slice), &mut payload) else {
+                state.log_batch_index += 1;
+                state.next_due[slot] = now + stream_period_ms(rate.rate_chz);
+                continue;
+            };
+            send_frame(
+                stream,
+                Class::Stream,
+                LinkFlags::default(),
+                rate.stream.wire_id(),
+                seq,
+                &payload[..len],
+            );
+            state.log_batch_index += 1;
+            state.next_due[slot] = if state.log_batch_index >= scenario.traffic.log_batches.len() {
+                u64::MAX
+            } else {
+                now + stream_period_ms(rate.rate_chz)
+            };
             continue;
         }
         let seq = state.stream_seq[slot].wrapping_add(1);

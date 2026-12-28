@@ -46,12 +46,16 @@ use tokio::{
 
 use crate::{
     handshake::{self, AUTH_DEADLINE, HandshakeError},
+    log_capture::{LogCapture, NO_LOG_WARNING},
     relay::{OutboundCommand, Relay},
     schema::{BuildIdentity, BuildVersion, Catalogue, CatalogueProcedure},
 };
 
 /// The baseline Requested Rate, in centi-Hz, for an idle robot's motion and activity streams.
 pub const BASELINE_RATE_CHZ: u16 = 100;
+
+/// The Requested Rate for the `LOG` Stream in Log Capture (10 Hz).
+pub const LOG_RATE_CHZ: u16 = 1_000;
 
 /// The Requested Rate for the 720-byte `LIDAR_CLOUD`, in centi-Hz (5 Hz).
 ///
@@ -268,6 +272,10 @@ pub struct LinkConfig {
     pub stall_cap: Duration,
     /// The fractional reconnect jitter.
     pub jitter: f64,
+    /// Whether `HELLO` requests `LOG` at [`LOG_RATE_CHZ`] (Log Capture mode).
+    pub request_log: bool,
+    /// How long a Session may go without Firmware Logs before warning on stderr.
+    pub no_log_warning: Duration,
 }
 
 impl LinkConfig {
@@ -299,6 +307,8 @@ impl LinkConfig {
             stall: STALL,
             stall_cap: STALL_CAP,
             jitter: JITTER_FRACTION,
+            request_log: false,
+            no_log_warning: NO_LOG_WARNING,
         }
     }
 }
@@ -349,13 +359,34 @@ pub struct Link {
     config: LinkConfig,
     /// The shared relay the adapter feeds.
     relay: Arc<Mutex<Relay>>,
+    /// The Log Capture sink when the link is running in Log Capture mode.
+    capture: Option<Arc<Mutex<LogCapture>>>,
 }
 
 impl Link {
     /// Builds a link over `relay`.
     #[must_use]
     pub const fn new(config: LinkConfig, relay: Arc<Mutex<Relay>>) -> Self {
-        Self { config, relay }
+        Self {
+            config,
+            relay,
+            capture: None,
+        }
+    }
+
+    /// Builds a Log Capture link: it requests `LOG` at 10 Hz and routes `LOG` batches to `capture`.
+    #[must_use]
+    pub const fn with_log_capture(
+        mut config: LinkConfig,
+        relay: Arc<Mutex<Relay>>,
+        capture: Arc<Mutex<LogCapture>>,
+    ) -> Self {
+        config.request_log = true;
+        Self {
+            config,
+            relay,
+            capture: Some(capture),
+        }
     }
 
     /// Returns the configuration the link will use.
@@ -510,7 +541,7 @@ impl Link {
         }
         Self::publish(states, LinkState::Connected { boot_id });
 
-        let mut session = Session::new(conn, started, &self.config);
+        let mut session = Session::new(conn, started, &self.config, self.capture.clone());
         session.admit(deferred, &self.relay);
         session.run(&self.relay, &self.config, stop, states, boot_id).await
     }
@@ -595,11 +626,14 @@ enum HelloOutcome {
 
 /// Encodes the `HELLO`: the process epoch, no capabilities and the baseline stream rates.
 fn hello_payload(config: &LinkConfig, out: &mut [u8]) -> Option<usize> {
-    let rates = [
+    let mut rates = vec![
         RateEntry::enabled(Stream::Motion.wire_id(), BASELINE_RATE_CHZ),
         RateEntry::enabled(Stream::Activity.wire_id(), BASELINE_RATE_CHZ),
         RateEntry::enabled(Stream::LidarCloud.wire_id(), LIDAR_RATE_CHZ),
     ];
+    if config.request_log {
+        rates.push(RateEntry::enabled(Stream::Log.wire_id(), LOG_RATE_CHZ));
+    }
     encode_hello(
         PROTOCOL_MAJOR,
         PROTOCOL_MINOR,
@@ -820,12 +854,21 @@ struct Session {
     catalogue_entries: Vec<CatalogueProcedure>,
     /// The next catalogue page to request.
     catalogue_next_page: u8,
+    /// The Log Capture sink when this Session belongs to Log Capture mode.
+    capture: Option<Arc<Mutex<LogCapture>>>,
+    /// Whether the Session's Log Capture has either seen a `LOG` batch or warned.
+    log_warning_resolved: bool,
+    /// When the no-log warning fires if no `LOG` batch arrived.
+    log_warn_at: Instant,
 }
 
 impl Session {
     /// Starts a Session at `now`.
-    fn new(conn: Conn, started: Instant, config: &LinkConfig) -> Self {
+    fn new(conn: Conn, started: Instant, config: &LinkConfig, capture: Option<Arc<Mutex<LogCapture>>>) -> Self {
         let now = Instant::now();
+        if let Some(capture) = &capture {
+            lock_capture(capture).reset_session();
+        }
         Self {
             conn,
             started,
@@ -843,6 +886,9 @@ impl Session {
             catalogue_total: None,
             catalogue_entries: Vec::new(),
             catalogue_next_page: 0,
+            capture,
+            log_warning_resolved: false,
+            log_warn_at: now + config.no_log_warning,
         }
     }
 
@@ -938,6 +984,8 @@ impl Session {
             self.next_tick = now + config.tick_interval;
         }
 
+        self.check_log_warning(now, config);
+
         if let Some(pending) = &self.pending_query
             && now.duration_since(pending.sent_at) >= config.query_timeout
         {
@@ -948,12 +996,32 @@ impl Session {
         self.poll_commands(relay, now_ms);
 
         if now >= self.next_ping {
-            if lock(relay).wants_ping() {
+            // Log Capture is a headless Session owner: PING keeps it alive without an app.
+            if self.capture.is_some() || lock(relay).wants_ping() {
                 let seq = self.conn.next_control_seq();
                 self.conn
                     .queue_frame(Class::Control, LinkFlags::default(), Control::Ping.wire_id(), seq, &[]);
             }
             self.next_ping = now + config.ping_interval;
+        }
+    }
+
+    /// Warns once on stderr when a live capture Session sees no `LOG` batch, keeping it open.
+    fn check_log_warning(&mut self, now: Instant, config: &LinkConfig) {
+        if self.log_warning_resolved {
+            return;
+        }
+        let Some(capture) = self.capture.clone() else {
+            return;
+        };
+        let mut guard = lock_capture(&capture);
+        if guard.received_any() {
+            drop(guard);
+            self.log_warning_resolved = true;
+        } else if now >= self.log_warn_at {
+            guard.warn_no_logs(config.no_log_warning);
+            drop(guard);
+            self.log_warning_resolved = true;
         }
     }
 
@@ -1091,6 +1159,9 @@ impl Session {
         if self.bring_up_active {
             wake = wake.min(self.bring_up_deadline);
         }
+        if self.capture.is_some() && !self.log_warning_resolved {
+            wake = wake.min(self.log_warn_at);
+        }
         wake
     }
 
@@ -1100,15 +1171,15 @@ impl Session {
             self.last_robot_frame = Instant::now();
         }
         match frame.class {
-            Class::Stream => Self::handle_stream(frame, relay, now_ms),
+            Class::Stream => Self::handle_stream(frame, relay, self.capture.as_ref(), now_ms),
             Class::Event => self.handle_event(frame, relay, now_ms),
             Class::Command => self.handle_command(frame, relay, now_ms),
             Class::Control => Self::handle_control(frame),
         }
     }
 
-    /// Feeds one stream sample into the relay's latest-wins slot.
-    fn handle_stream(frame: &RawFrame, relay: &Mutex<Relay>, now_ms: u64) {
+    /// Feeds one stream sample into the relay's latest-wins slot, or into Log Capture for `LOG`.
+    fn handle_stream(frame: &RawFrame, relay: &Mutex<Relay>, capture: Option<&Arc<Mutex<LogCapture>>>, now_ms: u64) {
         if BridgeStream::from_wire(frame.id) == Some(BridgeStream::Status) {
             if let Ok(status) = BridgeStatus::decode(&frame.payload) {
                 lock(relay).on_bridge_status(&status, now_ms);
@@ -1127,11 +1198,19 @@ impl Session {
             return;
         };
         let Ok(sample) = decode_stream(stream, &frame.payload) else {
+            if stream == Stream::Log
+                && let Some(capture) = capture
+            {
+                lock_capture(capture).on_invalid_batch(frame.seq, "malformed LOG batch");
+            }
             return;
         };
-        // ADR-0070: Firmware Logs never enter the Relay's stream slots or App Snapshot. The
-        // Log Capture sink is added by the daemon capture path.
-        if matches!(sample, StreamSample::Log(_)) {
+        // ADR-0070: Firmware Logs go to Log Capture and never enter the Relay's stream slots or
+        // App Snapshot.
+        if let StreamSample::Log(log) = sample {
+            if let Some(capture) = capture {
+                lock_capture(capture).on_batch(frame.seq, &log);
+            }
             return;
         }
         let mut guard = lock(relay);
@@ -1284,6 +1363,11 @@ fn lock(relay: &Mutex<Relay>) -> MutexGuard<'_, Relay> {
     relay.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Locks the Log Capture sink, recovering a guard if another thread panicked while holding it.
+fn lock_capture(capture: &Arc<Mutex<LogCapture>>) -> MutexGuard<'_, LogCapture> {
+    capture.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Sleeps for `delay`, returning `false` when the adapter is cancelled first.
 async fn sleep_or_stop(delay: Duration, stop: &mut watch::Receiver<bool>) -> bool {
     tokio::select! {
@@ -1310,14 +1394,18 @@ fn random_u16() -> u16 {
 mod tests {
     //! The link's pure encoders, proven without a Bridge.
 
-    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+    use std::{
+        net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+        time::Duration,
+    };
 
     use link_protocol::{
         BridgeStream, Caps, Class, Flags as LinkFlags, Hello, MAX_PC_TO_ROBOT_FRAME, PayloadCodec, RateEntry, Stream,
     };
 
     use super::{
-        BASELINE_RATE_CHZ, LIDAR_RATE_CHZ, LinkConfig, RawFrame, Session, hello_payload, is_bridge_telemetry, lock,
+        BASELINE_RATE_CHZ, LIDAR_RATE_CHZ, LOG_RATE_CHZ, LinkConfig, NO_LOG_WARNING, RawFrame, Session, hello_payload,
+        is_bridge_telemetry, lock,
     };
 
     /// Extracts a value, failing the test rather than unwrapping (the workspace denies `unwrap`).
@@ -1355,6 +1443,35 @@ mod tests {
             entries.get(2),
             Some(&RateEntry::enabled(Stream::LidarCloud.wire_id(), LIDAR_RATE_CHZ))
         );
+        assert_eq!(entries.len(), 3, "default mode never requests LOG");
+    }
+
+    /// Log Capture adds LOG at 1000 centi-Hz (10 Hz) to the HELLO rates.
+    #[test]
+    fn log_capture_requests_log_at_1000_chz() {
+        let endpoint = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9_000));
+        let mut config = LinkConfig::with_epoch(endpoint, b"token".to_vec(), 0xDEAD_BEEF);
+        config.request_log = true;
+        assert_eq!(LOG_RATE_CHZ, 1_000);
+        let mut payload = [0u8; MAX_PC_TO_ROBOT_FRAME];
+        let length = must(hello_payload(&config, &mut payload), "the HELLO encodes");
+        let hello = must(Hello::decode(&payload[..length]).ok(), "the HELLO decodes");
+        let entries: Vec<RateEntry> = hello.entries().collect();
+        assert_eq!(entries.len(), 4, "Log Capture adds the LOG stream request");
+        assert_eq!(
+            entries.get(3),
+            Some(&RateEntry::enabled(Stream::Log.wire_id(), LOG_RATE_CHZ))
+        );
+    }
+
+    /// The no-log warning timeout defaults to ADR-0070's 5 s.
+    #[test]
+    fn the_no_log_warning_default_is_five_seconds() {
+        assert_eq!(NO_LOG_WARNING, Duration::from_secs(5));
+        let endpoint = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9_000));
+        let config = LinkConfig::with_epoch(endpoint, b"token".to_vec(), 1);
+        assert_eq!(config.no_log_warning, Duration::from_secs(5));
+        assert!(!config.request_log, "default mode does not request LOG");
     }
 
     /// Bridge telemetry must not refresh the robot's stall timer.
@@ -1423,7 +1540,7 @@ mod tests {
         let _ = relay.poll(app, 0);
         let relay = Mutex::new(relay);
 
-        Session::handle_stream(&frame, &relay, 10);
+        Session::handle_stream(&frame, &relay, None, 10);
 
         let snapshot = lock(&relay).snapshot(app, 20);
         let Some(snapshot) = snapshot else {
@@ -1465,7 +1582,7 @@ mod tests {
         let _ = relay.poll(app, 0);
         let relay = Mutex::new(relay);
 
-        Session::handle_stream(&frame, &relay, 10);
+        Session::handle_stream(&frame, &relay, None, 10);
 
         let snapshot = lock(&relay).snapshot(app, 20);
         let Some(snapshot) = snapshot else {

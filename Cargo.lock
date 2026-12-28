@@ -776,6 +776,7 @@ dependencies = [
  "link-core",
  "link-protocol",
  "link-state",
+ "log-ring",
  "micromath",
  "motor-cal",
  "motor-inrush-guard",

@@ -19,7 +19,7 @@ use link_protocol::{
 use crate::{
     identity::{Flags, Name},
     preamble::DenyReason,
-    script::{BeaconScript, Deny, IdentityMode, Scenario, ScriptEvent, StreamRate},
+    script::{BeaconScript, Deny, IdentityMode, Scenario, ScriptEvent, ScriptLogBatch, StreamRate},
     serve::Stub,
 };
 
@@ -40,11 +40,12 @@ options:
   --deny <reason>          deny every connection: unauthorized, busy, setup_mode or version
   --retry-ms <ms>          the deny's retry hint
   --stream <name>:<chz>    script a stream at a rate; repeatable
+  --log-batch <dropped>:<hex[,hex]>  script a verbatim LOG batch; repeatable
   --event <name>           script an event; repeatable
   --identity <mode>        the build identity: clean, dirty or unknown; default clean
   --info-interval <ms>     the BRIDGE_INFO repeat interval; default 10000
 
-streams: power motion activity perception lidar_cloud calibration
+streams: power motion activity perception lidar_cloud calibration log
 events:  obstacle floor_drop procedure_completed drive_distance_completed
          rotate_completed calibration_loaded event_overflow
 ";
@@ -85,6 +86,8 @@ pub struct Options {
     pub streams: Vec<StreamRate>,
     /// The scripted events, by name.
     pub events: Vec<ScriptEvent>,
+    /// Verbatim `LOG` batches for a `Stream::Log` rate.
+    pub log_batches: Vec<ScriptLogBatch>,
     /// The fixed build identity the Bridge and the simulated robot present.
     pub identity: IdentityMode,
     /// The `BRIDGE_INFO` repeat interval in milliseconds.
@@ -107,6 +110,7 @@ pub fn bench_defaults() -> Options {
         deny_retry_ms: None,
         streams: Vec::new(),
         events: Vec::new(),
+        log_batches: Vec::new(),
         identity: IdentityMode::Clean,
         info_interval_ms: 10_000,
     }
@@ -152,6 +156,11 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             }
             "--event" => {
                 options.events.push(parse_event(value(args, &mut index, flag)?)?);
+            }
+            "--log-batch" => {
+                options
+                    .log_batches
+                    .push(parse_log_batch(value(args, &mut index, flag)?)?);
             }
             "--identity" => {
                 options.identity = parse_identity(value(args, &mut index, flag)?)?;
@@ -212,6 +221,7 @@ pub fn scenario(options: &Options) -> Result<Scenario, String> {
         scenario.traffic.streams.clone_from(&options.streams);
     }
     scenario.traffic.events.clone_from(&options.events);
+    scenario.traffic.log_batches.clone_from(&options.log_batches);
     scenario.build_identity = options.identity;
     scenario.info_interval_ms = options.info_interval_ms;
     Ok(scenario)
@@ -242,27 +252,32 @@ fn value<'a>(args: &'a [String], index: &mut usize, flag: &str) -> Result<&'a st
     Ok(value.as_str())
 }
 
-/// Parses a hex byte string.
+/// Parses the pairing token as a hex byte string.
 fn parse_hex(text: &str) -> Result<Vec<u8>, String> {
+    parse_hex_bytes(text, "token")
+}
+
+/// Parses `text` as an even-length hex byte string, naming it in errors.
+fn parse_hex_bytes(text: &str, what: &str) -> Result<Vec<u8>, String> {
     if !text.len().is_multiple_of(2) {
-        return Err(format!("the token {text} is not a whole number of bytes"));
+        return Err(format!("the {what} {text} is not a whole number of bytes"));
     }
-    let mut token = Vec::with_capacity(text.len() / 2);
+    let mut bytes = Vec::with_capacity(text.len() / 2);
     for pair in text.as_bytes().chunks(2) {
-        let high = hex_digit(pair[0], text)?;
-        let low = hex_digit(pair[1], text)?;
-        token.push((high << 4) | low);
+        let high = hex_digit(pair[0], text, what)?;
+        let low = hex_digit(pair[1], text, what)?;
+        bytes.push((high << 4) | low);
     }
-    Ok(token)
+    Ok(bytes)
 }
 
 /// Parses one hex digit.
-fn hex_digit(byte: u8, text: &str) -> Result<u8, String> {
+fn hex_digit(byte: u8, text: &str, what: &str) -> Result<u8, String> {
     match byte {
         b'0'..=b'9' => Ok(byte - b'0'),
         b'a'..=b'f' => Ok(byte - b'a' + 10),
         b'A'..=b'F' => Ok(byte - b'A' + 10),
-        _ => Err(format!("the token {text} is not hexadecimal")),
+        _ => Err(format!("the {what} {text} is not hexadecimal")),
     }
 }
 
@@ -325,6 +340,27 @@ fn parse_stream_name(name: &str) -> Result<Stream, String> {
         "log" => Ok(Stream::Log),
         other => Err(format!("unknown stream {other}")),
     }
+}
+
+/// Parses a `dropped:hex[,hex]` verbatim `LOG` batch script.
+fn parse_log_batch(text: &str) -> Result<ScriptLogBatch, String> {
+    let Some((dropped, frames)) = text.split_once(':') else {
+        return Err(format!("--log-batch wants dropped:hex[,hex], got {text}"));
+    };
+    let dropped = parse_number(dropped, "--log-batch")?;
+    let frames = if frames.is_empty() {
+        Vec::new()
+    } else {
+        let mut parsed = Vec::new();
+        for frame in frames.split(',') {
+            if frame.is_empty() {
+                return Err(format!("--log-batch has an empty frame in {text}"));
+            }
+            parsed.push(parse_hex_bytes(frame, "log frame")?);
+        }
+        parsed
+    };
+    Ok(ScriptLogBatch::new(dropped, frames))
 }
 
 /// Parses one event name into its fixed scripted payload.
@@ -440,6 +476,36 @@ mod tests {
         );
         assert!(matches!(options.events[0], ScriptEvent::Obstacle { .. }));
         assert!(parse(&[String::from("--stream"), String::from("motion")]).is_err());
+        Ok(())
+    }
+
+    /// The stream name `log` and verbatim `--log-batch` knob parse.
+    #[test]
+    fn the_log_script_parses() -> Result<(), String> {
+        let options = run(&[
+            "--stream",
+            "log:1000",
+            "--log-batch",
+            "4:0001ff,0203",
+            "--log-batch",
+            "0:",
+        ])?;
+        assert_eq!(
+            options.streams,
+            vec![StreamRate {
+                stream: Stream::Log,
+                rate_chz: 1_000
+            }]
+        );
+        assert_eq!(
+            options.log_batches,
+            vec![
+                ScriptLogBatch::new(4, vec![vec![0x00, 0x01, 0xFF], vec![0x02, 0x03]]),
+                ScriptLogBatch::new(0, Vec::new()),
+            ]
+        );
+        assert!(parse(&[String::from("--log-batch"), String::from("1")]).is_err());
+        assert!(parse(&[String::from("--log-batch"), String::from("1:0g")]).is_err());
         Ok(())
     }
 
