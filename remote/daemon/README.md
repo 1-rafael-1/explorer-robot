@@ -55,7 +55,8 @@ The printed URL is the address actually bound: `--port` is honoured as given and
 the default **8765** falls back to an ephemeral port when it is taken. Pairing is
 unchanged — there is deliberately no token flag, and the token is entered in the
 app and kept in the config store described below. The process opens no robot
-Session until an app connects, so leaving it running is cheap.
+Session until an app connects (or for the whole process with `--logs <ELF>`), so
+leaving it running is cheap.
 
 ## Running as a user service
 
@@ -137,11 +138,48 @@ cargo run -p remote-daemon --
 | `--assets <PATH>` | serve the SPA from disk instead of the embedded copy |
 | `--serve-tests` | serve the browser bench suite under `tests/` (never a production surface) |
 | `--config <PATH>` | use this `config.toml` instead of the per-user default |
+| `--logs <ELF>` | decode Firmware Logs from the matching firmware ELF; runs Log Capture headlessly |
 | `--verbose` | trace discovery and Session changes to stderr |
 
 There is deliberately **no token flag**: a pairing secret is never accepted on the command
 line, so it cannot land in shell history, process listings or screenshots. The config store is
 the only token source.
+
+## Capturing Firmware Logs (`--logs <ELF>`)
+
+`--logs <ELF>` puts the daemon in **Log Capture** mode. It is one path-valued
+flag and requires the matching firmware ELF; there is no auto-search, no separate
+`--elf` flag and no token flag. Missing, unreadable, non-ELF or `.defmt`-less input
+fails fast with a clear stderr message.
+
+The daemon loads the ELF's defmt table, wants and holds a robot Session without an
+app, and requests `LOG` at 10 Hz (1000 centi-Hz) in `HELLO`. The robot drains at
+most one 1 KiB batch per 10 Hz tick, emits a published batch once (unchanged
+batches are not re-heartbeated), and accumulates logs in its 8 KiB ring while a
+batch is pending or throttled. The app server still runs and the app may attach
+concurrently; `LOG` frames go only to Log Capture and never enter the Relay's
+stream slots, App Snapshot or App Boundary.
+
+Output is split by stream:
+
+- **stdout** — one decoded Firmware Log per line, line-flushed, plus the fixed loss
+  markers `!! firmware-logs dropped: N` and `!! log batch gap: seq A -> B`.
+- **stderr** — daemon diagnostics, `--verbose` traces, rate-limited decode errors
+  (a bad record is skipped and capture continues) and the 5 s no-log warning.
+  The warning keeps the Session alive.
+
+```sh
+# from remote/
+cargo run -p remote-daemon -- --logs ../path/to/explorer-robot > firmware.log
+```
+
+The Bridge allows one authenticated client, so a running daemon (for example the
+systemd user unit below) must be stopped or given `--logs` for a capture to
+connect; a second daemon is refused with `busy` (on the same PC, a second daemon also
+cannot bind the Discovery Beacon UDP port 9001). The
+[assembled-robot runbook](../../docs/operate.md#7-capture-firmware-logs-over-the-link-untethered)
+walks through building and flashing the matching firmware, keeping its ELF, stopping
+the unit, running the capture and reading the loss markers.
 
 ## The config store
 
@@ -218,7 +256,8 @@ you want to forget them.
 | App HTTP/WebSocket | **8765** on `127.0.0.1`, ephemeral fallback |
 
 The daemon listens for Beacons from process start but opens the robot Session only while at
-least one app connection has authenticated (and through the 5 s post-app grace). Three seconds
+least one app connection has authenticated (and through the 5 s post-app grace), or for the whole
+process when `--logs <ELF>` is given. Three seconds
 without a decoded robot frame is `reconnecting`; reconnect backoff is 500 ms doubling to 8 s
 with ±20% jitter. A robot Boot Id change clears robot-derived retained state and voids in-flight
 commands; the Bridge status survives it.

@@ -79,7 +79,7 @@ tick in the documented lock order: the power accessor first, then
 boot, LiDAR and rangefinder leaves. No lock is held across an await. It maps the
 compiled stamp and the retained link snapshot, drops the Bridge identity when it
 is absent or stale, and reads the link-protocol version from the compiled
-constants (`2.3`).
+constants (`2.4`).
 
 **The `BootInfo` leaf.** `system/state/boot.rs` reads the `POWMAN` reset-cause
 flags once at startup into a compact flag bag (power-on, brown-out, glitch,
@@ -161,7 +161,8 @@ probe-rs --version                             # separate install, not pinned he
 
 These are the robot commands from the `robot` job in
 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml); the workflow also
-runs an `--all-features` clippy pass and builds the crate examples.
+runs the feature-combination clippy and release-build gates, an `--all-features`
+clippy pass and builds the crate examples.
 
 ### Build
 
@@ -173,13 +174,23 @@ A cold cache compiles the whole workspace; a warm cache compiles only what
 changed. Either way the last line is the invariant:
 
 ```text
-   Compiling link-protocol v2.3.0 (...)
+   Compiling link-protocol v2.4.0 (...)
    Compiling link-core v0.1.0 (...)
     Finished `release` profile [optimized + debuginfo] target(s) in 0.61s
 ```
 
 The firmware binary is
 `target/thumbv8m.main-none-eabihf/release/explorer-robot`.
+
+The logging features are orthogonal and must build and lint independently. The
+workspace release build above covers the default build; CI gates the three
+non-default combinations at release:
+
+```sh
+cargo build -p explorer-robot --release --target thumbv8m.main-none-eabihf --features telemetry_logs
+cargo build -p explorer-robot --release --target thumbv8m.main-none-eabihf --features remote_logging
+cargo build -p explorer-robot --release --target thumbv8m.main-none-eabihf --features telemetry_logs,remote_logging
+```
 
 ### Formatting
 
@@ -194,6 +205,10 @@ files and exits non-zero.
 
 ```sh
 cargo clippy --workspace --target thumbv8m.main-none-eabihf --no-deps -- -D warnings
+cargo clippy --workspace --target thumbv8m.main-none-eabihf --all-features --no-deps -- -D warnings
+cargo clippy -p explorer-robot --target thumbv8m.main-none-eabihf --features telemetry_logs --no-deps -- -D warnings
+cargo clippy -p explorer-robot --target thumbv8m.main-none-eabihf --features remote_logging --no-deps -- -D warnings
+cargo clippy -p explorer-robot --target thumbv8m.main-none-eabihf --features telemetry_logs,remote_logging --no-deps -- -D warnings
 ```
 
 Expected: `Checking`/`Compiling` lines for the workspace crates, then:
@@ -202,7 +217,9 @@ Expected: `Checking`/`Compiling` lines for the workspace crates, then:
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.15s
 ```
 
-There are no warnings; `-D warnings` promotes any to an error.
+There are no warnings; `-D warnings` promotes any to an error. The
+`--all-features` pass covers the bench features together with both logging
+features; the three per-package passes prove the orthogonal logging combinations.
 
 ### Host tests
 
@@ -225,11 +242,13 @@ cargo test -p drive-geometry --features std --target x86_64-unknown-linux-gnu --
 cargo test -p drive-core --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p rangefinder --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p vl53l1x --features std --target x86_64-unknown-linux-gnu --tests
+cargo test -p log-batch --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p link-protocol --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p link-core --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p claim-slot --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p indicator-led --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p link-state --features std --target x86_64-unknown-linux-gnu --tests
+cargo test -p log-ring --features std --target x86_64-unknown-linux-gnu --tests
 ```
 
 Expected, once per test binary:
@@ -263,9 +282,9 @@ uses SWD at 16 MHz (`--speed 16000` kHz).
 
 ### RTT and `defmt` logging
 
-The firmware logs through `defmt` over RTT (`defmt-rtt` is linked from
-`src/main.rs`). The default filter is `DEFMT_LOG=info` from
-`.cargo/config.toml`; override it in the environment:
+The firmware logs through `defmt`. By default (and with `telemetry_logs` alone)
+it uses `defmt-rtt`, linked from `src/main.rs`. The default filter is
+`DEFMT_LOG=info` from `.cargo/config.toml`; override it in the environment:
 
 ```sh
 DEFMT_LOG=debug cargo run -p explorer-robot --release
@@ -274,6 +293,36 @@ DEFMT_LOG=debug cargo run -p explorer-robot --release
 Because the log stream is RTT, `probe-rs` must stay attached; closing it stops
 the output. **Bench-required.**
 
+#### Logging feature matrix
+
+`remote_logging` is orthogonal to `telemetry_logs`: it does not imply it, and
+`telemetry_logs` itself does not select a logger. A `remote_logging` build
+replaces `defmt-rtt` with the Link-backed global logger and links **no RTT log
+sink** (no RTT tee):
+
+| Build features | Global logger | Streamed log content |
+| --- | --- | --- |
+| default | `defmt-rtt` | default log sites over RTT |
+| `telemetry_logs` | `defmt-rtt` | Firmware Log sites over RTT |
+| `remote_logging` | Link-backed | default log sites over the `LOG` Stream |
+| `telemetry_logs,remote_logging` | Link-backed | Firmware Log sites over the `LOG` Stream |
+
+The Link-backed logger encodes each defmt frame into 512-byte staging and
+commits complete frames to an 8 KiB drop-oldest ring; an oversize frame is
+dropped whole and counted. The 10 Hz Link Task drains at most one 1 KiB batch
+per tick, only while `LOG` is requested and the previous batch has emitted; a
+published batch is emitted once and unchanged batches are not re-heartbeated.
+`LOG`'s baseline rate is 0, so a build without a Log Capture stays quiet. Loss
+is visible in the daemon's stdout: `!! firmware-logs dropped: N` for ring overflow
+or an oversize record and `!! log batch gap: seq A -> B` for lost batches. In a
+`remote_logging` build `probe-rs` sees no log output, and a panic goes to the
+log ring and can be lost if the Link is down. See
+[ADR-0070](../adr/0070-firmware-logs-over-the-link.md).
+
+New logging points are ordinary `#[cfg(feature = "telemetry_logs")] info!` calls
+with no new message type; existing `info!` sites and the drive-core trace are
+unchanged and follow whichever global logger the feature combination selects.
+
 Some bring-up diagnostics are compiled only with the `telemetry_logs` feature:
 the boot reset cause, the LiDAR power/UART-up lines, and the room-scan intent.
 Use `--features telemetry_logs` when bench-testing those:
@@ -281,6 +330,16 @@ Use `--features telemetry_logs` when bench-testing those:
 ```sh
 cargo run -p explorer-robot --release --features telemetry_logs
 ```
+
+To stream the telemetry set over the Link instead of RTT, add
+`remote_logging` (no probe tether needed once flashed):
+
+```sh
+cargo build -p explorer-robot --release --features telemetry_logs,remote_logging
+```
+
+The full build, ELF-matching and daemon capture recipe is in the
+[assembled-robot runbook: Capture Firmware Logs over the Link](../operate.md#7-capture-firmware-logs-over-the-link-untethered).
 
 Turns Test also carries the telemetry-gated DMP lifecycle A/B. The baseline
 `--features telemetry_logs` build stops and restarts the DMP between turns;

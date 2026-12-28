@@ -151,7 +151,7 @@ cd remote && cargo build --workspace
 Expected output: the crates compile and the run ends with exit 0:
 
 ```text
-   Compiling remote-daemon v0.2.0 (remote/daemon)
+   Compiling remote-daemon v0.2.3 (remote/daemon)
     Finished `dev` profile [unoptimized + debuginfo] target(s) in ...
 ```
 
@@ -222,6 +222,7 @@ Options:
       --assets <PATH>  Serve the SPA from this folder instead of the embedded copy
       --serve-tests    Serve the browser test suite under tests/ (bench only)
       --config <PATH>  Use this config file instead of the per-user default
+      --logs <ELF>     Decode Firmware Logs from the robot using this firmware ELF, writing them to stdout
       --verbose        Trace discovery and Session changes to stderr
   -h, --help           Print help
   -V, --version        Print version
@@ -249,7 +250,21 @@ browser launch was not exercised headlessly.
 | `--assets <PATH>` | serve the SPA from disk instead of the embedded copy |
 | `--serve-tests` | serve the browser bench suite under `tests/`; never a production surface |
 | `--config <PATH>` | use this `config.toml` instead of the per-user default |
+| `--logs <ELF>` | decode Firmware Logs from the matching firmware ELF; requests `LOG` and owns the Session headlessly |
 | `--verbose` | trace discovery and Session changes to stderr |
+
+`--logs <ELF>` is one path-valued flag: missing, unreadable, non-ELF or
+`.defmt`-less input fails fast, decoded Firmware Logs and the two loss markers
+(`!! firmware-logs dropped: N` and `!! log batch gap: seq A -> B`) go to
+line-flushed stdout, and diagnostics, decode errors, `--verbose` traces and the
+5 s no-log warning stay on stderr. The app may still attach, but `LOG` never
+enters the Relay's stream slots or App Snapshot, and the Bridge's single-client
+rule means the systemd user unit or another daemon must be stopped or given the
+flag for a capture to connect. The
+[daemon README](../../remote/daemon/README.md#capturing-firmware-logs---logs-)
+has the flag reference and caveats, and the
+[assembled-robot runbook](../operate.md#7-capture-firmware-logs-over-the-link-untethered)
+has the end-to-end build, flash and capture recipe.
 
 There is deliberately **no token flag**: a pairing secret is never accepted on
 the command line, so it cannot land in shell history, process listings or

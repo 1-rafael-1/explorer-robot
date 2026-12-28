@@ -88,8 +88,9 @@ eight-character short form; the full commit stays in the boot log.
 and answers with the typed `BuildInfo` acknowledgement. `BRIDGE_INFO` is
 unacknowledged, like `BRIDGE_STATUS`: the robot stores the latest copy and the
 daemon coalesces the stream. The robot's `Stream` catalogue stays exactly six
-entries; the Bridge-originated ids live in the separate `BridgeStream` enum, so
-`link-core`'s stream slots and `Stream::COUNT` stay robot-shaped.
+entries at this point; the Bridge-originated ids live in the separate `BridgeStream` enum, so
+`link-core`'s stream slots and `Stream::COUNT` stay robot-shaped. (ADR-0070 later added the
+seventh robot stream `LOG` (`0x0014`); the Bridge ids remain outside `Stream`.)
 
 *The Bridge stream band.*
 

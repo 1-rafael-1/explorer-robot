@@ -7,13 +7,16 @@ use link_protocol::{
     CodecError, EncodeError, StreamSample,
     codec::PayloadCodec,
     decode_stream, encode_stream,
-    ids::ProcedureId,
-    payload::stream::{Activity, ActivityStage, Calibration, CalibrationStatus, LidarCloud, Motion, Perception, Power},
+    ids::{ProcedureId, Stream},
+    payload::stream::{
+        Activity, ActivityStage, Calibration, CalibrationStatus, LOG_RECORD_MAX, LidarCloud, Log, Motion, Perception,
+        Power, encode_log_batch,
+    },
 };
 
 /// Encodes `sample` and decodes it back, asserting the value survives unchanged.
 fn assert_round_trip(sample: &StreamSample<'_>) {
-    let mut buffer = [0u8; LidarCloud::ENCODED_LEN];
+    let mut buffer = [0u8; Log::ENCODED_LEN];
     let Ok(written) = encode_stream(sample, &mut buffer) else {
         return;
     };
@@ -235,6 +238,142 @@ fn calibration_round_trips_statuses() {
     );
 }
 
+/// Encodes a `LOG` batch with the producer helper, or returns `None` on an encode error.
+fn log_bytes(dropped: u16, frames: &[&[u8]]) -> Option<Vec<u8>> {
+    let mut bytes = [0u8; Log::ENCODED_LEN];
+    let len = encode_log_batch(dropped, frames.iter().copied(), &mut bytes).ok()?;
+    Some(bytes[..len].to_vec())
+}
+
+/// A `LOG` batch round-trips its dropped count and opaque frame bytes, and the record iterator
+/// yields each complete frame without its length prefix.
+#[test]
+fn log_batch_round_trips_dropped_and_records() {
+    let Some(bytes) = log_bytes(7, &[b"frame one", &[0x00, 0xFF, 0x80]]) else {
+        return;
+    };
+    let Ok(sample) = decode_stream(Stream::Log, &bytes) else {
+        return;
+    };
+    let StreamSample::Log(log) = sample else {
+        return;
+    };
+    assert_eq!(log.dropped, 7);
+    let records: Vec<&[u8]> = log.records().collect();
+    assert_eq!(
+        records,
+        vec![b"frame one".as_slice(), [0x00, 0xFF, 0x80].as_slice()],
+        "record boundaries survive the round trip and the frame bytes stay opaque"
+    );
+    assert_eq!(log.raw_records()[..2], [9, 0], "the first record length is LE u16");
+    assert_round_trip(&sample);
+}
+
+/// A marker-only batch carries just the dropped count, including the saturating maximum.
+#[test]
+fn log_marker_only_batch_is_just_the_dropped_count() {
+    let Some(bytes) = log_bytes(u16::MAX, &[]) else {
+        return;
+    };
+    assert_eq!(bytes, [0xFF, 0xFF], "marker-only batches are two bytes");
+    let Ok(log) = Log::decode(&bytes) else {
+        return;
+    };
+    assert_eq!(log.dropped, u16::MAX, "the dropped count saturates without wrapping");
+    assert_eq!(
+        Log::marker(12).records().count(),
+        0,
+        "a marker-only batch has no records"
+    );
+    assert_round_trip(&StreamSample::Log(Log::marker(12)));
+}
+
+/// A record at the single-record cap fits the 1024-byte payload exactly.
+#[test]
+fn log_accepts_a_record_at_the_cap() {
+    let frame = vec![0xABu8; LOG_RECORD_MAX];
+    let Some(bytes) = log_bytes(0, &[&frame]) else {
+        return;
+    };
+    assert_eq!(bytes.len(), Log::ENCODED_LEN);
+    let Ok(log) = Log::decode(&bytes) else {
+        return;
+    };
+    assert_eq!(log.records().next(), Some(frame.as_slice()));
+}
+
+/// A validated shared batch wraps infallibly and encodes without changing the wire bytes.
+#[test]
+fn log_from_validated_shared_batch_round_trips() {
+    let Some(bytes) = log_bytes(4, &[b"abc", b"de"]) else {
+        return;
+    };
+    let Ok(batch) = log_batch::Batch::parse(&bytes) else {
+        return;
+    };
+    let log = Log::from_batch(batch);
+    assert_eq!(log.dropped, 4);
+    assert_eq!(
+        log.records().collect::<Vec<_>>(),
+        vec![b"abc".as_slice(), b"de".as_slice()]
+    );
+    let mut encoded = [0u8; Log::ENCODED_LEN];
+    let Ok(written) = log.encode_into(&mut encoded) else {
+        return;
+    };
+    assert_eq!(&encoded[..written], bytes.as_slice());
+}
+
+/// `LOG` decoding rejects every structural violation strictly while frame bytes stay opaque.
+#[test]
+fn log_rejects_malformed_batches() {
+    assert_eq!(Log::decode(&[]), Err(CodecError::Length), "missing header");
+    assert_eq!(Log::decode(&[0]), Err(CodecError::Length), "short header");
+    assert_eq!(
+        Log::decode(&[0, 0, 1]),
+        Err(CodecError::Length),
+        "a trailing prefix byte is truncated"
+    );
+    assert_eq!(
+        Log::decode(&[0, 0, 4, 0, 1, 2]),
+        Err(CodecError::Length),
+        "a truncated record is rejected"
+    );
+    assert_eq!(
+        Log::decode(&[0, 0, 0, 0]),
+        Err(CodecError::Value),
+        "a zero-length record is rejected"
+    );
+    assert_eq!(
+        Log::decode(&[0, 0, 1, 0, b'a', 0]),
+        Err(CodecError::Length),
+        "a trailing byte after a complete record is rejected"
+    );
+    assert_eq!(
+        Log::from_raw(0, &[1]),
+        Err(CodecError::Length),
+        "from_raw maps the shared layout error to the codec vocabulary"
+    );
+    let over_cap = vec![0u8; Log::ENCODED_LEN + 1];
+    assert_eq!(
+        Log::decode(&over_cap),
+        Err(CodecError::Length),
+        "a payload over the 1024-byte cap is rejected"
+    );
+    let oversized = vec![0x11u8; LOG_RECORD_MAX + 1];
+    let mut buffer = [0u8; Log::ENCODED_LEN];
+    assert_eq!(
+        encode_log_batch(0, [b"".as_slice()], &mut buffer),
+        Err(EncodeError::Value),
+        "the encoder rejects a zero-length record"
+    );
+    assert_eq!(
+        encode_log_batch(0, [oversized.as_slice()], &mut buffer),
+        Err(EncodeError::Value),
+        "the encoder rejects an over-cap record"
+    );
+}
+
 /// Every payload rejects a structural length mismatch with `CodecError::Length`.
 #[test]
 fn structural_length_mismatches_are_length_errors() {
@@ -280,14 +419,16 @@ fn encoded_lengths_match_the_catalogue() {
     assert_eq!(Perception::ENCODED_LEN, 1, "PERCEPTION");
     assert_eq!(LidarCloud::ENCODED_LEN, 720, "LIDAR_CLOUD");
     assert_eq!(Calibration::ENCODED_LEN, 4, "CALIBRATION");
+    assert_eq!(Log::ENCODED_LEN, 1024, "LOG");
     assert_eq!(
         Power::ENCODED_LEN
             + Motion::ENCODED_LEN
             + Activity::ENCODED_LEN
             + Perception::ENCODED_LEN
             + LidarCloud::ENCODED_LEN
-            + Calibration::ENCODED_LEN,
-        767,
-        "the v1 payloads sum to 767 bytes"
+            + Calibration::ENCODED_LEN
+            + Log::ENCODED_LEN,
+        1791,
+        "the seven payloads sum to 1791 bytes"
     );
 }

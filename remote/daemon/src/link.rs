@@ -46,12 +46,16 @@ use tokio::{
 
 use crate::{
     handshake::{self, AUTH_DEADLINE, HandshakeError},
+    log_capture::{LogCaptureMode, NO_LOG_WARNING},
     relay::{OutboundCommand, Relay},
     schema::{BuildIdentity, BuildVersion, Catalogue, CatalogueProcedure},
 };
 
 /// The baseline Requested Rate, in centi-Hz, for an idle robot's motion and activity streams.
 pub const BASELINE_RATE_CHZ: u16 = 100;
+
+/// The Requested Rate for the `LOG` Stream in Log Capture (10 Hz).
+pub const LOG_RATE_CHZ: u16 = 1_000;
 
 /// The Requested Rate for the 720-byte `LIDAR_CLOUD`, in centi-Hz (5 Hz).
 ///
@@ -268,6 +272,10 @@ pub struct LinkConfig {
     pub stall_cap: Duration,
     /// The fractional reconnect jitter.
     pub jitter: f64,
+    /// Whether `HELLO` requests `LOG` at [`LOG_RATE_CHZ`] (Log Capture mode).
+    pub request_log: bool,
+    /// How long a Session may go without Firmware Logs before warning on stderr.
+    pub no_log_warning: Duration,
 }
 
 impl LinkConfig {
@@ -299,6 +307,8 @@ impl LinkConfig {
             stall: STALL,
             stall_cap: STALL_CAP,
             jitter: JITTER_FRACTION,
+            request_log: false,
+            no_log_warning: NO_LOG_WARNING,
         }
     }
 }
@@ -349,13 +359,29 @@ pub struct Link {
     config: LinkConfig,
     /// The shared relay the adapter feeds.
     relay: Arc<Mutex<Relay>>,
+    /// The Log Capture mode when the link runs with a capture (or the inert disabled mode).
+    capture: LogCaptureMode,
 }
 
 impl Link {
-    /// Builds a link over `relay`.
+    /// Builds a link over `relay` with Log Capture disabled.
     #[must_use]
     pub const fn new(config: LinkConfig, relay: Arc<Mutex<Relay>>) -> Self {
-        Self { config, relay }
+        Self {
+            config,
+            relay,
+            capture: LogCaptureMode::off(),
+        }
+    }
+
+    /// Builds a link with the given Log Capture mode.
+    ///
+    /// An enabled mode requests `LOG` at 10 Hz and routes `LOG` batches to the capture; the
+    /// disabled mode leaves the link's traffic unchanged.
+    #[must_use]
+    pub const fn with_log_capture(mut config: LinkConfig, relay: Arc<Mutex<Relay>>, capture: LogCaptureMode) -> Self {
+        config.request_log = capture.session_policy().owns_session();
+        Self { config, relay, capture }
     }
 
     /// Returns the configuration the link will use.
@@ -510,7 +536,7 @@ impl Link {
         }
         Self::publish(states, LinkState::Connected { boot_id });
 
-        let mut session = Session::new(conn, started, &self.config);
+        let mut session = Session::new(conn, started, &self.config, self.capture.clone());
         session.admit(deferred, &self.relay);
         session.run(&self.relay, &self.config, stop, states, boot_id).await
     }
@@ -595,11 +621,14 @@ enum HelloOutcome {
 
 /// Encodes the `HELLO`: the process epoch, no capabilities and the baseline stream rates.
 fn hello_payload(config: &LinkConfig, out: &mut [u8]) -> Option<usize> {
-    let rates = [
+    let mut rates = vec![
         RateEntry::enabled(Stream::Motion.wire_id(), BASELINE_RATE_CHZ),
         RateEntry::enabled(Stream::Activity.wire_id(), BASELINE_RATE_CHZ),
         RateEntry::enabled(Stream::LidarCloud.wire_id(), LIDAR_RATE_CHZ),
     ];
+    if config.request_log {
+        rates.push(RateEntry::enabled(Stream::Log.wire_id(), LOG_RATE_CHZ));
+    }
     encode_hello(
         PROTOCOL_MAJOR,
         PROTOCOL_MINOR,
@@ -820,12 +849,15 @@ struct Session {
     catalogue_entries: Vec<CatalogueProcedure>,
     /// The next catalogue page to request.
     catalogue_next_page: u8,
+    /// The Log Capture mode when this Session belongs to Log Capture mode (or is inert).
+    capture: LogCaptureMode,
 }
 
 impl Session {
     /// Starts a Session at `now`.
-    fn new(conn: Conn, started: Instant, config: &LinkConfig) -> Self {
+    fn new(conn: Conn, started: Instant, config: &LinkConfig, capture: LogCaptureMode) -> Self {
         let now = Instant::now();
+        capture.begin_session(now, config.no_log_warning);
         Self {
             conn,
             started,
@@ -843,6 +875,7 @@ impl Session {
             catalogue_total: None,
             catalogue_entries: Vec::new(),
             catalogue_next_page: 0,
+            capture,
         }
     }
 
@@ -938,6 +971,8 @@ impl Session {
             self.next_tick = now + config.tick_interval;
         }
 
+        self.capture.tick_warning(now);
+
         if let Some(pending) = &self.pending_query
             && now.duration_since(pending.sent_at) >= config.query_timeout
         {
@@ -948,7 +983,8 @@ impl Session {
         self.poll_commands(relay, now_ms);
 
         if now >= self.next_ping {
-            if lock(relay).wants_ping() {
+            // Log Capture is a headless Session owner: PING keeps it alive without an app.
+            if self.capture.session_policy().owns_session() || lock(relay).wants_ping() {
                 let seq = self.conn.next_control_seq();
                 self.conn
                     .queue_frame(Class::Control, LinkFlags::default(), Control::Ping.wire_id(), seq, &[]);
@@ -1091,6 +1127,9 @@ impl Session {
         if self.bring_up_active {
             wake = wake.min(self.bring_up_deadline);
         }
+        if let Some(deadline) = self.capture.warning_deadline() {
+            wake = wake.min(deadline);
+        }
         wake
     }
 
@@ -1100,55 +1139,10 @@ impl Session {
             self.last_robot_frame = Instant::now();
         }
         match frame.class {
-            Class::Stream => Self::handle_stream(frame, relay, now_ms),
+            Class::Stream => handle_stream_frame(frame, relay, &self.capture, now_ms),
             Class::Event => self.handle_event(frame, relay, now_ms),
             Class::Command => self.handle_command(frame, relay, now_ms),
             Class::Control => Self::handle_control(frame),
-        }
-    }
-
-    /// Feeds one stream sample into the relay's latest-wins slot.
-    fn handle_stream(frame: &RawFrame, relay: &Mutex<Relay>, now_ms: u64) {
-        if BridgeStream::from_wire(frame.id) == Some(BridgeStream::Status) {
-            if let Ok(status) = BridgeStatus::decode(&frame.payload) {
-                lock(relay).on_bridge_status(&status, now_ms);
-            }
-            return;
-        }
-        if BridgeStream::from_wire(frame.id) == Some(BridgeStream::Info) {
-            // A malformed stamp is ignored and the last good identity is kept. There is no reply
-            // and the Bridge repeats the stamp every 10 s, so a lost frame repairs itself.
-            if let Ok(info) = BuildInfo::decode(&frame.payload) {
-                lock(relay).on_bridge_identity(Some(identity_from_wire(&info)), now_ms);
-            }
-            return;
-        }
-        let Some(stream) = Stream::from_wire(frame.id) else {
-            return;
-        };
-        let Ok(sample) = decode_stream(stream, &frame.payload) else {
-            return;
-        };
-        let mut guard = lock(relay);
-        match sample {
-            StreamSample::Power(power) => {
-                let _ = guard.on_power(&power, now_ms);
-            }
-            StreamSample::Motion(motion) => {
-                let _ = guard.on_motion(&motion, now_ms);
-            }
-            StreamSample::Activity(activity) => {
-                let _ = guard.on_activity(&activity, now_ms);
-            }
-            StreamSample::Perception(perception) => {
-                let _ = guard.on_perception(perception, now_ms);
-            }
-            StreamSample::LidarCloud(lidar) => {
-                let _ = guard.on_lidar(&lidar, now_ms);
-            }
-            StreamSample::Calibration(calibration) => {
-                let _ = guard.on_calibration(&calibration, now_ms);
-            }
         }
     }
 
@@ -1273,6 +1267,57 @@ impl Session {
     }
 }
 
+/// Routes one stream frame: Bridge telemetry and robot streams to the relay, `LOG` to capture.
+///
+/// ADR-0070: Firmware Logs go to Log Capture and never enter the Relay's stream slots or App
+/// Snapshot. The `Log` arm is part of the same dispatch match, so no unreachable catch-all is needed.
+fn handle_stream_frame(frame: &RawFrame, relay: &Mutex<Relay>, capture: &LogCaptureMode, now_ms: u64) {
+    if BridgeStream::from_wire(frame.id) == Some(BridgeStream::Status) {
+        if let Ok(status) = BridgeStatus::decode(&frame.payload) {
+            lock(relay).on_bridge_status(&status, now_ms);
+        }
+        return;
+    }
+    if BridgeStream::from_wire(frame.id) == Some(BridgeStream::Info) {
+        // A malformed stamp is ignored and the last good identity is kept. There is no reply
+        // and the Bridge repeats the stamp every 10 s, so a lost frame repairs itself.
+        if let Ok(info) = BuildInfo::decode(&frame.payload) {
+            lock(relay).on_bridge_identity(Some(identity_from_wire(&info)), now_ms);
+        }
+        return;
+    }
+    let Some(stream) = Stream::from_wire(frame.id) else {
+        return;
+    };
+    let Ok(sample) = decode_stream(stream, &frame.payload) else {
+        if stream == Stream::Log {
+            capture.on_invalid_batch(frame.seq, "malformed LOG batch");
+        }
+        return;
+    };
+    match sample {
+        StreamSample::Log(log) => capture.on_batch(frame.seq, &log),
+        StreamSample::Power(power) => {
+            let _ = lock(relay).on_power(&power, now_ms);
+        }
+        StreamSample::Motion(motion) => {
+            let _ = lock(relay).on_motion(&motion, now_ms);
+        }
+        StreamSample::Activity(activity) => {
+            let _ = lock(relay).on_activity(&activity, now_ms);
+        }
+        StreamSample::Perception(perception) => {
+            let _ = lock(relay).on_perception(perception, now_ms);
+        }
+        StreamSample::LidarCloud(lidar) => {
+            let _ = lock(relay).on_lidar(&lidar, now_ms);
+        }
+        StreamSample::Calibration(calibration) => {
+            let _ = lock(relay).on_calibration(&calibration, now_ms);
+        }
+    }
+}
+
 /// Locks the relay, recovering a guard if another thread panicked while holding it.
 fn lock(relay: &Mutex<Relay>) -> MutexGuard<'_, Relay> {
     relay.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1304,15 +1349,20 @@ fn random_u16() -> u16 {
 mod tests {
     //! The link's pure encoders, proven without a Bridge.
 
-    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+    use std::{
+        net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+        time::Duration,
+    };
 
     use link_protocol::{
         BridgeStream, Caps, Class, Flags as LinkFlags, Hello, MAX_PC_TO_ROBOT_FRAME, PayloadCodec, RateEntry, Stream,
     };
 
     use super::{
-        BASELINE_RATE_CHZ, LIDAR_RATE_CHZ, LinkConfig, RawFrame, Session, hello_payload, is_bridge_telemetry, lock,
+        BASELINE_RATE_CHZ, LIDAR_RATE_CHZ, LOG_RATE_CHZ, LinkConfig, NO_LOG_WARNING, RawFrame, handle_stream_frame,
+        hello_payload, is_bridge_telemetry, lock,
     };
+    use crate::log_capture::LogCaptureMode;
 
     /// Extracts a value, failing the test rather than unwrapping (the workspace denies `unwrap`).
     fn must<T>(value: Option<T>, what: &str) -> T {
@@ -1349,6 +1399,35 @@ mod tests {
             entries.get(2),
             Some(&RateEntry::enabled(Stream::LidarCloud.wire_id(), LIDAR_RATE_CHZ))
         );
+        assert_eq!(entries.len(), 3, "default mode never requests LOG");
+    }
+
+    /// Log Capture adds LOG at 1000 centi-Hz (10 Hz) to the HELLO rates.
+    #[test]
+    fn log_capture_requests_log_at_1000_chz() {
+        let endpoint = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9_000));
+        let mut config = LinkConfig::with_epoch(endpoint, b"token".to_vec(), 0xDEAD_BEEF);
+        config.request_log = true;
+        assert_eq!(LOG_RATE_CHZ, 1_000);
+        let mut payload = [0u8; MAX_PC_TO_ROBOT_FRAME];
+        let length = must(hello_payload(&config, &mut payload), "the HELLO encodes");
+        let hello = must(Hello::decode(&payload[..length]).ok(), "the HELLO decodes");
+        let entries: Vec<RateEntry> = hello.entries().collect();
+        assert_eq!(entries.len(), 4, "Log Capture adds the LOG stream request");
+        assert_eq!(
+            entries.get(3),
+            Some(&RateEntry::enabled(Stream::Log.wire_id(), LOG_RATE_CHZ))
+        );
+    }
+
+    /// The no-log warning timeout defaults to ADR-0070's 5 s.
+    #[test]
+    fn the_no_log_warning_default_is_five_seconds() {
+        assert_eq!(NO_LOG_WARNING, Duration::from_secs(5));
+        let endpoint = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9_000));
+        let config = LinkConfig::with_epoch(endpoint, b"token".to_vec(), 1);
+        assert_eq!(config.no_log_warning, Duration::from_secs(5));
+        assert!(!config.request_log, "default mode does not request LOG");
     }
 
     /// Bridge telemetry must not refresh the robot's stall timer.
@@ -1384,6 +1463,51 @@ mod tests {
         );
     }
 
+    /// `LOG` frames are never part of the Relay's stream names, stream slots or App Snapshot.
+    #[test]
+    fn log_frames_never_enter_the_relay_or_snapshot() {
+        use std::sync::Mutex;
+
+        use link_protocol::payload::stream::{Log, encode_log_batch};
+
+        use crate::{relay::Relay, schema::StreamName};
+
+        assert_eq!(
+            StreamName::from_wire(Stream::Log),
+            None,
+            "LOG has no app-boundary stream name"
+        );
+
+        let mut payload = [0u8; Log::ENCODED_LEN];
+        let Ok(len) = encode_log_batch(2, [b"frame".as_slice()], &mut payload) else {
+            return;
+        };
+        let frame = RawFrame {
+            class: Class::Stream,
+            flags: LinkFlags::default(),
+            id: Stream::Log.wire_id(),
+            seq: 1,
+            payload: payload[..len].to_vec(),
+        };
+
+        let mut relay = Relay::new();
+        relay.session_up(7, 0);
+        let app = relay.connect_app(0);
+        let _ = relay.poll(app, 0);
+        let relay = Mutex::new(relay);
+
+        handle_stream_frame(&frame, &relay, &LogCaptureMode::off(), 10);
+
+        let snapshot = lock(&relay).snapshot(app, 20);
+        let Some(snapshot) = snapshot else {
+            return;
+        };
+        assert!(
+            snapshot.streams.is_empty(),
+            "LOG must not enter the Relay's stream slots or snapshot"
+        );
+    }
+
     /// A `BRIDGE_INFO` stream frame reaches the Relay and the App Snapshot without a robot frame.
     #[test]
     fn a_bridge_info_stream_populates_the_snapshot_identity() {
@@ -1414,7 +1538,7 @@ mod tests {
         let _ = relay.poll(app, 0);
         let relay = Mutex::new(relay);
 
-        Session::handle_stream(&frame, &relay, 10);
+        handle_stream_frame(&frame, &relay, &LogCaptureMode::off(), 10);
 
         let snapshot = lock(&relay).snapshot(app, 20);
         let Some(snapshot) = snapshot else {

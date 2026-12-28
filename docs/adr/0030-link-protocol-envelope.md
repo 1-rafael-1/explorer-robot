@@ -195,3 +195,11 @@ relay it. The lease sentence above — "Any valid PC→robot frame renews the le
 **Remote-originated** frames: `HELLO`, `PING`, commands and event ACKs renew it; `THROTTLE`,
 `BRIDGE_CONTROL`'s ACK and `BRIDGE_STATUS` do not, so a Bridge-local 1 Hz frame cannot keep a dead
 Remote's lease alive (ADR-0035).
+
+**Amendment (2026-12-28, ADR-0070).** The reserved stream id `0x0014` is implemented as `LOG`,
+an additive wire change that bumps `link-protocol` to `2.4.0` (`PROTOCOL_MINOR = 4`) with the
+envelope skeleton, classes and major unchanged. `LinkCore`'s latest-wins stream slots gain the
+1 KiB `LOG` slot: the staging total grows from 767 to 1791 bytes and the budget from 1 KiB to
+2 KiB, lifting the robot's protocol buffers from roughly 3.6 KB to roughly 4.6 KB (ADR-0033).
+`LOG` has a zero baseline rate, so a robot without a Log Capture request keeps its existing
+traffic; when requested at 10 Hz × 1 KiB it adds up to ~10.2 KB/s on the link.

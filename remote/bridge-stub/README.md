@@ -17,9 +17,11 @@ robot; see [`../robot-stub/README.md`](../robot-stub/README.md) for the robot en
 - **`Scenario::new(token)`** — the token, `identity`, `bind`, `link_port` (`None` = ephemeral),
   `beacon`, `deny`, `auth_deadline_ms` (5 s) and `traffic`.
 - **`Traffic::baseline()`** — 1 Hz motion and activity, Boot Id 1, no events.
-- **`Traffic { boot_id, streams, events, event_retry, command_acks }`** — the scripted robot
-  behind `ACCEPT`; unlisted commands ACK `OK`.
-- **`StreamRate`**, **`ScriptEvent`**, **`BeaconScript`**, **`Deny`** — the script vocabulary.
+- **`Traffic { boot_id, streams, events, event_retry, command_acks, log_batches }`** — the
+  scripted robot behind `ACCEPT`; unlisted commands ACK `OK`.
+- **`StreamRate`**, **`ScriptEvent`**, **`ScriptLogBatch`**, **`BeaconScript`**, **`Deny`** — the
+  script vocabulary. A `ScriptLogBatch` carries a dropped count, complete defmt frame bytes and an
+  optional explicit stream sequence for the `LOG` stream.
 
 ## Binary
 
@@ -40,9 +42,12 @@ cargo run -p bridge-stub -- --help
 | `--deny <reason>` | deny every connection: `unauthorized`, `busy`, `setup_mode` or `version` |
 | `--retry-ms <ms>` | the deny's retry hint |
 | `--stream <name>:<chz>` | script a stream at a rate; repeatable |
+| `--log-batch <dropped>:<hex[,hex]>` | script a verbatim `LOG` batch for the `log` stream; repeatable |
 | `--event <name>` | script an event; repeatable |
 
-Stream names are `power`, `motion`, `activity`, `perception`, `lidar_cloud` and `calibration`;
+Stream names are `power`, `motion`, `activity`, `perception`, `lidar_cloud`, `calibration` and
+`log`; `--log-batch` sends complete defmt frames verbatim, and without it the `log` stream emits
+the generated marker-only sample;
 events are `obstacle`, `floor_drop`, `procedure_completed`, `drive_distance_completed`,
 `rotate_completed`, `calibration_loaded` and `event_overflow`.
 

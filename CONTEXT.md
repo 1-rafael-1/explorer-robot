@@ -151,7 +151,7 @@ Three data flow patterns coexist, chosen by latency requirements:
 
 ### Remote Link
 
-- **Link Protocol** — The framed binary contract on UART1 between the robot and the Bridge, carried over the network to the Remote. Three consumers share it: the robot firmware, the Bridge firmware and the PC daemon. It carries frames, not domain objects. Since 2.2.0 it also carries each component's **Build Identity**: the robot answers `GET_IDENTITY` (`0x0008`) and the Bridge originates `BRIDGE_INFO` (control `0x0006`, stream `0x0008`) (ADR-0063). The 2.3.0 bump added the reverse Distance Calibration ProcedureId `0x0010` (ADR-0066).
+- **Link Protocol** — The framed binary contract on UART1 between the robot and the Bridge, carried over the network to the Remote. Three consumers share it: the robot firmware, the Bridge firmware and the PC daemon. It carries frames, not domain objects. Since 2.2.0 it also carries each component's **Build Identity**: the robot answers `GET_IDENTITY` (`0x0008`) and the Bridge originates `BRIDGE_INFO` (control `0x0006`, stream `0x0008`) (ADR-0063). The 2.3.0 bump added the reverse Distance Calibration ProcedureId `0x0010` (ADR-0066). The 2.4.0 bump implemented the reserved `LOG` Stream (`0x0014`) for Firmware Logs (ADR-0070).
 - **Link Port** — The connector and switched 5 V branch that carries the Link Protocol to the Bridge (`J9`/`J10`; firmware `RemoteLinkResources`). The PCB keeps its `EXP_*` net names.
 - **Bridge** — The expansion board's role: network ⇄ UART1 translation. It parses the envelope (magic, class, id, length, CRC), forwards latest-wins per stream, synthesises flow-control hints, and is a peer for three control messages: it emits `THROTTLE`, consumes `BRIDGE_CONTROL`, and originates its own `BRIDGE_STATUS` snapshot (ADR-0042). It interprets no other payload. It is also the **network edge**: it broadcasts the **Discovery Beacon**, authenticates the one Remote against the **Pairing Token** before forwarding any frame, and enforces the single client (ADR-0037).
 - **Bridge Presence** — The Bridge's assertion of `EXP_IRQ` high once its firmware and UART are ready. A level sampled after the branch is powered; it says the board is attached, not that a Remote is connected.
@@ -209,6 +209,14 @@ Three data flow patterns coexist, chosen by latency requirements:
 - **Robot Identity** — The robot firmware's **Build Identity**, read from its compiled stamp. The panel's Firmware page and the app's `identity.robot` show it; the daemon fills the app value from `GET_IDENTITY` (ADR-0063).
 - **Bridge Identity** — The Bridge firmware's **Build Identity**, carried by `BRIDGE_INFO`. The robot retains it in **Link State** with its own freshness; the app's `identity.bridge` comes from the Bridge stream. On an old Bridge it is absent and reads `—` (ADR-0063).
 - **Relay Identity** — The daemon's **Build Identity**, which is also the embedded app's because the daemon compiles the assets in. It is the app's `identity.relay` and the body of `/version.json` (ADR-0063).
+
+## Firmware Logs
+
+- **Firmware Log** — One diagnostic log record emitted by the robot firmware. High-rate Firmware Logs are compiled only under the `telemetry_logs` build feature; the default build is quiet. The orthogonal `remote_logging` feature sends Firmware Logs over the **Log Stream** instead of `defmt-rtt`, with no RTT tee. It is distinct from a telemetry **Stream** and from the Remote daemon's own diagnostics.
+  _Avoid_: telemetry log
+- **Log Stream** — The Link Protocol **Stream** (`0x0014`) that carries **Firmware Logs** from the robot to the Remote. Its baseline rate is zero; only a **Log Capture** requests it (10 Hz), and a published batch is emitted once rather than re-heartbeated.
+- **Log Capture** — The Remote daemon's `--logs <ELF>` mode that requests the **Log Stream** and owns the **Session** without a **Remote App**, using the matching firmware ELF to decode **Firmware Logs** and both loss markers to stdout while diagnostics stay on stderr.
+- **Log View** — The Remote App's live display of **Firmware Logs**; live-only and never part of the retained **App Snapshot** (planned, not yet built).
 
 ## Driving
 

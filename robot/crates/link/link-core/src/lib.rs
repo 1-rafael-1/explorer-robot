@@ -45,24 +45,26 @@ use link_protocol::{
             RateFlags, Throttle as ThrottleHint, decode_bridge_control_ack, encode_hello_ack,
         },
         event::EventAck,
-        stream::{Activity, Calibration, LidarCloud, Motion, Perception, Power},
+        stream::{Activity, Calibration, LidarCloud, Log, Motion, Perception, Power},
     },
 };
 pub use timing::Config;
 
-/// The total encoded payload staging the six latest-wins slots reserve.
+/// The total encoded payload staging the seven latest-wins slots reserve.
 ///
-/// ADR-0030 allows roughly 1.1 KiB of staging on the robot; the v1 catalogue sums to 767 bytes,
-/// dominated by the 720-byte `LiDAR` cloud.
+/// ADR-0030's budget grows by the 1024-byte `LOG` slot: the seven payloads sum to 1791 bytes,
+/// dominated by the 1024-byte `LOG` batch and the 720-byte `LiDAR` cloud (ADR-0070).
 pub const STREAM_STAGING_BYTES: usize = Power::ENCODED_LEN
     + Motion::ENCODED_LEN
     + Activity::ENCODED_LEN
     + Perception::ENCODED_LEN
     + LidarCloud::ENCODED_LEN
-    + Calibration::ENCODED_LEN;
+    + Calibration::ENCODED_LEN
+    + Log::ENCODED_LEN;
 
-/// The staging budget ADR-0030 allows for the pending stream slots.
-pub const STREAM_STAGING_BUDGET_BYTES: usize = 1024;
+/// The staging budget for the pending stream slots: 2 KiB, covering the 1791-byte catalogue with
+/// the same 257-byte headroom as the v1 1 KiB budget.
+pub const STREAM_STAGING_BUDGET_BYTES: usize = 2048;
 
 /// A compile-time guard that the stream catalogue fits the staging budget.
 const _: () = assert!(STREAM_STAGING_BYTES <= STREAM_STAGING_BUDGET_BYTES);
@@ -162,10 +164,12 @@ struct StreamSlots {
     lidar_cloud: heapless::Vec<u8, { LidarCloud::ENCODED_LEN }>,
     /// The pending `CALIBRATION` payload.
     calibration: heapless::Vec<u8, { Calibration::ENCODED_LEN }>,
+    /// The pending `LOG` batch payload.
+    log: heapless::Vec<u8, { Log::ENCODED_LEN }>,
 }
 
 impl StreamSlots {
-    /// Creates six empty slots.
+    /// Creates seven empty slots.
     const fn new() -> Self {
         Self {
             power: heapless::Vec::new(),
@@ -174,6 +178,7 @@ impl StreamSlots {
             perception: heapless::Vec::new(),
             lidar_cloud: heapless::Vec::new(),
             calibration: heapless::Vec::new(),
+            log: heapless::Vec::new(),
         }
     }
 
@@ -186,6 +191,7 @@ impl StreamSlots {
             Stream::Perception => &self.perception,
             Stream::LidarCloud => &self.lidar_cloud,
             Stream::Calibration => &self.calibration,
+            Stream::Log => &self.log,
         }
     }
 }
@@ -195,6 +201,11 @@ impl StreamSlots {
 struct StreamSchedule {
     /// Whether the stored sample differs from the one most recently emitted.
     changed: bool,
+    /// Whether the stored sample has not been emitted yet.
+    ///
+    /// The Link Task checks this before replacing the `LOG` slot so an un-emitted batch is not
+    /// overwritten; the standard latest-wins contract still allows replacement.
+    pending: bool,
     /// The time the stored sample was most recently emitted, or [`None`] before the first send.
     last_emit_ms: Option<u64>,
     /// The fingerprint of the payload most recently emitted.
@@ -206,6 +217,7 @@ impl StreamSchedule {
     const fn new() -> Self {
         Self {
             changed: false,
+            pending: false,
             last_emit_ms: None,
             last_emitted_hash: 0,
         }
@@ -928,10 +940,19 @@ fn handle_hello(
 /// Encodes and queues the robot's `HELLO_ACK` with the current defaults.
 fn queue_hello_ack(config: &Config, boot_id: u32, controls: &mut ControlState, seq: u16, status: Status, caps: Caps) {
     let mut payload = [0u8; CONTROL_REPLY_BYTES];
-    let entries = Stream::ALL.iter().map(|stream| RateEntry {
-        stream_id: stream.wire_id(),
-        rate_chz: config.default_rates_chz[stream.index()],
-        flags: RateFlags::ENABLED,
+    let entries = Stream::ALL.iter().map(|stream| {
+        let rate_chz = config.default_rates_chz[stream.index()];
+        RateEntry {
+            stream_id: stream.wire_id(),
+            rate_chz,
+            // ADR-0070: a zero baseline rate is advertised as disabled, matching the rule that an
+            // enabled entry carries a non-zero rate.
+            flags: if rate_chz == 0 {
+                RateFlags::from_bits(0)
+            } else {
+                RateFlags::ENABLED
+            },
+        }
     });
     let Ok(len) = encode_hello_ack(
         PROTOCOL_MAJOR,
@@ -968,6 +989,8 @@ pub struct LinkCore {
     sequences: [u16; Stream::COUNT],
     /// The bitmap of streams with a valid sample, indexed by [`Stream::index`].
     has_sample: u8,
+    /// The bitmap of streams that emitted a frame since their last [`LinkCore::take_stream_emitted`].
+    emitted_since_check: u8,
     /// The stream index to try first on the next emission, for round-robin fairness.
     cursor: usize,
     /// The number of unknown inbound stream ids ignored so far.
@@ -1031,6 +1054,7 @@ impl LinkCore {
             firmware_rate_chz: [0; Stream::COUNT],
             sequences: [0; Stream::COUNT],
             has_sample: 0,
+            emitted_since_check: 0,
             cursor: 0,
             unknown_streams: 0,
             commands: CommandState::new(),
@@ -1100,6 +1124,38 @@ impl LinkCore {
     pub const fn stream_requested(&self, stream: Stream) -> bool {
         let index = stream.index();
         self.session.requested_present[index] && self.session.requested_enabled[index]
+    }
+
+    /// Returns `true` while `stream` holds a published sample that has not been emitted yet.
+    ///
+    /// The Link Task checks this before publishing the next `LOG` batch, so an un-emitted batch
+    /// (for example while `THROTTLE` pauses the stream) is not overwritten in the latest-wins
+    /// slot; the ring accumulates instead (ADR-0070).
+    #[must_use]
+    pub const fn stream_pending(&self, stream: Stream) -> bool {
+        self.schedule[stream.index()].pending
+    }
+
+    /// Returns `true` when `stream` currently holds a sample that has been emitted.
+    ///
+    /// Returns `false` before the first publish and while a published sample is still waiting for
+    /// emission.
+    #[must_use]
+    pub const fn stream_emitted(&self, stream: Stream) -> bool {
+        let index = stream.index();
+        self.has_sample & (1u8 << index) != 0 && !self.schedule[index].pending
+    }
+
+    /// Returns whether `stream` emitted a frame since the previous call, clearing the notice.
+    ///
+    /// This is the one-shot emission fact the `LOG` drain uses to confirm a batch after it leaves
+    /// the core, so callers never parse wire frames to discover it (ADR-0070).
+    #[must_use]
+    pub const fn take_stream_emitted(&mut self, stream: Stream) -> bool {
+        let mask = 1u8 << stream.index();
+        let emitted = self.emitted_since_check & mask != 0;
+        self.emitted_since_check &= !mask;
+        emitted
     }
 
     /// Returns the last accepted command sequence.
@@ -1198,6 +1254,7 @@ impl LinkCore {
     pub fn publish_stream(&mut self, sample: &StreamSample<'_>, requested_rate: u32, now_ms: u64) {
         self.now_ms = now_ms;
         let stream = sample.stream();
+        let index = stream.index();
         let stored = match sample {
             StreamSample::Power(power) => store_fixed(&mut self.slots.power, |out| power.encode_into(out)),
             StreamSample::Motion(motion) => store_fixed(&mut self.slots.motion, |out| motion.encode_into(out)),
@@ -1209,13 +1266,14 @@ impl LinkCore {
             StreamSample::Calibration(calibration) => {
                 store_fixed(&mut self.slots.calibration, |out| calibration.encode_into(out))
             }
+            StreamSample::Log(log) => store_fixed(&mut self.slots.log, |out| log.encode_into(out)),
         };
         self.set_has_sample(stream, stored);
+        self.schedule[index].pending = stored;
         if !stored {
             return;
         }
 
-        let index = stream.index();
         self.firmware_rate_chz[index] = u16::try_from(requested_rate).unwrap_or(u16::MAX);
         let fingerprint = payload_fingerprint(self.slots.payload(stream));
         let schedule = &mut self.schedule[index];
@@ -1433,6 +1491,8 @@ impl LinkCore {
             schedule.last_emit_ms = Some(self.now_ms);
             schedule.last_emitted_hash = fingerprint;
             schedule.changed = false;
+            schedule.pending = false;
+            self.emitted_since_check |= 1 << index;
             self.cursor = (index + 1) % Stream::COUNT;
             return Some(written);
         }
@@ -1466,6 +1526,13 @@ impl LinkCore {
             return true;
         };
         let elapsed_ms = self.now_ms.saturating_sub(last_emit_ms);
+        if stream == Stream::Log {
+            // A LOG payload is a batch of Firmware Logs, not a state snapshot: it is emitted once
+            // when published and never re-emitted as an unchanged heartbeat, which would duplicate
+            // every decoded line at the peer. A new batch published over the emitted slot sets
+            // `pending` again and is due after the spacing.
+            return schedule.pending && elapsed_ms >= min_spacing_ms;
+        }
         let wait_ms = if schedule.changed {
             min_spacing_ms
         } else {

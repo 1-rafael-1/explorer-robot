@@ -80,7 +80,7 @@ on (`git rev-parse --short=8 HEAD`) on the results sheet.
 4. Read the daemon startup log: it must print
    `explorer-robot-remote-daemon: version=<version> commit=<short commit> full=<full commit> dirty=<bool> build_unix=<n>`.
 5. On the panel, **Main Menu → System Info → Firmware**: the Robot rows name A's
-   version, commit, dirty state and build time; the Link ver row reads `2.3`; the
+   version, commit, dirty state and build time; the Link ver row reads `2.4`; the
    Bridge rows name the Bridge's build.
 6. In the phone app, open **Robot / Link → System**: the Robot, Bridge and Relay
    rows name A's builds. Refresh the page; the rows survive the reload.

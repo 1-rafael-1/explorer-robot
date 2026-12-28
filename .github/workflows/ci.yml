@@ -45,6 +45,15 @@ jobs:
       - name: Run clippy (all features)
         run: cargo clippy --workspace --target thumbv8m.main-none-eabihf --all-features --no-deps -- -D warnings
 
+      - name: Run clippy (telemetry_logs)
+        run: cargo clippy -p explorer-robot --target thumbv8m.main-none-eabihf --features telemetry_logs --no-deps -- -D warnings
+
+      - name: Run clippy (remote_logging)
+        run: cargo clippy -p explorer-robot --target thumbv8m.main-none-eabihf --features remote_logging --no-deps -- -D warnings
+
+      - name: Run clippy (telemetry_logs, remote_logging)
+        run: cargo clippy -p explorer-robot --target thumbv8m.main-none-eabihf --features telemetry_logs,remote_logging --no-deps -- -D warnings
+
       - name: Run clippy (examples, coin-d6)
         run: cargo clippy -p coin-d6 --target thumbv8m.main-none-eabihf --examples --no-deps -- -D warnings
 
@@ -56,6 +65,15 @@ jobs:
 
       - name: Build
         run: cargo build --workspace --release --verbose --target thumbv8m.main-none-eabihf
+
+      - name: Build (telemetry_logs)
+        run: cargo build -p explorer-robot --release --target thumbv8m.main-none-eabihf --features telemetry_logs
+
+      - name: Build (remote_logging)
+        run: cargo build -p explorer-robot --release --target thumbv8m.main-none-eabihf --features remote_logging
+
+      - name: Build (telemetry_logs, remote_logging)
+        run: cargo build -p explorer-robot --release --target thumbv8m.main-none-eabihf --features telemetry_logs,remote_logging
 
       - name: Build examples (coin-d6)
         run: cargo build -p coin-d6 --release --verbose --target thumbv8m.main-none-eabihf --examples
@@ -105,6 +123,9 @@ jobs:
       - name: Test vl53l1x (host)
         run: cargo test -p vl53l1x --features std --target x86_64-unknown-linux-gnu --tests
 
+      - name: Test log-batch (host)
+        run: cargo test -p log-batch --features std --target x86_64-unknown-linux-gnu --tests
+
       - name: Test link-protocol (host)
         run: cargo test -p link-protocol --features std --target x86_64-unknown-linux-gnu --tests
 
@@ -119,6 +140,9 @@ jobs:
 
       - name: Test link-state (host)
         run: cargo test -p link-state --features std --target x86_64-unknown-linux-gnu --tests
+
+      - name: Test log-ring (host)
+        run: cargo test -p log-ring --features std --target x86_64-unknown-linux-gnu --tests
 
   # The Bridge workspace: RISC-V, `no_std`, build-std. This job also compiles both shared crates
   # for the C3, which is the real cross-target gate (ADR-0040).

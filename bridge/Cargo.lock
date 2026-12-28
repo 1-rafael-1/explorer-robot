@@ -1583,7 +1583,10 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "link-protocol"
-version = "2.3.0"
+version = "2.4.0"
+dependencies = [
+ "log-batch",
+]
 
 [[package]]
 name = "linked_list_allocator"
@@ -1611,6 +1614,10 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "log-batch"
+version = "0.1.0"
 
 [[package]]
 name = "loom"

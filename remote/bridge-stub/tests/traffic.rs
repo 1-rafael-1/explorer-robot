@@ -4,8 +4,11 @@ mod support;
 
 use std::time::Duration;
 
-use bridge_stub::{Scenario, ScriptEvent, StreamRate};
-use link_protocol::{Class, Command, Event, Flags as LinkFlags, OBSTACLE_SOURCE_LIDAR, RetryPolicy, Status, Stream};
+use bridge_stub::{Scenario, ScriptEvent, ScriptLogBatch, StreamRate};
+use link_protocol::{
+    Class, Command, Event, Flags as LinkFlags, OBSTACLE_SOURCE_LIDAR, RetryPolicy, Status, Stream, StreamSample,
+    decode_stream,
+};
 use support::BenchError;
 
 /// The token the tests pair with.
@@ -93,6 +96,42 @@ fn streams_flow_at_the_configured_rates() -> Result<(), BenchError> {
     }
     let sample = support::motion_sample(&motion[0].payload)?;
     assert!((sample.left.abs()) <= 100 && sample.right.abs() <= 100);
+    Ok(())
+}
+
+/// Scripted LOG batches flow verbatim with their dropped count, frames and explicit sequences.
+#[test]
+fn scripted_log_batches_flow_verbatim() -> Result<(), BenchError> {
+    let mut scenario = Scenario::new(TOKEN);
+    scenario.traffic.streams = vec![StreamRate {
+        stream: Stream::Log,
+        rate_chz: 2_000,
+    }];
+    scenario.traffic.log_batches = vec![
+        ScriptLogBatch::new(0, vec![vec![0x01, 0x02, 0x03], vec![0x04, 0x05]]).with_seq(1),
+        ScriptLogBatch::new(7, vec![vec![0x06]]).with_seq(3),
+    ];
+    let stub = support::start(&scenario)?;
+    let (mut client, _) = support::accepted(stub.link_addr(), TOKEN)?;
+    client.pump(Duration::from_millis(300))?;
+
+    let frames = client.frames_of(Class::Stream, Stream::Log.wire_id());
+    assert_eq!(frames.len(), 2, "both scripted LOG batches are sent once");
+    assert_eq!(frames[0].seq, 1, "the first explicit sequence is kept");
+    assert_eq!(frames[1].seq, 3, "the scripted gap sequence is kept");
+    let Ok(StreamSample::Log(first)) = decode_stream(Stream::Log, &frames[0].payload) else {
+        return Err(BenchError::Unexpected(String::from("first LOG batch did not decode")));
+    };
+    assert_eq!(first.dropped, 0);
+    assert_eq!(
+        first.records().collect::<Vec<_>>(),
+        vec![&[0x01, 0x02, 0x03][..], &[0x04, 0x05][..]]
+    );
+    let Ok(StreamSample::Log(second)) = decode_stream(Stream::Log, &frames[1].payload) else {
+        return Err(BenchError::Unexpected(String::from("second LOG batch did not decode")));
+    };
+    assert_eq!(second.dropped, 7);
+    assert_eq!(second.records().collect::<Vec<_>>(), vec![&[0x06][..]]);
     Ok(())
 }
 

@@ -1,5 +1,5 @@
 //! The daemon's command line (ADR-0039's `--host`, `--port`, `--open`, `--assets`,
-//! `--config` and `--verbose`).
+//! `--config` and `--verbose`, plus ADR-0070's `--logs`).
 //!
 //! The daemon is a server first: it binds, prints the URL and serves without
 //! side effects. Opening a browser is the explicit `--open` opt-in, so a headless
@@ -46,6 +46,10 @@ pub struct Cli {
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
+    /// Decode Firmware Logs from the robot using this firmware ELF, writing them to stdout.
+    #[arg(long, value_name = "ELF")]
+    pub logs: Option<PathBuf>,
+
     /// Trace discovery and Session changes to stderr.
     #[arg(long)]
     pub verbose: bool,
@@ -60,5 +64,24 @@ mod tests {
     #[test]
     fn command_name_matches_the_program_name() {
         assert_eq!(Cli::command().get_name(), crate::PROGRAM_NAME);
+    }
+
+    /// `--logs` is one path-valued flag; there is no separate `--elf` flag.
+    #[test]
+    fn logs_takes_one_elf_path() {
+        use std::path::PathBuf;
+
+        use clap::Parser;
+
+        let cli = match Cli::try_parse_from(["explorer-robot-remote-daemon", "--logs", "/tmp/firmware.elf"]) {
+            Ok(cli) => cli,
+            Err(error) => {
+                assert_eq!(error.to_string().len(), usize::MAX, "--logs did not parse");
+                std::process::abort()
+            }
+        };
+        assert_eq!(cli.logs, Some(PathBuf::from("/tmp/firmware.elf")));
+        assert!(Cli::try_parse_from(["explorer-robot-remote-daemon", "--logs"]).is_err());
+        assert!(Cli::try_parse_from(["explorer-robot-remote-daemon", "--elf", "/tmp/firmware.elf"]).is_err());
     }
 }

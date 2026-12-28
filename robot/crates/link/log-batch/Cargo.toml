@@ -1,0 +1,19 @@
+[package]
+name = "log-batch"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Rafael Koch <rafael.koch@gmx.net>"]
+description = "Shared LOG Stream batch byte layout: header, record framing, validation and packing. no_std and host-tested."
+repository = "https://github.com/1-rafael-1/explorer-robot"
+
+[lints]
+workspace = true
+
+[features]
+# Host test harness only; the crate itself is always `no_std`.
+std = []
+
+[[test]]
+name = "batch"
+required-features = ["std"]

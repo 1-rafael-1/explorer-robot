@@ -29,6 +29,7 @@ use crate::{
     config::{ConfigError, Store},
     discovery::{Choice, Discovery, DiscoveryHandle},
     link::{Link, LinkConfig, LinkError, LinkHandle, LinkState},
+    log_capture::{BannerStream, LogCaptureMode, SessionPolicy},
     relay::Relay,
     schema::{Connection, ConnectionState},
 };
@@ -110,6 +111,9 @@ pub struct Host {
     pub port: Option<u16>,
     /// Whether to open the default browser once the URL is known.
     pub open_browser: bool,
+    /// The Log Capture mode when `--logs <ELF>` is supplied; an enabled mode owns the Session
+    /// headlessly.
+    pub log_capture: LogCaptureMode,
     /// Whether to trace discovery and Session changes to stderr.
     pub verbose: bool,
 }
@@ -130,6 +134,7 @@ impl Host {
             bind,
             port,
             open_browser,
+            log_capture,
             verbose,
         } = self;
 
@@ -139,19 +144,23 @@ impl Host {
 
         let (control, commands) = mpsc::unbounded_channel();
         let (manager_stop, manager_stopped) = watch::channel(false);
+        let session_policy = log_capture.session_policy();
+        let headless_capture = session_policy.owns_session();
         let manager = Manager {
             relay: Arc::clone(&relay),
             store: Arc::clone(&store),
             discovery: discovery.clone(),
             epoch,
             verbose,
+            log_capture,
+            session_policy,
             control: commands,
             link: None,
             manual: None,
             cached: store.last_endpoint(),
-            active: false,
+            active: headless_capture,
             auto_connect: true,
-            acquired_ms: None,
+            acquired_ms: headless_capture.then(clock::now_ms),
             grace_until: None,
             blocked: None,
             retry_blocked: false,
@@ -183,6 +192,7 @@ impl Host {
         Ok(HostHandle {
             addr,
             url,
+            banner_stream: session_policy.banner_stream(),
             app_shutdown,
             manager_stop,
             discovery,
@@ -198,6 +208,8 @@ pub struct HostHandle {
     addr: SocketAddr,
     /// The URL a browser opens.
     url: String,
+    /// Where the startup URL and build stamp are printed.
+    banner_stream: BannerStream,
     /// The app server's graceful-shutdown handle (close code 1001).
     app_shutdown: ShutdownHandle,
     /// The Session manager's stop signal.
@@ -251,9 +263,11 @@ impl HostHandle {
 ///
 /// Returns [`HostError`] when startup fails or the app server fails while serving.
 pub async fn run(host: Host) -> Result<(), HostError> {
+    // In Log Capture mode stdout belongs to decoded Firmware Logs and loss markers only, so the
+    // daemon's URL and build stamp move to stderr (ADR-0070).
     let handle = host.start().await?;
-    println!("{}", handle.url());
-    println!(
+    let url = handle.url().to_owned();
+    let stamp = format!(
         "{PROGRAM_NAME}: version={} commit={} full={} dirty={} build_unix={}",
         crate::build_identity::VERSION,
         crate::build_identity::COMMIT_SHORT,
@@ -261,6 +275,16 @@ pub async fn run(host: Host) -> Result<(), HostError> {
         crate::build_identity::dirty(),
         crate::build_identity::BUILD_UNIX,
     );
+    match handle.banner_stream {
+        BannerStream::Stderr => {
+            eprintln!("{url}");
+            eprintln!("{stamp}");
+        }
+        BannerStream::Stdout => {
+            println!("{url}");
+            println!("{stamp}");
+        }
+    }
     if let Err(error) = tokio::signal::ctrl_c().await {
         eprintln!("{PROGRAM_NAME}: the interrupt handler failed: {error}");
     }
@@ -363,6 +387,10 @@ struct Manager {
     epoch: u32,
     /// Whether to trace state changes.
     verbose: bool,
+    /// The Log Capture mode; an enabled mode owns the Session headlessly.
+    log_capture: LogCaptureMode,
+    /// The Session-ownership policy derived once from `log_capture`.
+    session_policy: SessionPolicy,
     /// The control channel from the app hooks.
     control: mpsc::UnboundedReceiver<Control>,
     /// The running link, when a Session is wanted.
@@ -402,6 +430,9 @@ struct Manager {
 impl Manager {
     /// Runs the control loop until shutdown.
     async fn run(mut self, mut stop: watch::Receiver<bool>) {
+        if let Some(message) = self.session_policy.startup_trace() {
+            self.trace(message);
+        }
         let mut interval = time::interval(MANAGER_POLL);
         interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         loop {
@@ -441,6 +472,14 @@ impl Manager {
                 self.blocked = None;
                 self.retry_blocked = false;
                 self.trace("an app authenticated; a Session is wanted");
+            }
+            command @ (Control::Release | Control::Disconnect) if self.session_policy.holds_session_on_app_detach() => {
+                let message = if matches!(command, Control::Release) {
+                    "the last app closed; Log Capture holds the Session"
+                } else {
+                    "an app disconnected; Log Capture holds the Session"
+                };
+                self.trace(message);
             }
             Control::Release => {
                 self.active = false;
@@ -645,7 +684,8 @@ impl Manager {
         let device = choice.as_ref().and_then(device_of);
         let _ = self.store.set_last(endpoint, device);
         let config = LinkConfig::with_epoch(endpoint, token, self.epoch);
-        self.link = Some(Link::new(config, Arc::clone(&self.relay)).spawn());
+        let link = Link::with_log_capture(config, Arc::clone(&self.relay), self.log_capture.clone());
+        self.link = Some(link.spawn());
         self.opened = choice;
         self.detail = detail;
         self.robot = robot;

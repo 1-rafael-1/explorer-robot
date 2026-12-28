@@ -78,6 +78,8 @@ pub async fn sample_and_publish(core: &mut LinkCore, now_ms: u64) {
     sample_cloud(core, now_ms).await;
     sample_motion(core, now_ms);
     sample_activity(core, now_ms).await;
+    #[cfg(feature = "remote_logging")]
+    sample_log(core, now_ms);
 }
 
 /// Every Procedure, in the panel's menu and Catalogue order.
@@ -259,6 +261,16 @@ fn sample_motion(core: &mut LinkCore, now_ms: u64) {
 pub(super) fn motion_sample() -> Motion {
     let (left, right) = motion::get_track_speeds_atomic();
     Motion { left, right }
+}
+
+/// Drain and publish at most one `LOG` batch when a Log Capture has requested `LOG`.
+///
+/// `LOG` keeps a zero baseline rate, so nothing is drained until a Session requests it. The batch
+/// is taken only while the previous `LOG` batch has been emitted (`!stream_pending`), so an
+/// un-emitted batch waiting on `THROTTLE` is never overwritten and the ring accumulates meanwhile.
+#[cfg(feature = "remote_logging")]
+fn sample_log(core: &mut LinkCore, now_ms: u64) {
+    crate::remote_logging::sample_log(core, now_ms);
 }
 
 /// Publish the Activity snapshot, borrowing a Manual Drive label when needed.

@@ -5,7 +5,7 @@ if you are new to the repository.
 
 ## Operator
 
-- [Run the assembled robot](operate.md) — power-on, Bridge Wi-Fi provisioning, the daemon, pairing, a Test Mode run and the LiDAR scan.
+- [Run the assembled robot](operate.md) — power-on, Bridge Wi-Fi provisioning, the daemon, pairing, a Test Mode run, the LiDAR scan and untethered Firmware Log capture.
 
 ## Component pages
 

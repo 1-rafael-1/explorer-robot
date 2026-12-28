@@ -128,8 +128,15 @@ fn hello_ack_intersects_caps_and_reports_default_rates() {
         let entry = entries[stream.index()];
         assert_eq!(entry.stream_id, stream.wire_id());
         assert_eq!(entry.rate_chz, config().default_rates_chz[stream.index()]);
-        assert!(entry.flags.is_enabled());
+        assert_eq!(
+            entry.flags.is_enabled(),
+            entry.rate_chz != 0,
+            "{stream:?} is enabled if and only if its default rate is non-zero"
+        );
     }
+    let log = entries[Stream::Log.index()];
+    assert_eq!(log.rate_chz, 0, "LOG has a zero baseline rate");
+    assert!(!log.flags.is_enabled(), "zero-rate LOG is advertised as disabled");
 
     assert_eq!(core.epoch(), 7);
     assert_eq!(core.caps(), Caps::MAP);
@@ -146,7 +153,7 @@ fn hello_ack_intersects_caps_and_reports_default_rates() {
 /// The default rate table is part of the timing configuration, so a host test can override it.
 #[test]
 fn default_rates_are_overridable_through_config() {
-    let rates = [1, 2, 3, 4, 5, 6];
+    let rates = [1, 2, 3, 4, 5, 6, 7];
     let mut core = LinkCore::new(
         Config {
             default_rates_chz: rates,

@@ -10,6 +10,8 @@
 #![no_main]
 
 use defmt::info;
+// No RTT tee (ADR-0070): `remote_logging` replaces `defmt-rtt` as the one global logger.
+#[cfg(not(feature = "remote_logging"))]
 use defmt_rtt as _;
 use embassy_executor::{Executor, Spawner};
 use embassy_rp::{
@@ -57,6 +59,8 @@ mod bench_precision;
 #[cfg(feature = "bench_yaw_step")]
 mod bench_yaw_step;
 pub mod build_identity;
+#[cfg(feature = "remote_logging")]
+mod remote_logging;
 mod resources;
 mod system;
 mod task;

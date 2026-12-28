@@ -117,12 +117,14 @@ pub enum Persona {
 
 /// The timing configuration [`Persona::WorstCase`] needs.
 ///
-/// Every stream's baseline rate is raised to the 10 Hz sampling tick, matching ADR-0033's "every
-/// change-based stream emitted at the 10 Hz sampling tick".
+/// Every state stream's baseline rate is raised to the 10 Hz sampling tick, matching ADR-0033's
+/// "every change-based stream emitted at the 10 Hz sampling tick". `LOG` keeps its zero baseline:
+/// this persona does not publish a `LOG` batch (ADR-0070).
 #[must_use]
 pub fn worst_case_config() -> Config {
     Config {
-        default_rates_chz: [1_000; Stream::COUNT],
+        // Indexed by Stream::index: the six state streams then LOG.
+        default_rates_chz: [1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 0],
         ..Config::default()
     }
 }
@@ -389,7 +391,7 @@ where
         Ok(seq)
     }
 
-    /// Returns how many of the six streams the Bridge has paused right now.
+    /// Returns how many of the seven streams the Bridge has paused right now.
     ///
     /// The Bridge sends `THROTTLE` when its robot-facing ring crosses the high watermark and
     /// resumes at the low one, so this is the robot-side observation of back-pressure.

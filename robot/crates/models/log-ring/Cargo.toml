@@ -1,0 +1,22 @@
+[package]
+name = "log-ring"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Rafael Koch <rafael.koch@gmx.net>"]
+description = "Pure Firmware Log buffering: 512-byte staging, 8 KiB drop-oldest ring and 1 KiB batch packing. no_std and host-tested."
+repository = "https://github.com/1-rafael-1/explorer-robot"
+
+[lints]
+workspace = true
+
+[dependencies]
+log-batch = { path = "../../link/log-batch" }
+
+[features]
+# Host test harness only; the crate itself is always `no_std`.
+std = []
+
+[[test]]
+name = "log_ring"
+required-features = ["std"]

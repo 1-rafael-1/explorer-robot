@@ -28,6 +28,7 @@ pub mod discovery;
 pub mod handshake;
 pub mod host;
 pub mod link;
+pub mod log_capture;
 pub mod relay;
 pub mod schema;
 
