@@ -6,7 +6,7 @@
 //! [`LogLink`] seam, and confirms emission when the Link Core reports it. The Link Task calls two
 //! operations — one per tick and one after a frame leaves the core — and never parses Link frames.
 
-use crate::{BatchBuffer, LogRing};
+use crate::{BatchBuffer, LogBatch, LogRing};
 
 /// The link-side seam the LOG drain talks to.
 ///
@@ -17,8 +17,8 @@ pub trait LogLink {
     fn log_requested(&self) -> bool;
     /// Returns whether the previously published `LOG` batch is still waiting to emit.
     fn log_pending(&self) -> bool;
-    /// Publishes one encoded `LOG` batch into the Link Core's `LOG` slot.
-    fn publish_log_batch(&mut self, batch: &[u8], now_ms: u64);
+    /// Publishes one validated `LOG` batch into the Link Core's `LOG` slot.
+    fn publish_log_batch(&mut self, batch: LogBatch<'_>, now_ms: u64);
     /// Returns whether a `LOG` batch was emitted since the previous call, clearing the notice.
     fn take_log_emitted(&mut self) -> bool;
 }
@@ -28,15 +28,15 @@ pub trait LogLink {
 /// The firmware implements this over the static ring under its critical section; the host tests
 /// use [`LogRing`] directly.
 pub trait LogRingSource {
-    /// Drains at most one batch payload into `out`.
-    fn take_batch(&mut self, out: &mut BatchBuffer) -> Option<usize>;
+    /// Drains at most one validated batch into `out`.
+    fn take_batch<'a>(&mut self, out: &'a mut BatchBuffer) -> Option<LogBatch<'a>>;
     /// Marks the last drained batch as emitted.
     fn confirm_batch(&mut self);
 }
 
 impl LogRingSource for LogRing {
-    fn take_batch(&mut self, out: &mut BatchBuffer) -> Option<usize> {
-        Self::drain_batch(self, out)
+    fn take_batch<'a>(&mut self, out: &'a mut BatchBuffer) -> Option<LogBatch<'a>> {
+        Self::drain(self, out)
     }
 
     fn confirm_batch(&mut self) {
@@ -56,32 +56,28 @@ impl LogDrain {
     /// Runs one drain tick: when `LOG` is requested and no batch is pending, drains at most one
     /// batch from `ring` and publishes it through `link`.
     ///
-    /// Returns whether a batch was published. The previous batch's pending guard is checked before
-    /// draining, so an un-emitted batch waiting on `THROTTLE` is never overwritten while the ring
-    /// accumulates.
-    pub fn sample<R: LogRingSource, L: LogLink>(ring: &mut R, link: &mut L, now_ms: u64) -> bool {
+    /// The previous batch's pending guard is checked before draining, so an un-emitted batch
+    /// waiting on `THROTTLE` is never overwritten while the ring accumulates. The batch is
+    /// handed over as a validated shared layout value, so publishing needs no decode and cannot
+    /// fail after the ring has drained.
+    pub fn sample<R: LogRingSource, L: LogLink>(ring: &mut R, link: &mut L, now_ms: u64) {
         if link.log_pending() || !link.log_requested() {
-            return false;
+            return;
         }
 
-        let mut batch = [0u8; log_batch::PAYLOAD_MAX];
-        let Some(len) = ring.take_batch(&mut batch) else {
-            return false;
+        let mut buffer = [0u8; log_batch::PAYLOAD_MAX];
+        let Some(batch) = ring.take_batch(&mut buffer) else {
+            return;
         };
-        link.publish_log_batch(&batch[..len], now_ms);
-        true
+        link.publish_log_batch(batch, now_ms);
     }
 
     /// Confirms the last published batch when `link` reports a `LOG` emission, releasing its
-    /// in-flight drop count.
-    ///
-    /// Returns whether an emission was confirmed. An unconfirmed drain keeps its drop count in
-    /// flight, so a Link Core replaced before emission rolls the count into the next batch.
-    pub fn confirm_emitted<R: LogRingSource, L: LogLink>(ring: &mut R, link: &mut L) -> bool {
-        let emitted = link.take_log_emitted();
-        if emitted {
+    /// in-flight drop count. An unconfirmed drain keeps its drop count in flight, so a Link Core
+    /// replaced before emission rolls the count into the next batch.
+    pub fn confirm_emitted<R: LogRingSource, L: LogLink>(ring: &mut R, link: &mut L) {
+        if link.take_log_emitted() {
             ring.confirm_batch();
         }
-        emitted
     }
 }

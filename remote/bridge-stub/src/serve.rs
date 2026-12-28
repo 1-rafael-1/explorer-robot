@@ -27,8 +27,8 @@ use link_protocol::{
         command::{AckPayload, CatalogueEntry, GetCatalogue, StatusSnapshot, encode_catalogue_page},
         event::EVENT_PAYLOAD_MAX,
         stream::{
-            Activity, ActivityStage, Calibration, CalibrationStatus, LIDAR_SLOTS, LOG_PAYLOAD_MAX, LidarCloud, Log,
-            Motion, Perception, Power, encode_log_batch,
+            Activity, ActivityStage, Calibration, CalibrationStatus, LIDAR_SLOTS, LidarCloud, Log, Motion, Perception,
+            Power, encode_log_batch,
         },
     },
 };
@@ -496,7 +496,7 @@ fn send_due_streams(stream: &mut TcpStream, scenario: &Scenario, state: &mut Tra
                 state.stream_seq[slot] = seq;
                 seq
             };
-            let mut payload = [0u8; LOG_PAYLOAD_MAX];
+            let mut payload = [0u8; Log::ENCODED_LEN];
             let Ok(len) = encode_log_batch(batch.dropped, batch.frames.iter().map(Vec::as_slice), &mut payload) else {
                 state.log_batch_index += 1;
                 state.next_due[slot] = now + stream_period_ms(rate.rate_chz);

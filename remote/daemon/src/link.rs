@@ -380,7 +380,7 @@ impl Link {
     /// disabled mode leaves the link's traffic unchanged.
     #[must_use]
     pub const fn with_log_capture(mut config: LinkConfig, relay: Arc<Mutex<Relay>>, capture: LogCaptureMode) -> Self {
-        config.request_log = capture.wants_session();
+        config.request_log = capture.session_policy().owns_session();
         Self { config, relay, capture }
     }
 
@@ -984,7 +984,7 @@ impl Session {
 
         if now >= self.next_ping {
             // Log Capture is a headless Session owner: PING keeps it alive without an app.
-            if self.capture.wants_session() || lock(relay).wants_ping() {
+            if self.capture.session_policy().owns_session() || lock(relay).wants_ping() {
                 let seq = self.conn.next_control_seq();
                 self.conn
                     .queue_frame(Class::Control, LinkFlags::default(), Control::Ping.wire_id(), seq, &[]);
@@ -1139,16 +1139,11 @@ impl Session {
             self.last_robot_frame = Instant::now();
         }
         match frame.class {
-            Class::Stream => self.handle_stream(frame, relay, now_ms),
+            Class::Stream => handle_stream_frame(frame, relay, &self.capture, now_ms),
             Class::Event => self.handle_event(frame, relay, now_ms),
             Class::Command => self.handle_command(frame, relay, now_ms),
             Class::Control => Self::handle_control(frame),
         }
-    }
-
-    /// Feeds one stream sample into Log Capture for `LOG`, or into the relay's slots otherwise.
-    fn handle_stream(&self, frame: &RawFrame, relay: &Mutex<Relay>, now_ms: u64) {
-        handle_stream_frame(frame, relay, &self.capture, now_ms);
     }
 
     /// Stores one robot event and only then acknowledges it (ADR-0039).
@@ -1473,7 +1468,7 @@ mod tests {
     fn log_frames_never_enter_the_relay_or_snapshot() {
         use std::sync::Mutex;
 
-        use link_protocol::payload::stream::{LOG_PAYLOAD_MAX, encode_log_batch};
+        use link_protocol::payload::stream::{Log, encode_log_batch};
 
         use crate::{relay::Relay, schema::StreamName};
 
@@ -1483,7 +1478,7 @@ mod tests {
             "LOG has no app-boundary stream name"
         );
 
-        let mut payload = [0u8; LOG_PAYLOAD_MAX];
+        let mut payload = [0u8; Log::ENCODED_LEN];
         let Ok(len) = encode_log_batch(2, [b"frame".as_slice()], &mut payload) else {
             return;
         };

@@ -17,6 +17,8 @@
 mod drain;
 
 pub use drain::{LogDrain, LogLink, LogRingSource};
+/// The validated shared batch layout handed from the ring drain to the link seam.
+pub use log_batch::Batch as LogBatch;
 
 /// Maximum bytes in one complete encoded Firmware Log record.
 pub const MAX_RECORD_BYTES: usize = 512;
@@ -169,10 +171,10 @@ impl LogRing {
             self.count_drop();
             return Admission::Oversize;
         }
-        let Ok(length) = log_batch::encode_length(record.len()) else {
+        if log_batch::encode_length(record.len()).is_err() {
             self.count_drop();
             return Admission::Oversize;
-        };
+        }
         let framed = log_batch::frame_len(record.len());
         if framed > RING_BYTES {
             self.count_drop();
@@ -182,8 +184,16 @@ impl LogRing {
             self.evict_oldest();
         }
         let tail = self.used;
-        self.write_at(tail, &length);
-        self.write_at(tail + log_batch::RECORD_LENGTH_BYTES, record);
+        let mut written = 0;
+        if log_batch::write_record(record, |chunk| {
+            self.write_at(tail + written, chunk);
+            written += chunk.len();
+        })
+        .is_err()
+        {
+            self.count_drop();
+            return Admission::Oversize;
+        }
         self.used += framed;
         self.records += 1;
         Admission::Stored
@@ -212,27 +222,36 @@ impl LogRing {
     /// the Link Core is replaced before emission, the next drain carries the unconfirmed count
     /// forward instead of silently losing it.
     pub fn drain_batch(&mut self, out: &mut BatchBuffer) -> Option<usize> {
+        let batch = self.drain(out)?;
+        Some(batch.encoded_len())
+    }
+
+    /// Drains at most one validated batch into `out` for the link seam.
+    ///
+    /// [`LogRing::drain_batch`] returns its encoded length for the ring's own callers; the drain
+    /// handshake uses this typed form so publishing is infallible. The one-batch policy, drop
+    /// accounting and in-flight confirmation are shared with [`LogRing::drain_batch`].
+    pub fn drain<'a>(&mut self, out: &'a mut BatchBuffer) -> Option<log_batch::Batch<'a>> {
         if self.records == 0 && self.dropped == 0 && self.unemitted_dropped == 0 {
             return None;
         }
 
         let dropped = self.take_dropped();
-        log_batch::write_header(out, dropped).ok()?;
-        if self.records == 0 {
-            return Some(log_batch::HEADER_BYTES);
-        }
-
-        let mut offset = log_batch::HEADER_BYTES;
+        let mut builder = log_batch::BatchBuilder::new(out, dropped).ok()?;
         while self.records > 0 {
-            let framed = log_batch::frame_len(self.length_at(0));
-            if offset + framed > log_batch::PAYLOAD_MAX {
+            let length = self.length_at(0);
+            let framed = log_batch::frame_len(length);
+            let Ok(pushed) = builder.push_frame_with(length, |payload| {
+                self.copy_from_ring(log_batch::RECORD_LENGTH_BYTES, payload);
+            }) else {
+                break;
+            };
+            if !pushed {
                 break;
             }
-            self.copy_from_ring(0, &mut out[offset..offset + framed]);
             self.advance_head(framed);
-            offset += framed;
         }
-        Some(offset)
+        Some(builder.finish())
     }
 
     /// Marks the last drained batch as emitted, releasing its in-flight drop count.
@@ -292,16 +311,11 @@ impl LogRing {
         self.dropped = self.dropped.saturating_add(1);
     }
 
-    /// Reads one byte at a logical offset from the head.
-    const fn read_byte(&self, offset: usize) -> u8 {
-        self.bytes[self.physical(offset)]
-    }
-
     /// Reads the little-endian record length at a logical offset from the head.
     fn length_at(&self, offset: usize) -> usize {
-        let low = self.read_byte(offset);
-        let high = self.read_byte(offset + 1);
-        log_batch::decode_length([low, high])
+        let mut prefix = [0u8; log_batch::RECORD_LENGTH_BYTES];
+        self.copy_from_ring(offset, &mut prefix);
+        log_batch::decode_length(prefix)
     }
 
     /// Copies `dst.len()` bytes from a logical offset from the head, wrapping at the ring end.

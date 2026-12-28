@@ -402,9 +402,6 @@ impl<'a> PayloadCodec<'a> for Calibration {
     }
 }
 
-/// The largest `LOG` batch payload, equal to the robot-to-PC stream payload cap.
-pub const LOG_PAYLOAD_MAX: usize = log_batch::PAYLOAD_MAX;
-
 /// The largest single defmt frame a `LOG` batch can carry.
 ///
 /// A record is one complete defmt frame, never truncated or split (ADR-0070).
@@ -415,15 +412,101 @@ pub const LOG_RECORD_MAX: usize = log_batch::RECORD_MAX;
 /// The wire layout is a little-endian `u16` dropped count followed by zero or more records, each
 /// a little-endian `u16` length and that many opaque bytes of one complete defmt frame. The
 /// shared [`log_batch`] crate owns the byte layout, validation, iteration and packing; this type
-/// is its codec seam. The record bytes are never interpreted here; structural validity (no
-/// zero-length records, no truncated or trailing bytes, and at most [`LOG_PAYLOAD_MAX`] bytes in
-/// total) is enforced strictly on both decode and construction.
-pub use log_batch::Batch as Log;
+/// wraps that validated batch as the link-protocol codec seam. The record bytes are never
+/// interpreted here; structural validity (no zero-length records, no truncated or trailing bytes,
+/// and at most [`Log::ENCODED_LEN`] bytes in total) is enforced strictly on both decode and
+/// construction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Log<'a> {
+    /// The saturating count of Firmware Logs dropped since the previous emitted batch.
+    pub dropped: u16,
+    /// The validated shared batch layout.
+    batch: log_batch::Batch<'a>,
+}
+
 /// An iterator over the complete defmt frames in a [`Log`] batch.
 ///
 /// The frames borrow the decoded payload; each item is one complete frame's bytes, with its
 /// little-endian length prefix stripped.
-pub use log_batch::Records as LogRecords;
+#[derive(Clone, Debug)]
+pub struct LogRecords<'a> {
+    /// The shared layout's validated record iterator.
+    inner: log_batch::Records<'a>,
+}
+
+impl<'a> Iterator for LogRecords<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.inner.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
+impl<'a> Log<'a> {
+    /// The largest encoded payload length, equal to the robot-to-PC stream payload cap.
+    pub const ENCODED_LEN: usize = log_batch::PAYLOAD_MAX;
+
+    /// Builds a batch from a dropped count and a raw length-prefixed record region.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodecError::Length`] when the total payload or a record is truncated or over the
+    /// cap, and [`CodecError::Value`] for a zero-length record.
+    pub fn from_raw(dropped: u16, records: &'a [u8]) -> Result<Self, CodecError> {
+        log_batch::Batch::from_raw(dropped, records)
+            .map(Self::from_batch)
+            .map_err(map_decode_error)
+    }
+
+    /// Builds a batch from an already validated shared layout batch, infallibly.
+    #[must_use]
+    pub const fn from_batch(batch: log_batch::Batch<'a>) -> Self {
+        Self {
+            dropped: batch.dropped,
+            batch,
+        }
+    }
+
+    /// Decodes a complete batch payload strictly.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodecError::Length`] when the payload is shorter than the header, longer than
+    /// [`Log::ENCODED_LEN`], or has a truncated or trailing record, and [`CodecError::Value`] for
+    /// a zero-length record.
+    pub fn parse(payload: &'a [u8]) -> Result<Self, CodecError> {
+        log_batch::Batch::parse(payload)
+            .map(Self::from_batch)
+            .map_err(map_decode_error)
+    }
+
+    /// Builds a marker-only batch: a dropped count and no records (ADR-0070).
+    #[must_use]
+    pub const fn marker(dropped: u16) -> Self {
+        Self {
+            dropped,
+            batch: log_batch::Batch::marker(dropped),
+        }
+    }
+
+    /// Returns the raw length-prefixed record region.
+    #[must_use]
+    pub const fn raw_records(&self) -> &'a [u8] {
+        self.batch.raw_records()
+    }
+
+    /// Iterates over the complete defmt frames in this batch, in wire order.
+    #[must_use]
+    pub const fn records(&self) -> LogRecords<'a> {
+        LogRecords {
+            inner: self.batch.records(),
+        }
+    }
+}
 
 /// Maps the shared batch layout error onto the wire decoder's error vocabulary.
 const fn map_decode_error(error: log_batch::BatchError) -> CodecError {
@@ -443,11 +526,13 @@ const fn map_encode_error(error: log_batch::BatchError) -> EncodeError {
 
 impl<'a> PayloadCodec<'a> for Log<'a> {
     fn decode(bytes: &'a [u8]) -> Result<Self, CodecError> {
-        log_batch::Batch::parse(bytes).map_err(map_decode_error)
+        Self::parse(bytes)
     }
 
     fn encode_into(&self, out: &mut [u8]) -> Result<usize, EncodeError> {
-        log_batch::Batch::encode_payload(self, out).map_err(map_encode_error)
+        let mut batch = self.batch;
+        batch.dropped = self.dropped;
+        batch.encode_payload(out).map_err(map_encode_error)
     }
 }
 
@@ -459,7 +544,7 @@ impl<'a> PayloadCodec<'a> for Log<'a> {
 /// # Errors
 ///
 /// Returns [`EncodeError::Value`] for a zero-length frame or a length that cannot be represented,
-/// and [`EncodeError::BufferTooSmall`] when the batch would exceed [`LOG_PAYLOAD_MAX`] or `out`.
+/// and [`EncodeError::BufferTooSmall`] when the batch would exceed [`Log::ENCODED_LEN`] or `out`.
 pub fn encode_log_batch<'a, I>(dropped: u16, frames: I, out: &mut [u8]) -> Result<usize, EncodeError>
 where
     I: IntoIterator<Item = &'a [u8]>,

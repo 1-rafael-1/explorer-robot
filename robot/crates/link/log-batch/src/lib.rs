@@ -85,7 +85,7 @@ pub const fn read_header(payload: &[u8]) -> Result<u16, BatchError> {
 ///
 /// Each item is one complete record's payload bytes, with its little-endian length prefix
 /// stripped. The iterator assumes its input was validated by [`Batch::from_raw`] or
-/// [`Batch::decode`].
+/// [`Batch::parse`].
 #[derive(Clone, Debug)]
 pub struct Records<'a> {
     /// The remaining length-prefixed records.
@@ -126,12 +126,6 @@ pub struct Batch<'a> {
 }
 
 impl<'a> Batch<'a> {
-    /// The fixed batch header length: the little-endian `dropped` count.
-    pub const HEADER_LEN: usize = HEADER_BYTES;
-
-    /// The largest encoded payload length, equal to [`PAYLOAD_MAX`].
-    pub const ENCODED_LEN: usize = PAYLOAD_MAX;
-
     /// Builds a batch from a dropped count and a raw length-prefixed record region.
     ///
     /// # Errors
@@ -167,14 +161,28 @@ impl<'a> Batch<'a> {
         Self::from_raw(dropped, &payload[HEADER_BYTES..])
     }
 
+    /// Returns the encoded payload length, including the dropped header.
+    #[must_use]
+    pub const fn encoded_len(&self) -> usize {
+        HEADER_BYTES + self.records.len()
+    }
+
     /// Encodes the batch into `out`, returning the number of bytes written.
+    ///
+    /// The batch was validated on construction, so its record region is copied without
+    /// revalidating it.
     ///
     /// # Errors
     ///
-    /// Returns [`BatchError::Value`] when the invalid record region exceeds the payload cap or
-    /// fails validation, and [`BatchError::BufferTooSmall`] when `out` cannot hold the batch.
+    /// Returns [`BatchError::BufferTooSmall`] when `out` cannot hold the batch.
     pub fn encode_payload(&self, out: &mut [u8]) -> Result<usize, BatchError> {
-        encode_records(self.dropped, self.records, out)
+        let needed = self.encoded_len();
+        if out.len() < needed {
+            return Err(BatchError::BufferTooSmall);
+        }
+        write_header(out, self.dropped)?;
+        out[HEADER_BYTES..needed].copy_from_slice(self.records);
+        Ok(needed)
     }
 
     /// Returns the raw length-prefixed record region.
@@ -188,6 +196,119 @@ impl<'a> Batch<'a> {
     pub const fn records(&self) -> Records<'a> {
         Records { bytes: self.records }
     }
+}
+
+/// Builds one validated [`Batch`] payload a complete frame at a time.
+///
+/// The builder writes the dropped header, then each record's little-endian length prefix and
+/// frame bytes. Because it accepts only non-empty, representable frames that fit the payload cap,
+/// [`BatchBuilder::finish`] returns a [`Batch`] without revalidating it.
+#[derive(Debug)]
+pub struct BatchBuilder<'a> {
+    /// The destination payload buffer.
+    out: &'a mut [u8],
+    /// The saturating count of dropped records since the previous batch.
+    dropped: u16,
+    /// The number of payload bytes written so far, including the header.
+    written: usize,
+}
+
+impl<'a> BatchBuilder<'a> {
+    /// Starts a batch with the little-endian dropped header in `out`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BatchError::BufferTooSmall`] when `out` cannot hold the header.
+    pub fn new(out: &'a mut [u8], dropped: u16) -> Result<Self, BatchError> {
+        let written = write_header(out, dropped)?;
+        Ok(Self { out, dropped, written })
+    }
+
+    /// Returns the payload bytes written so far, including the header.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.written
+    }
+
+    /// Returns whether no records have been appended yet.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.written == HEADER_BYTES
+    }
+
+    /// Appends one complete frame, returning `false` when it does not fit this batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BatchError::Value`] for a zero-length frame or a length that cannot be
+    /// represented in a `u16`.
+    pub fn push_frame(&mut self, frame: &[u8]) -> Result<bool, BatchError> {
+        self.push_frame_with(frame.len(), |out| out.copy_from_slice(frame))
+    }
+
+    /// Appends one complete frame whose payload bytes are written by `fill`.
+    ///
+    /// Returns `false` without invoking `fill` when the frame would exceed the payload cap or
+    /// `out`; the caller keeps the frame for a later batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BatchError::Value`] for a zero-length frame or a length that cannot be
+    /// represented in a `u16`.
+    pub fn push_frame_with<F>(&mut self, payload_len: usize, fill: F) -> Result<bool, BatchError>
+    where
+        F: FnOnce(&mut [u8]),
+    {
+        if payload_len == 0 {
+            return Err(BatchError::Value);
+        }
+        let prefix = encode_length(payload_len)?;
+        let framed = frame_len(payload_len);
+        let Some(end) = self.written.checked_add(framed) else {
+            return Ok(false);
+        };
+        if end > PAYLOAD_MAX || end > self.out.len() {
+            return Ok(false);
+        }
+        self.out[self.written..self.written + RECORD_LENGTH_BYTES].copy_from_slice(&prefix);
+        let payload_start = self.written + RECORD_LENGTH_BYTES;
+        fill(&mut self.out[payload_start..end]);
+        self.written = end;
+        Ok(true)
+    }
+
+    /// Finishes the batch as a validated [`Batch`] borrowing `out`.
+    #[must_use]
+    pub fn finish(self) -> Batch<'a> {
+        let Self { out, dropped, written } = self;
+        let out: &'a [u8] = out;
+        Batch {
+            dropped,
+            records: &out[HEADER_BYTES..written],
+        }
+    }
+}
+
+/// Writes one complete record's length prefix and frame bytes through `write`.
+///
+/// The prefix is written first and the frame bytes follow verbatim, matching the batch record
+/// layout used by [`encode_frames`] and [`Batch::records`].
+///
+/// # Errors
+///
+/// Returns [`BatchError::Value`] for a zero-length frame or a length that cannot be represented
+/// in a `u16`.
+pub fn write_record<F>(frame: &[u8], mut write: F) -> Result<usize, BatchError>
+where
+    F: FnMut(&[u8]),
+{
+    if frame.is_empty() {
+        return Err(BatchError::Value);
+    }
+    let prefix = encode_length(frame.len())?;
+    write(&prefix);
+    write(frame);
+    Ok(frame_len(frame.len()))
 }
 
 /// Validates a length-prefixed record region strictly.

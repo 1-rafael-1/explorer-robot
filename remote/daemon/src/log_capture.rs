@@ -237,11 +237,65 @@ struct NoLogWarning {
     timeout: Duration,
 }
 
+/// Where the daemon prints its startup URL and build stamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BannerStream {
+    /// Standard output, the default daemon mode.
+    Stdout,
+    /// Standard error, so stdout stays reserved for decoded Firmware Logs (ADR-0070).
+    Stderr,
+}
+
+/// The Session-ownership policy Log Capture implies for the daemon Host.
+///
+/// The Host derives this once from [`LogCaptureMode::session_policy`]; the manager and the
+/// startup banner both consult the same value instead of re-checking whether capture is enabled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionPolicy {
+    /// Log Capture is disabled: an attached app owns the Session.
+    #[default]
+    AppDriven,
+    /// Log Capture owns a headless Session without requiring an app.
+    CaptureOwned,
+}
+
+impl SessionPolicy {
+    /// Returns whether this policy wants a headless Session when no app is attached.
+    #[must_use]
+    pub const fn owns_session(self) -> bool {
+        matches!(self, Self::CaptureOwned)
+    }
+
+    /// Returns where the daemon prints its startup URL and build stamp.
+    #[must_use]
+    pub const fn banner_stream(self) -> BannerStream {
+        match self {
+            Self::AppDriven => BannerStream::Stdout,
+            Self::CaptureOwned => BannerStream::Stderr,
+        }
+    }
+
+    /// Returns the startup trace line for this policy, if any.
+    #[must_use]
+    pub const fn startup_trace(self) -> Option<&'static str> {
+        match self {
+            Self::AppDriven => None,
+            Self::CaptureOwned => Some("Log Capture owns the Session"),
+        }
+    }
+
+    /// Returns whether an app release or disconnect leaves the Session in place.
+    #[must_use]
+    pub const fn holds_session_on_app_detach(self) -> bool {
+        self.owns_session()
+    }
+}
+
 /// The daemon's Log Capture mode and its small caller interface.
 ///
 /// Disabled mode makes every Session operation a no-op; enabled mode shares the sink and keeps
 /// the per-Session sequence, warning deadline and output routing inside it. The Host asks
-/// [`Self::wants_session`] for headless ownership, and `Link`/`Session` hand it the `LOG` batches
+/// [`Self::session_policy`] for Session ownership, and `Link`/`Session` hand it the `LOG` batches
 /// and timer ticks without checking whether a capture exists.
 #[derive(Clone, Debug, Default)]
 pub struct LogCaptureMode {
@@ -262,10 +316,14 @@ impl LogCaptureMode {
         Self { sink: Some(sink) }
     }
 
-    /// Returns whether a Log Capture wants a Session without a Remote App.
+    /// Returns the Session-ownership policy for this mode.
     #[must_use]
-    pub const fn wants_session(&self) -> bool {
-        self.sink.is_some()
+    pub const fn session_policy(&self) -> SessionPolicy {
+        if self.sink.is_some() {
+            SessionPolicy::CaptureOwned
+        } else {
+            SessionPolicy::AppDriven
+        }
     }
 
     /// Starts a capture Session at `now`, resetting the per-Session sequence and warning timer.
@@ -525,16 +583,26 @@ mod tests {
         }
     }
 
+    /// Extracts a successful result, failing clearly without unwrapping or expecting.
+    fn must<T, E: fmt::Display>(result: Result<T, E>, what: &str) -> T {
+        match result {
+            Ok(value) => value,
+            Err(error) => {
+                eprintln!("{what}: {error}");
+                std::process::abort()
+            }
+        }
+    }
+
     /// Builds a capture over the fixture ELF and recording outputs.
     fn capture() -> (LogCapture, Recorder, Recorder) {
         let out = Recorder::default();
         let err = Recorder::default();
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/firmware.elf");
-        let capture =
-            LogCapture::from_elf_path(&path, Box::new(out.clone()), Box::new(err.clone())).unwrap_or_else(|error| {
-                assert_eq!(error.to_string().len(), usize::MAX, "the fixture ELF loads: {error}");
-                std::process::abort()
-            });
+        let capture = must(
+            LogCapture::from_elf_path(&path, Box::new(out.clone()), Box::new(err.clone())),
+            "the fixture ELF loads",
+        );
         (capture, out, err)
     }
 
@@ -592,7 +660,12 @@ mod tests {
     fn mode_off_is_inert_and_mode_on_owns_the_session_lifecycle() {
         let off = LogCaptureMode::off();
         let base = Instant::now();
-        assert!(!off.wants_session());
+        let off_policy = off.session_policy();
+        assert_eq!(off_policy, SessionPolicy::AppDriven);
+        assert!(!off_policy.owns_session());
+        assert_eq!(off_policy.banner_stream(), BannerStream::Stdout);
+        assert_eq!(off_policy.startup_trace(), None);
+        assert!(!off_policy.holds_session_on_app_detach());
         off.begin_session(base, Duration::from_secs(5));
         assert_eq!(off.warning_deadline(), None);
         off.on_batch(1, &Log::marker(0));
@@ -601,7 +674,12 @@ mod tests {
 
         let (capture, out, err) = capture();
         let mode = LogCaptureMode::on(Arc::new(Mutex::new(capture)));
-        assert!(mode.wants_session());
+        let on_policy = mode.session_policy();
+        assert_eq!(on_policy, SessionPolicy::CaptureOwned);
+        assert!(on_policy.owns_session());
+        assert_eq!(on_policy.banner_stream(), BannerStream::Stderr);
+        assert_eq!(on_policy.startup_trace(), Some("Log Capture owns the Session"));
+        assert!(on_policy.holds_session_on_app_detach());
         mode.begin_session(base, Duration::from_secs(5));
         assert_eq!(mode.warning_deadline(), Some(base + Duration::from_secs(5)));
         mode.on_batch(1, &Log::marker(3));

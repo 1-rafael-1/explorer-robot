@@ -1,9 +1,22 @@
 //! Host tests for the shared LOG Stream batch byte layout (ADR-0070).
 
+use std::fmt::Debug;
+
 use log_batch::{
-    Batch, BatchError, HEADER_BYTES, PAYLOAD_MAX, RECORD_LENGTH_BYTES, RECORD_MAX, decode_length, encode_frames,
-    encode_length, encode_records, frame_len, read_header, write_header,
+    Batch, BatchBuilder, BatchError, HEADER_BYTES, PAYLOAD_MAX, RECORD_LENGTH_BYTES, RECORD_MAX, decode_length,
+    encode_frames, encode_length, encode_records, frame_len, read_header, write_header, write_record,
 };
+
+/// Extracts a successful result, failing clearly without unwrapping or expecting.
+fn must<T, E: Debug>(result: Result<T, E>, what: &str) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("{what}: {error:?}");
+            std::process::abort()
+        }
+    }
+}
 
 /// The header is a little-endian `u16` dropped count and rejects a short buffer.
 #[test]
@@ -35,10 +48,7 @@ fn batch_round_trips_dropped_and_records() {
         encode_frames(7, [b"first".as_slice(), b"third".as_slice()], &mut out),
         Ok(len)
     );
-    let Ok(batch) = Batch::parse(&out[..len]) else {
-        assert_eq!(0, usize::MAX, "a packed batch must decode");
-        std::process::abort()
-    };
+    let batch = must(Batch::parse(&out[..len]), "a packed batch must decode");
     assert_eq!(batch.dropped, 7);
     assert_eq!(
         batch.records().collect::<Vec<_>>(),
@@ -69,10 +79,50 @@ fn record_at_the_cap_fills_the_payload() {
     let frame = vec![0xABu8; RECORD_MAX];
     let mut out = [0u8; PAYLOAD_MAX];
     assert_eq!(encode_frames(0, [frame.as_slice()], &mut out), Ok(PAYLOAD_MAX));
-    let Ok(batch) = Batch::parse(&out) else {
-        return;
-    };
+    let batch = must(Batch::parse(&out), "the full-payload batch must decode");
     assert_eq!(batch.records().next(), Some(frame.as_slice()));
+}
+
+/// The builder packs frames that fit and leaves an overflow for a later batch.
+#[test]
+fn batch_builder_packs_validated_frames_until_full() {
+    let mut out = [0u8; PAYLOAD_MAX];
+    let mut builder = must(BatchBuilder::new(&mut out, 5), "the header fits");
+    assert!(must(builder.push_frame(b"first"), "the first frame fits"));
+    assert!(!must(
+        builder.push_frame(&vec![0xAA; RECORD_MAX]),
+        "an over-cap frame is not an encoder error"
+    ));
+    assert_eq!(builder.len(), HEADER_BYTES + frame_len(5));
+    let batch = builder.finish();
+    assert_eq!(batch.encoded_len(), HEADER_BYTES + frame_len(5));
+    assert_eq!(batch.dropped, 5);
+    assert_eq!(batch.records().collect::<Vec<_>>(), vec![b"first".as_slice()]);
+    let mut encoded = [0u8; PAYLOAD_MAX];
+    let len = must(batch.encode_payload(&mut encoded), "the built batch encodes");
+    assert_eq!(len, batch.encoded_len());
+    assert_eq!(must(Batch::parse(&encoded[..len]), "the built batch decodes"), batch);
+}
+
+/// Writing a record through a segmented sink emits the prefix and frame verbatim.
+#[test]
+fn write_record_emits_the_prefix_then_frame() {
+    let mut record = [0u8; RECORD_LENGTH_BYTES + 3];
+    let mut written = 0;
+    let len = must(
+        write_record(b"abc", |chunk| {
+            record[written..written + chunk.len()].copy_from_slice(chunk);
+            written += chunk.len();
+        }),
+        "a valid record writes",
+    );
+    assert_eq!(len, frame_len(3));
+    assert_eq!(&record[..written], &[3, 0, b'a', b'b', b'c']);
+    assert_eq!(
+        write_record(b"", |_| {}),
+        Err(BatchError::Value),
+        "an empty frame is rejected"
+    );
 }
 
 /// Raw record regions validate, iterate and re-encode identically.
@@ -87,9 +137,7 @@ fn raw_record_region_validates_and_round_trips() {
     );
     records.copy_from_slice(&out[..len]);
 
-    let Ok(batch) = Batch::from_raw(3, &records[HEADER_BYTES..]) else {
-        return;
-    };
+    let batch = must(Batch::from_raw(3, &records[HEADER_BYTES..]), "the raw region validates");
     assert_eq!(batch.raw_records(), &records[HEADER_BYTES..]);
     assert_eq!(
         batch.records().collect::<Vec<_>>(),
@@ -129,8 +177,9 @@ fn malformed_batches_are_rejected() {
 
     let over_cap = vec![0u8; PAYLOAD_MAX + 1];
     assert_eq!(Batch::parse(&over_cap), Err(BatchError::Length));
+    let over_cap_records = vec![0u8; PAYLOAD_MAX - HEADER_BYTES + 1];
     assert_eq!(
-        encode_records(0, &over_cap[HEADER_BYTES + 1..], &mut [0u8; PAYLOAD_MAX]),
+        encode_records(0, &over_cap_records, &mut [0u8; PAYLOAD_MAX]),
         Err(BatchError::Value),
         "an over-cap raw region is rejected"
     );

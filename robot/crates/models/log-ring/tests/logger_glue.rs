@@ -5,17 +5,28 @@
 //! Link Task uses: gating on the `LOG` request and the pending batch, draining one batch per
 //! tick, publishing through the link seam, and confirming emission when the Link Core reports it.
 
-use std::{vec, vec::Vec};
+use std::{fmt::Debug, vec, vec::Vec};
 
 use log_batch::{Batch, HEADER_BYTES as BATCH_HEADER_BYTES, PAYLOAD_MAX as MAX_BATCH_BYTES, RECORD_LENGTH_BYTES};
-use log_ring::{Admission, LogDrain, LogLink, LogRing, MAX_RECORD_BYTES, StagingBuffer};
+use log_ring::{Admission, LogBatch, LogDrain, LogLink, LogRing, MAX_RECORD_BYTES, StagingBuffer};
+
+/// Extracts a successful result, failing clearly without unwrapping or expecting.
+fn must<T, E: Debug>(result: Result<T, E>, what: &str) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("{what}: {error:?}");
+            std::process::abort()
+        }
+    }
+}
 
 /// Parses a published batch through the shared layout.
 fn parse_batch(payload: &[u8]) -> (u16, Vec<&[u8]>) {
-    let Ok(batch) = Batch::parse(payload) else {
-        assert_eq!(0, usize::MAX, "a published batch must decode through the shared layout");
-        std::process::abort()
-    };
+    let batch = must(
+        Batch::parse(payload),
+        "a published batch must decode through the shared layout",
+    );
     (batch.dropped, batch.records().collect())
 }
 
@@ -91,9 +102,11 @@ impl LogLink for FakeLink {
         self.pending
     }
 
-    fn publish_log_batch(&mut self, batch: &[u8], now_ms: u64) {
+    fn publish_log_batch(&mut self, batch: LogBatch<'_>, now_ms: u64) {
+        let mut encoded = [0u8; MAX_BATCH_BYTES];
+        let len = must(batch.encode_payload(&mut encoded), "a drained batch encodes");
         self.pending = true;
-        self.published.push(batch.to_vec());
+        self.published.push(encoded[..len].to_vec());
         self.published_at.push(now_ms);
     }
 
@@ -164,13 +177,13 @@ fn log_drain_waits_for_request_and_pending_batch_then_reports_drops() {
     for id in 0..3 {
         assert_eq!(ring.push_record(&numbered_record(id, 32)), Admission::Stored);
     }
-    assert!(!LogDrain::sample(&mut ring, &mut link, 0));
+    LogDrain::sample(&mut ring, &mut link, 0);
     assert_eq!(ring.record_count(), 3, "unrequested LOG must not drain the ring");
     assert_eq!(link.published.len(), 0);
 
     // The request arrives; one tick drains one batch and marks the slot pending.
     link.requested = true;
-    assert!(LogDrain::sample(&mut ring, &mut link, 100));
+    LogDrain::sample(&mut ring, &mut link, 100);
     assert_eq!(ring.record_count(), 0);
     assert!(link.pending);
     assert_eq!(link.published_at, [100]);
@@ -187,32 +200,31 @@ fn log_drain_waits_for_request_and_pending_batch_then_reports_drops() {
     for id in 3..5 {
         assert_eq!(ring.push_record(&numbered_record(id, 32)), Admission::Stored);
     }
-    assert!(
-        !LogDrain::sample(&mut ring, &mut link, 200),
-        "pending blocks the next drain"
-    );
-    assert_eq!(ring.record_count(), 2, "the ring accumulates while pending");
+    LogDrain::sample(&mut ring, &mut link, 200);
+    assert_eq!(ring.record_count(), 2, "pending blocks the next drain");
     assert_eq!(link.published.len(), 1);
 
     // The previous batch emits; only the Link Core's emission notice confirms it.
     link.emit();
-    assert!(LogDrain::confirm_emitted(&mut ring, &mut link));
-    assert!(
-        !LogDrain::confirm_emitted(&mut ring, &mut link),
-        "confirmation is one-shot"
-    );
-    assert!(LogDrain::sample(&mut ring, &mut link, 300));
+    LogDrain::confirm_emitted(&mut ring, &mut link);
+    assert!(!link.emitted, "the emission notice is consumed once");
+    LogDrain::confirm_emitted(&mut ring, &mut link);
+    assert!(!link.emitted, "confirmation is one-shot");
+    LogDrain::sample(&mut ring, &mut link, 300);
+    assert_eq!(link.published.len(), 2);
     let (dropped, records) = parse_batch(&link.published[1]);
     assert_eq!(dropped, 0);
     assert_eq!(records.len(), 2);
     link.emit();
-    assert!(LogDrain::confirm_emitted(&mut ring, &mut link));
+    LogDrain::confirm_emitted(&mut ring, &mut link);
+    assert!(!link.emitted);
 
     // Only drops remain: the next emitted batch is a marker-only header.
     assert_eq!(ring.push_record(&vec![0xEE; MAX_RECORD_BYTES + 1]), Admission::Oversize);
     assert_eq!(ring.record_count(), 0);
     assert_eq!(ring.pending_dropped(), 1);
-    assert!(LogDrain::sample(&mut ring, &mut link, 400));
+    LogDrain::sample(&mut ring, &mut link, 400);
+    assert_eq!(link.published.len(), 3);
     assert_eq!(
         link.published[2].len(),
         BATCH_HEADER_BYTES,
@@ -222,10 +234,11 @@ fn log_drain_waits_for_request_and_pending_batch_then_reports_drops() {
     assert_eq!(dropped, 1);
     assert_eq!(records.len(), 0);
     link.emit();
-    assert!(LogDrain::confirm_emitted(&mut ring, &mut link));
+    LogDrain::confirm_emitted(&mut ring, &mut link);
+    assert!(!link.emitted);
 
     // Empty ring with no pending drops produces no batch.
-    assert!(!LogDrain::sample(&mut ring, &mut link, 500));
+    LogDrain::sample(&mut ring, &mut link, 500);
     assert_eq!(link.published.len(), 3);
 }
 
@@ -237,7 +250,7 @@ fn log_drain_rolls_unconfirmed_drops_forward_when_the_link_core_is_replaced() {
     let mut first = FakeLink::new(true);
 
     assert_eq!(ring.push_record(&vec![0xEE; MAX_RECORD_BYTES + 1]), Admission::Oversize);
-    assert!(LogDrain::sample(&mut ring, &mut first, 0));
+    LogDrain::sample(&mut ring, &mut first, 0);
     assert_eq!(first.published.len(), 1);
     assert_eq!(ring.pending_dropped(), 0);
     assert_eq!(ring.unemitted_dropped(), 1, "the drained drop is still in flight");
@@ -247,8 +260,10 @@ fn log_drain_rolls_unconfirmed_drops_forward_when_the_link_core_is_replaced() {
         assert_eq!(ring.push_record(&vec![0xDD; MAX_RECORD_BYTES + 1]), Admission::Oversize);
     }
     let mut replacement = FakeLink::new(true);
-    assert!(
-        LogDrain::sample(&mut ring, &mut replacement, 100),
+    LogDrain::sample(&mut ring, &mut replacement, 100);
+    assert_eq!(
+        replacement.published.len(),
+        1,
         "the replacement core drains without waiting for the old emission"
     );
     let (dropped, records) = parse_batch(&replacement.published[0]);
@@ -257,7 +272,9 @@ fn log_drain_rolls_unconfirmed_drops_forward_when_the_link_core_is_replaced() {
     assert_eq!(ring.unemitted_dropped(), 3);
 
     replacement.emit();
-    assert!(LogDrain::confirm_emitted(&mut ring, &mut replacement));
+    LogDrain::confirm_emitted(&mut ring, &mut replacement);
+    assert!(!replacement.emitted);
     assert_eq!(ring.unemitted_dropped(), 0);
-    assert!(!LogDrain::sample(&mut ring, &mut replacement, 200));
+    LogDrain::sample(&mut ring, &mut replacement, 200);
+    assert_eq!(replacement.published.len(), 1, "an empty ring publishes nothing");
 }

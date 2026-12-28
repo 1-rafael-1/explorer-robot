@@ -20,8 +20,8 @@ use core::{
 use critical_section::RestoreState;
 use defmt::{Encoder, Logger};
 use link_core::LinkCore;
-use link_protocol::{PayloadCodec, Stream, StreamSample, payload::stream::Log};
-use log_ring::{BatchBuffer, LogDrain, LogLink, LogRing, LogRingSource, StagingBuffer};
+use link_protocol::{Stream, StreamSample, payload::stream::Log};
+use log_ring::{BatchBuffer, LogBatch, LogDrain, LogLink, LogRing, LogRingSource, StagingBuffer};
 
 /// The `defmt` global logger for Link-backed Firmware Logs.
 #[defmt::global_logger]
@@ -152,21 +152,24 @@ unsafe impl Logger for RemoteLogger {
 /// The static ring behind the logger's critical section, as a [`LogRingSource`].
 struct SharedRing;
 
-impl LogRingSource for SharedRing {
-    fn take_batch(&mut self, out: &mut BatchBuffer) -> Option<usize> {
+impl SharedRing {
+    /// Runs `operation` over the static ring inside one critical section.
+    fn with_ring<R>(operation: impl FnOnce(&mut LogRing) -> R) -> R {
         critical_section::with(|_cs| {
             // SAFETY: the closure runs in a critical section, so the producer cannot access the ring.
             let ring = unsafe { &mut *LOGGER.ring.get() };
-            LogRing::drain_batch(ring, out)
+            operation(ring)
         })
+    }
+}
+
+impl LogRingSource for SharedRing {
+    fn take_batch<'a>(&mut self, out: &'a mut BatchBuffer) -> Option<LogBatch<'a>> {
+        Self::with_ring(|ring| LogRing::drain(ring, out))
     }
 
     fn confirm_batch(&mut self) {
-        critical_section::with(|_cs| {
-            // SAFETY: the closure runs in a critical section, so the producer cannot access the ring.
-            let ring = unsafe { &mut *LOGGER.ring.get() };
-            LogRing::confirm_emitted(ring);
-        });
+        Self::with_ring(LogRing::confirm_emitted);
     }
 }
 
@@ -185,10 +188,10 @@ impl LogLink for LinkLogs<'_> {
         self.core.stream_pending(Stream::Log)
     }
 
-    fn publish_log_batch(&mut self, batch: &[u8], now_ms: u64) {
-        let Ok(log) = Log::decode(batch) else {
-            return;
-        };
+    fn publish_log_batch(&mut self, batch: LogBatch<'_>, now_ms: u64) {
+        // The ring drain hands over an already validated shared layout batch, so wrapping it in
+        // the link-protocol codec is infallible; drained records and drop counts cannot be lost.
+        let log = Log::from_batch(batch);
         self.core.publish_stream(&StreamSample::Log(log), 0, now_ms);
     }
 
@@ -204,7 +207,7 @@ impl LogLink for LinkLogs<'_> {
 pub fn sample_log(core: &mut LinkCore, now_ms: u64) {
     let mut ring = SharedRing;
     let mut link = LinkLogs { core };
-    let _ = LogDrain::sample(&mut ring, &mut link, now_ms);
+    LogDrain::sample(&mut ring, &mut link, now_ms);
 }
 
 /// Confirms the last drained batch once the Link Core reports the `LOG` frame left it.
@@ -214,5 +217,5 @@ pub fn sample_log(core: &mut LinkCore, now_ms: u64) {
 pub fn confirm_log_emitted(core: &mut LinkCore) {
     let mut ring = SharedRing;
     let mut link = LinkLogs { core };
-    let _ = LogDrain::confirm_emitted(&mut ring, &mut link);
+    LogDrain::confirm_emitted(&mut ring, &mut link);
 }

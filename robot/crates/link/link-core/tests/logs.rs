@@ -14,7 +14,7 @@ use link_protocol::{
     ids::Stream,
     payload::{
         control::{HelloAck, RateEntry},
-        stream::{LOG_PAYLOAD_MAX, Log, encode_log_batch},
+        stream::{Log, encode_log_batch},
     },
     sim::{FakeRemote, Faults, Wire},
 };
@@ -62,7 +62,7 @@ fn emit_stream(core: &mut LinkCore) -> Option<(Stream, u16, Vec<u8>)> {
 
 /// Publishes one `LOG` batch with a single complete frame.
 fn publish_log(core: &mut LinkCore, dropped: u16, frame: &[u8], now_ms: u64) {
-    let mut bytes = [0u8; LOG_PAYLOAD_MAX];
+    let mut bytes = [0u8; Log::ENCODED_LEN];
     let Ok(len) = encode_log_batch(dropped, [frame], &mut bytes) else {
         return;
     };

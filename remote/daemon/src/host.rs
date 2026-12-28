@@ -29,7 +29,7 @@ use crate::{
     config::{ConfigError, Store},
     discovery::{Choice, Discovery, DiscoveryHandle},
     link::{Link, LinkConfig, LinkError, LinkHandle, LinkState},
-    log_capture::LogCaptureMode,
+    log_capture::{BannerStream, LogCaptureMode, SessionPolicy},
     relay::Relay,
     schema::{Connection, ConnectionState},
 };
@@ -144,7 +144,8 @@ impl Host {
 
         let (control, commands) = mpsc::unbounded_channel();
         let (manager_stop, manager_stopped) = watch::channel(false);
-        let headless_capture = log_capture.wants_session();
+        let session_policy = log_capture.session_policy();
+        let headless_capture = session_policy.owns_session();
         let manager = Manager {
             relay: Arc::clone(&relay),
             store: Arc::clone(&store),
@@ -152,6 +153,7 @@ impl Host {
             epoch,
             verbose,
             log_capture,
+            session_policy,
             control: commands,
             link: None,
             manual: None,
@@ -190,6 +192,7 @@ impl Host {
         Ok(HostHandle {
             addr,
             url,
+            banner_stream: session_policy.banner_stream(),
             app_shutdown,
             manager_stop,
             discovery,
@@ -205,6 +208,8 @@ pub struct HostHandle {
     addr: SocketAddr,
     /// The URL a browser opens.
     url: String,
+    /// Where the startup URL and build stamp are printed.
+    banner_stream: BannerStream,
     /// The app server's graceful-shutdown handle (close code 1001).
     app_shutdown: ShutdownHandle,
     /// The Session manager's stop signal.
@@ -260,7 +265,6 @@ impl HostHandle {
 pub async fn run(host: Host) -> Result<(), HostError> {
     // In Log Capture mode stdout belongs to decoded Firmware Logs and loss markers only, so the
     // daemon's URL and build stamp move to stderr (ADR-0070).
-    let logs_mode = host.log_capture.wants_session();
     let handle = host.start().await?;
     let url = handle.url().to_owned();
     let stamp = format!(
@@ -271,12 +275,15 @@ pub async fn run(host: Host) -> Result<(), HostError> {
         crate::build_identity::dirty(),
         crate::build_identity::BUILD_UNIX,
     );
-    if logs_mode {
-        eprintln!("{url}");
-        eprintln!("{stamp}");
-    } else {
-        println!("{url}");
-        println!("{stamp}");
+    match handle.banner_stream {
+        BannerStream::Stderr => {
+            eprintln!("{url}");
+            eprintln!("{stamp}");
+        }
+        BannerStream::Stdout => {
+            println!("{url}");
+            println!("{stamp}");
+        }
     }
     if let Err(error) = tokio::signal::ctrl_c().await {
         eprintln!("{PROGRAM_NAME}: the interrupt handler failed: {error}");
@@ -382,6 +389,8 @@ struct Manager {
     verbose: bool,
     /// The Log Capture mode; an enabled mode owns the Session headlessly.
     log_capture: LogCaptureMode,
+    /// The Session-ownership policy derived once from `log_capture`.
+    session_policy: SessionPolicy,
     /// The control channel from the app hooks.
     control: mpsc::UnboundedReceiver<Control>,
     /// The running link, when a Session is wanted.
@@ -421,8 +430,8 @@ struct Manager {
 impl Manager {
     /// Runs the control loop until shutdown.
     async fn run(mut self, mut stop: watch::Receiver<bool>) {
-        if self.log_capture.wants_session() {
-            self.trace("Log Capture owns the Session");
+        if let Some(message) = self.session_policy.startup_trace() {
+            self.trace(message);
         }
         let mut interval = time::interval(MANAGER_POLL);
         interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
@@ -464,7 +473,7 @@ impl Manager {
                 self.retry_blocked = false;
                 self.trace("an app authenticated; a Session is wanted");
             }
-            command @ (Control::Release | Control::Disconnect) if self.log_capture.wants_session() => {
+            command @ (Control::Release | Control::Disconnect) if self.session_policy.holds_session_on_app_detach() => {
                 let message = if matches!(command, Control::Release) {
                     "the last app closed; Log Capture holds the Session"
                 } else {

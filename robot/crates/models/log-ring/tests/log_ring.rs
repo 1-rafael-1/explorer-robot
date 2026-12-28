@@ -4,17 +4,28 @@
 //! packing and the low-rate-versus-stall saturation scenario. The `std` feature exists only to
 //! enable this harness; the crate itself is always `no_std`.
 
-use std::{vec, vec::Vec};
+use std::{fmt::Debug, vec, vec::Vec};
 
 use log_batch::{HEADER_BYTES as BATCH_HEADER_BYTES, PAYLOAD_MAX as MAX_BATCH_BYTES, RECORD_LENGTH_BYTES};
 use log_ring::{Admission, LogRing, MAX_RECORD_BYTES, StagingBuffer};
 
+/// Extracts a successful result, failing clearly without unwrapping or expecting.
+fn must<T, E: Debug>(result: Result<T, E>, what: &str) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("{what}: {error:?}");
+            std::process::abort()
+        }
+    }
+}
+
 /// Parses a batch through the shared layout: header, then complete records with no trailing bytes.
 fn parse_batch(payload: &[u8]) -> (u16, Vec<&[u8]>) {
-    let Ok(batch) = log_batch::Batch::parse(payload) else {
-        assert_eq!(0, usize::MAX, "a batch must decode through the shared layout");
-        std::process::abort()
-    };
+    let batch = must(
+        log_batch::Batch::parse(payload),
+        "a batch must decode through the shared layout",
+    );
     (batch.dropped, batch.records().collect())
 }
 

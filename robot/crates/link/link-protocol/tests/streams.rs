@@ -9,14 +9,14 @@ use link_protocol::{
     decode_stream, encode_stream,
     ids::{ProcedureId, Stream},
     payload::stream::{
-        Activity, ActivityStage, Calibration, CalibrationStatus, LOG_PAYLOAD_MAX, LOG_RECORD_MAX, LidarCloud, Log,
-        Motion, Perception, Power, encode_log_batch,
+        Activity, ActivityStage, Calibration, CalibrationStatus, LOG_RECORD_MAX, LidarCloud, Log, Motion, Perception,
+        Power, encode_log_batch,
     },
 };
 
 /// Encodes `sample` and decodes it back, asserting the value survives unchanged.
 fn assert_round_trip(sample: &StreamSample<'_>) {
-    let mut buffer = [0u8; LOG_PAYLOAD_MAX];
+    let mut buffer = [0u8; Log::ENCODED_LEN];
     let Ok(written) = encode_stream(sample, &mut buffer) else {
         return;
     };
@@ -240,7 +240,7 @@ fn calibration_round_trips_statuses() {
 
 /// Encodes a `LOG` batch with the producer helper, or returns `None` on an encode error.
 fn log_bytes(dropped: u16, frames: &[&[u8]]) -> Option<Vec<u8>> {
-    let mut bytes = [0u8; LOG_PAYLOAD_MAX];
+    let mut bytes = [0u8; Log::ENCODED_LEN];
     let len = encode_log_batch(dropped, frames.iter().copied(), &mut bytes).ok()?;
     Some(bytes[..len].to_vec())
 }
@@ -295,11 +295,33 @@ fn log_accepts_a_record_at_the_cap() {
     let Some(bytes) = log_bytes(0, &[&frame]) else {
         return;
     };
-    assert_eq!(bytes.len(), LOG_PAYLOAD_MAX);
+    assert_eq!(bytes.len(), Log::ENCODED_LEN);
     let Ok(log) = Log::decode(&bytes) else {
         return;
     };
     assert_eq!(log.records().next(), Some(frame.as_slice()));
+}
+
+/// A validated shared batch wraps infallibly and encodes without changing the wire bytes.
+#[test]
+fn log_from_validated_shared_batch_round_trips() {
+    let Some(bytes) = log_bytes(4, &[b"abc", b"de"]) else {
+        return;
+    };
+    let Ok(batch) = log_batch::Batch::parse(&bytes) else {
+        return;
+    };
+    let log = Log::from_batch(batch);
+    assert_eq!(log.dropped, 4);
+    assert_eq!(
+        log.records().collect::<Vec<_>>(),
+        vec![b"abc".as_slice(), b"de".as_slice()]
+    );
+    let mut encoded = [0u8; Log::ENCODED_LEN];
+    let Ok(written) = log.encode_into(&mut encoded) else {
+        return;
+    };
+    assert_eq!(&encoded[..written], bytes.as_slice());
 }
 
 /// `LOG` decoding rejects every structural violation strictly while frame bytes stay opaque.
@@ -327,14 +349,19 @@ fn log_rejects_malformed_batches() {
         Err(CodecError::Length),
         "a trailing byte after a complete record is rejected"
     );
-    let over_cap = vec![0u8; LOG_PAYLOAD_MAX + 1];
+    assert_eq!(
+        Log::from_raw(0, &[1]),
+        Err(CodecError::Length),
+        "from_raw maps the shared layout error to the codec vocabulary"
+    );
+    let over_cap = vec![0u8; Log::ENCODED_LEN + 1];
     assert_eq!(
         Log::decode(&over_cap),
         Err(CodecError::Length),
         "a payload over the 1024-byte cap is rejected"
     );
     let oversized = vec![0x11u8; LOG_RECORD_MAX + 1];
-    let mut buffer = [0u8; LOG_PAYLOAD_MAX];
+    let mut buffer = [0u8; Log::ENCODED_LEN];
     assert_eq!(
         encode_log_batch(0, [b"".as_slice()], &mut buffer),
         Err(EncodeError::Value),
