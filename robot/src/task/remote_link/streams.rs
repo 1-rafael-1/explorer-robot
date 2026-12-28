@@ -18,8 +18,6 @@ use core::sync::atomic::{AtomicU32, Ordering};
 #[cfg(feature = "bench_bridge_telemetry")]
 use defmt::info;
 use link_core::LinkCore;
-#[cfg(feature = "remote_logging")]
-use link_protocol::{PayloadCodec, payload::stream::Log};
 use link_protocol::{
     ProcedureId, Stream, StreamSample,
     payload::stream::{
@@ -272,18 +270,7 @@ pub(super) fn motion_sample() -> Motion {
 /// un-emitted batch waiting on `THROTTLE` is never overwritten and the ring accumulates meanwhile.
 #[cfg(feature = "remote_logging")]
 fn sample_log(core: &mut LinkCore, now_ms: u64) {
-    if core.stream_pending(Stream::Log) || !core.stream_requested(Stream::Log) {
-        return;
-    }
-
-    let mut batch = [0u8; log_ring::MAX_BATCH_BYTES];
-    let Some(len) = crate::remote_logging::drain_batch(&mut batch) else {
-        return;
-    };
-    let Ok(log) = Log::decode(&batch[..len]) else {
-        return;
-    };
-    core.publish_stream(&StreamSample::Log(log), 0, now_ms);
+    crate::remote_logging::sample_log(core, now_ms);
 }
 
 /// Publish the Activity snapshot, borrowing a Manual Drive label when needed.

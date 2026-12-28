@@ -6,33 +6,16 @@
 
 use std::{vec, vec::Vec};
 
-use log_ring::{
-    Admission, BATCH_HEADER_BYTES, LogRing, MAX_BATCH_BYTES, MAX_RECORD_BYTES, RECORD_LENGTH_BYTES, StagingBuffer,
-};
+use log_batch::{HEADER_BYTES as BATCH_HEADER_BYTES, PAYLOAD_MAX as MAX_BATCH_BYTES, RECORD_LENGTH_BYTES};
+use log_ring::{Admission, LogRing, MAX_RECORD_BYTES, StagingBuffer};
 
-/// Parses a batch strictly: header, then length-prefixed complete records with no trailing bytes.
+/// Parses a batch through the shared layout: header, then complete records with no trailing bytes.
 fn parse_batch(payload: &[u8]) -> (u16, Vec<&[u8]>) {
-    assert!(
-        payload.len() >= BATCH_HEADER_BYTES,
-        "a batch must include the dropped header"
-    );
-    assert!(payload.len() <= MAX_BATCH_BYTES, "a batch must not exceed 1024 bytes");
-    let dropped = u16::from_le_bytes([payload[0], payload[1]]);
-    let mut records = Vec::new();
-    let mut offset = BATCH_HEADER_BYTES;
-    while offset < payload.len() {
-        assert!(
-            offset + RECORD_LENGTH_BYTES <= payload.len(),
-            "a record length prefix must be complete"
-        );
-        let len = usize::from(u16::from_le_bytes([payload[offset], payload[offset + 1]]));
-        offset += RECORD_LENGTH_BYTES;
-        assert!(len > 0, "a zero-length record must not be emitted");
-        assert!(offset + len <= payload.len(), "a record must be complete");
-        records.push(&payload[offset..offset + len]);
-        offset += len;
-    }
-    (dropped, records)
+    let Ok(batch) = log_batch::Batch::parse(payload) else {
+        assert_eq!(0, usize::MAX, "a batch must decode through the shared layout");
+        std::process::abort()
+    };
+    (batch.dropped, batch.records().collect())
 }
 
 /// Builds a deterministic record of `len` bytes whose first four bytes are `id`.

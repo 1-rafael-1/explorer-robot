@@ -989,6 +989,8 @@ pub struct LinkCore {
     sequences: [u16; Stream::COUNT],
     /// The bitmap of streams with a valid sample, indexed by [`Stream::index`].
     has_sample: u8,
+    /// The bitmap of streams that emitted a frame since their last [`LinkCore::take_stream_emitted`].
+    emitted_since_check: u8,
     /// The stream index to try first on the next emission, for round-robin fairness.
     cursor: usize,
     /// The number of unknown inbound stream ids ignored so far.
@@ -1052,6 +1054,7 @@ impl LinkCore {
             firmware_rate_chz: [0; Stream::COUNT],
             sequences: [0; Stream::COUNT],
             has_sample: 0,
+            emitted_since_check: 0,
             cursor: 0,
             unknown_streams: 0,
             commands: CommandState::new(),
@@ -1141,6 +1144,18 @@ impl LinkCore {
     pub const fn stream_emitted(&self, stream: Stream) -> bool {
         let index = stream.index();
         self.has_sample & (1u8 << index) != 0 && !self.schedule[index].pending
+    }
+
+    /// Returns whether `stream` emitted a frame since the previous call, clearing the notice.
+    ///
+    /// This is the one-shot emission fact the `LOG` drain uses to confirm a batch after it leaves
+    /// the core, so callers never parse wire frames to discover it (ADR-0070).
+    #[must_use]
+    pub const fn take_stream_emitted(&mut self, stream: Stream) -> bool {
+        let mask = 1u8 << stream.index();
+        let emitted = self.emitted_since_check & mask != 0;
+        self.emitted_since_check &= !mask;
+        emitted
     }
 
     /// Returns the last accepted command sequence.
@@ -1477,6 +1492,7 @@ impl LinkCore {
             schedule.last_emitted_hash = fingerprint;
             schedule.changed = false;
             schedule.pending = false;
+            self.emitted_since_check |= 1 << index;
             self.cursor = (index + 1) % Stream::COUNT;
             return Some(written);
         }

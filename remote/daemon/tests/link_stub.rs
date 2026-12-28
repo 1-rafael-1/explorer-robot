@@ -489,7 +489,7 @@ async fn log_batches_decode_with_dropped_and_gap_markers() {
     let stub = start(scenario);
     let relay = Arc::new(Mutex::new(Relay::new()));
     let fixture = capture_fixture();
-    let handle = Link::with_log_capture(config(&stub), Arc::clone(&relay), Arc::clone(&fixture.capture)).spawn();
+    let handle = Link::with_log_capture(config(&stub), Arc::clone(&relay), fixture.mode.clone()).spawn();
 
     assert!(
         wait_connected(&handle).await,
@@ -535,7 +535,7 @@ async fn no_log_frames_warn_on_stderr_and_keep_the_session_alive() {
         Duration::from_secs(5),
         "the real 5 s warning is exercised here"
     );
-    let handle = Link::with_log_capture(config, Arc::clone(&relay), Arc::clone(&fixture.capture)).spawn();
+    let handle = Link::with_log_capture(config, Arc::clone(&relay), fixture.mode.clone()).spawn();
 
     assert!(
         wait_connected(&handle).await,
@@ -560,6 +560,17 @@ async fn no_log_frames_warn_on_stderr_and_keep_the_session_alive() {
     );
     // PING keeps the headless Session live past the stall window without any app or LOG traffic.
     tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        fixture
+            .err
+            .lines()
+            .into_iter()
+            .filter(|line| line.contains("no Firmware Logs"))
+            .count(),
+        1,
+        "the no-log warning fires once: {}",
+        fixture.err.text()
+    );
     assert!(
         matches!(handle.state(), LinkState::Connected { .. }),
         "the no-log warning must keep the Session alive: {:?}",

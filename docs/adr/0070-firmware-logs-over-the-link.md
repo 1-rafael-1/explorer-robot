@@ -74,7 +74,14 @@ than a state snapshot and repeating it would duplicate decoded lines. The payloa
 | 2 | records | zero or more records: `len u16` little-endian followed by `len` bytes of one complete defmt frame |
 
 The batch never exceeds the 1024-byte Stream payload cap; a record that would overflow the batch
-waits for the next tick. `LOG` is the reserved `Stream` id `0x0014`, now implemented: the wire
+waits for the next tick. The batch byte layout (header, record framing, validation, iteration and
+packing) lives in the dependency-free `no_std` `log-batch` crate; the robot's `log-ring` keeps the
+buffering policy on top of it and `link-protocol`'s `Log` codec implements its payload seam on the
+same layout. The Link Task's `LOG` drain handshake owns the request/pending gate, ring drain,
+publish and emission confirmation in `log-ring`, with `LinkCore` exposing a one-shot emission
+notice so `flush_tx` never parses Link frames to detect a `LOG` batch.
+
+`LOG` is the reserved `Stream` id `0x0014`, now implemented: the wire
 change is an additive minor bump (`link-protocol` 2.4.0, `PROTOCOL_MINOR = 4`). `LOG`'s baseline
 rate is **0**: it is requested at 10 Hz (1000 centi-Hz) in `HELLO` only by a Log Capture; without
 such a request the robot emits no log traffic and the `HELLO_ACK` advertises the stream disabled.
@@ -109,8 +116,11 @@ following the table's defmt encoding (raw or rzCOBS). It writes one decoded Firm
 to **stdout**, line-flushed, using defmt's own decoded timestamp/level/text form; daemon
 diagnostics, including the startup URL and build stamp, remain on **stderr**. The app server still
 runs and the app may still attach; `LOG` frames are routed to the capture sink and never enter the
-Relay's stream slots or App Snapshot, so the App Boundary is unchanged. If no `LOG` frames arrive
-within 5 s following Session bring-up, the daemon warns on stderr and keeps the Session alive.
+Relay's stream slots or App Snapshot, so the App Boundary is unchanged. The capture mode owns its
+per-Session sequence and warning timer behind one small interface: the Host asks it whether a
+headless Session is wanted, and the link/Session delegates batch, invalid-batch and warning-tick
+handling to it. If no `LOG` frames arrive within 5 s following Session bring-up, the daemon warns
+once on stderr and keeps the Session alive.
 
 The Remote App **Log View** is deliberately deferred; its raw requirement is recorded separately
 and is not part of this feature.

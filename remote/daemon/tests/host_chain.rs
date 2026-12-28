@@ -13,7 +13,7 @@ mod capture_support;
 
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -33,7 +33,7 @@ use remote_daemon::{
     config::Store,
     discovery::{Discovery, DiscoveryConfig},
     host::Host,
-    log_capture::{LogCapture, LogElfError},
+    log_capture::{LogCapture, LogCaptureMode, LogElfError},
 };
 use serde_json::{Value, json};
 
@@ -88,14 +88,14 @@ fn store_with(device: Option<DeviceId>, token: &str) -> (tempfile::TempDir, Arc<
 
 /// Starts the wired daemon on an ephemeral loopback port.
 async fn start_host(discovery: Discovery, store: Arc<Store>) -> remote_daemon::host::HostHandle {
-    start_host_with(discovery, store, None).await
+    start_host_with(discovery, store, LogCaptureMode::off()).await
 }
 
 /// Starts the wired daemon with an optional Log Capture sink.
 async fn start_host_with(
     discovery: Discovery,
     store: Arc<Store>,
-    log_capture: Option<Arc<Mutex<LogCapture>>>,
+    log_capture: LogCaptureMode,
 ) -> remote_daemon::host::HostHandle {
     let host = Host {
         discovery,
@@ -632,7 +632,7 @@ async fn logs_mode_holds_a_headless_session_and_decodes_to_stdout() {
     );
     let (_dir, store) = store_with(Some(DeviceId::new(DEVICE)), TOKEN);
     let fixture = capture_fixture();
-    let host = start_host_with(discovery, store, Some(Arc::clone(&fixture.capture))).await;
+    let host = start_host_with(discovery, store, fixture.mode.clone()).await;
 
     assert!(
         wait_until(Duration::from_secs(10), || fixture.out.contains(ERROR_LINE)).await,
@@ -669,7 +669,7 @@ async fn logs_mode_serves_the_app_concurrently_and_keeps_log_out_of_the_snapshot
     );
     let (_dir, store) = store_with(Some(DeviceId::new(DEVICE)), TOKEN);
     let fixture = capture_fixture();
-    let host = start_host_with(discovery, store, Some(Arc::clone(&fixture.capture))).await;
+    let host = start_host_with(discovery, store, fixture.mode.clone()).await;
 
     let mut client = open_app(&host).await;
     let mut connected = false;
@@ -728,7 +728,7 @@ async fn logs_mode_decodes_rzcobs_records_from_a_firmware_table() {
     );
     let (_dir, store) = store_with(Some(DeviceId::new(DEVICE)), TOKEN);
     let fixture = capture_with_elf(&rzcobs_firmware_elf());
-    let host = start_host_with(discovery, store, Some(Arc::clone(&fixture.capture))).await;
+    let host = start_host_with(discovery, store, fixture.mode.clone()).await;
 
     assert!(
         wait_until(Duration::from_secs(10), || fixture.out.contains(ERROR_LINE)).await,
@@ -776,7 +776,7 @@ async fn logs_mode_skips_decode_errors_and_rate_limits_stderr() {
     );
     let (_dir, store) = store_with(Some(DeviceId::new(DEVICE)), TOKEN);
     let fixture = capture_fixture();
-    let host = start_host_with(discovery, store, Some(Arc::clone(&fixture.capture))).await;
+    let host = start_host_with(discovery, store, fixture.mode.clone()).await;
 
     assert!(
         wait_until(Duration::from_secs(10), || fixture.out.contains(WARN_LINE)).await,

@@ -16,7 +16,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use remote_daemon::log_capture::LogCapture;
+use remote_daemon::log_capture::{LogCapture, LogCaptureMode};
 
 /// The decoded line for the info frame with timestamp 1.234567 s and value 42.
 pub const INFO_LINE: &str = "1.234567 INFO Hello from firmware: 42!";
@@ -129,8 +129,8 @@ impl Write for SharedOutput {
 
 /// A scripted capture plus its output and diagnostic streams.
 pub struct CaptureFixture {
-    /// The capture sink shared with the link.
-    pub capture: Arc<Mutex<LogCapture>>,
+    /// The Log Capture mode shared with the host and link.
+    pub mode: LogCaptureMode,
     /// The decoded-line/marker stream.
     pub out: SharedOutput,
     /// The diagnostics stream.
@@ -153,7 +153,7 @@ pub fn capture_with_elf(path: &std::path::Path) -> CaptureFixture {
         "load the capture ELF",
     );
     CaptureFixture {
-        capture: Arc::new(Mutex::new(capture)),
+        mode: LogCaptureMode::on(Arc::new(Mutex::new(capture))),
         out,
         err,
     }

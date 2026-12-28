@@ -10,6 +10,9 @@ repository = "https://github.com/1-rafael-1/explorer-robot"
 [lints]
 workspace = true
 
+[dependencies]
+log-batch = { path = "../../link/log-batch" }
+
 [features]
 # Host test harness only; the crate itself is always `no_std`.
 std = []

@@ -14,7 +14,7 @@ use remote_daemon::{
     config::Store,
     discovery::{Discovery, DiscoveryConfig},
     host::{Host, run},
-    log_capture::LogCapture,
+    log_capture::{LogCapture, LogCaptureMode},
 };
 
 fn main() -> ExitCode {
@@ -30,8 +30,8 @@ fn main() -> ExitCode {
 /// Builds the wired pieces from the command line and serves until Ctrl+C.
 fn start(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let log_capture = match &cli.logs {
-        Some(path) => Some(Arc::new(std::sync::Mutex::new(LogCapture::stdout(path)?))),
-        None => None,
+        Some(path) => LogCaptureMode::on(Arc::new(std::sync::Mutex::new(LogCapture::stdout(path)?))),
+        None => LogCaptureMode::off(),
     };
     let config_path = match &cli.config {
         Some(path) => path.clone(),

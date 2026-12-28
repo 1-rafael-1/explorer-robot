@@ -787,12 +787,7 @@ async fn flush_tx(core: &mut LinkCore, uart: &mut BufferedUart<'_>, scratch: &mu
             scratch.len = len;
             scratch.written = 0;
             #[cfg(feature = "remote_logging")]
-            if let Ok(frame) = link_protocol::Frame::decode(&scratch.buf[..len], link_protocol::Direction::RobotToPc)
-                && frame.header.class == link_protocol::Class::Stream
-                && link_protocol::ids::Stream::from_wire(frame.header.id) == Some(link_protocol::ids::Stream::Log)
-            {
-                crate::remote_logging::confirm_emitted();
-            }
+            crate::remote_logging::confirm_log_emitted(core);
         }
 
         let remaining = &scratch.buf[scratch.written..scratch.len];

@@ -403,137 +403,51 @@ impl<'a> PayloadCodec<'a> for Calibration {
 }
 
 /// The largest `LOG` batch payload, equal to the robot-to-PC stream payload cap.
-pub const LOG_PAYLOAD_MAX: usize = 1024;
-
-/// The bytes of the little-endian record length prefix in a `LOG` batch.
-const LOG_RECORD_LENGTH_BYTES: usize = 2;
+pub const LOG_PAYLOAD_MAX: usize = log_batch::PAYLOAD_MAX;
 
 /// The largest single defmt frame a `LOG` batch can carry.
 ///
 /// A record is one complete defmt frame, never truncated or split (ADR-0070).
-pub const LOG_RECORD_MAX: usize = LOG_PAYLOAD_MAX - Log::HEADER_LEN - LOG_RECORD_LENGTH_BYTES;
+pub const LOG_RECORD_MAX: usize = log_batch::RECORD_MAX;
 
 /// A `LOG` sample: one batch of Firmware Logs (ADR-0070).
 ///
 /// The wire layout is a little-endian `u16` dropped count followed by zero or more records, each
 /// a little-endian `u16` length and that many opaque bytes of one complete defmt frame. The
-/// record bytes are never interpreted here; structural validity (no zero-length records, no
-/// truncated or trailing bytes, and at most [`LOG_PAYLOAD_MAX`] bytes in total) is enforced
-/// strictly on both decode and construction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Log<'a> {
-    /// The saturating count of Firmware Logs dropped since the previous emitted batch.
-    pub dropped: u16,
-    /// The validated, length-prefixed record region (everything after the dropped header).
-    records: &'a [u8],
-}
-
+/// shared [`log_batch`] crate owns the byte layout, validation, iteration and packing; this type
+/// is its codec seam. The record bytes are never interpreted here; structural validity (no
+/// zero-length records, no truncated or trailing bytes, and at most [`LOG_PAYLOAD_MAX`] bytes in
+/// total) is enforced strictly on both decode and construction.
+pub use log_batch::Batch as Log;
 /// An iterator over the complete defmt frames in a [`Log`] batch.
 ///
 /// The frames borrow the decoded payload; each item is one complete frame's bytes, with its
 /// little-endian length prefix stripped.
-#[derive(Clone, Debug)]
-pub struct LogRecords<'a> {
-    /// The remaining length-prefixed records.
-    bytes: &'a [u8],
-}
+pub use log_batch::Records as LogRecords;
 
-impl<'a> Iterator for LogRecords<'a> {
-    type Item = &'a [u8];
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.bytes.is_empty() {
-            return None;
-        }
-        let len = usize::from(read_u16_le(self.bytes, 0));
-        let (record, rest) = self.bytes[LOG_RECORD_LENGTH_BYTES..].split_at(len);
-        self.bytes = rest;
-        Some(record)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (0, None)
+/// Maps the shared batch layout error onto the wire decoder's error vocabulary.
+const fn map_decode_error(error: log_batch::BatchError) -> CodecError {
+    match error {
+        log_batch::BatchError::Length | log_batch::BatchError::BufferTooSmall => CodecError::Length,
+        log_batch::BatchError::Value => CodecError::Value,
     }
 }
 
-impl<'a> Log<'a> {
-    /// The fixed batch header length: the little-endian `dropped` count.
-    pub const HEADER_LEN: usize = 2;
-
-    /// The largest encoded payload length, equal to [`LOG_PAYLOAD_MAX`].
-    pub const ENCODED_LEN: usize = LOG_PAYLOAD_MAX;
-
-    /// Builds a batch from a dropped count and a raw length-prefixed record region.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError::Length`] when the total payload or a record is truncated or over the
-    /// cap, and [`CodecError::Value`] for a zero-length record.
-    pub fn from_raw(dropped: u16, records: &'a [u8]) -> Result<Self, CodecError> {
-        if Self::HEADER_LEN + records.len() > LOG_PAYLOAD_MAX {
-            return Err(CodecError::Length);
-        }
-        validate_records(records)?;
-        Ok(Self { dropped, records })
+/// Maps the shared batch layout error onto the wire encoder's error vocabulary.
+const fn map_encode_error(error: log_batch::BatchError) -> EncodeError {
+    match error {
+        log_batch::BatchError::BufferTooSmall => EncodeError::BufferTooSmall,
+        log_batch::BatchError::Length | log_batch::BatchError::Value => EncodeError::Value,
     }
-
-    /// Builds a marker-only batch: a dropped count and no records (ADR-0070).
-    #[must_use]
-    pub const fn marker(dropped: u16) -> Self {
-        Self { dropped, records: &[] }
-    }
-
-    /// Returns the raw length-prefixed record region.
-    #[must_use]
-    pub const fn raw_records(&self) -> &'a [u8] {
-        self.records
-    }
-
-    /// Iterates over the complete defmt frames in this batch, in wire order.
-    #[must_use]
-    pub const fn records(&self) -> LogRecords<'a> {
-        LogRecords { bytes: self.records }
-    }
-}
-
-/// Validates a length-prefixed record region strictly.
-fn validate_records(mut bytes: &[u8]) -> Result<(), CodecError> {
-    while !bytes.is_empty() {
-        if bytes.len() < LOG_RECORD_LENGTH_BYTES {
-            return Err(CodecError::Length);
-        }
-        let len = usize::from(read_u16_le(bytes, 0));
-        if len == 0 {
-            return Err(CodecError::Value);
-        }
-        if len > LOG_RECORD_MAX || bytes.len() - LOG_RECORD_LENGTH_BYTES < len {
-            return Err(CodecError::Length);
-        }
-        bytes = &bytes[LOG_RECORD_LENGTH_BYTES + len..];
-    }
-    Ok(())
 }
 
 impl<'a> PayloadCodec<'a> for Log<'a> {
     fn decode(bytes: &'a [u8]) -> Result<Self, CodecError> {
-        if bytes.len() > LOG_PAYLOAD_MAX || bytes.len() < Self::HEADER_LEN {
-            return Err(CodecError::Length);
-        }
-        let dropped = read_u16_le(bytes, 0);
-        Self::from_raw(dropped, &bytes[Self::HEADER_LEN..])
+        log_batch::Batch::parse(bytes).map_err(map_decode_error)
     }
 
     fn encode_into(&self, out: &mut [u8]) -> Result<usize, EncodeError> {
-        let needed = Self::HEADER_LEN + self.records.len();
-        if needed > LOG_PAYLOAD_MAX {
-            return Err(EncodeError::Value);
-        }
-        if out.len() < needed {
-            return Err(EncodeError::BufferTooSmall);
-        }
-        write_u16_le(out, 0, self.dropped);
-        out[Self::HEADER_LEN..needed].copy_from_slice(self.records);
-        Ok(needed)
+        log_batch::Batch::encode_payload(self, out).map_err(map_encode_error)
     }
 }
 
@@ -550,29 +464,5 @@ pub fn encode_log_batch<'a, I>(dropped: u16, frames: I, out: &mut [u8]) -> Resul
 where
     I: IntoIterator<Item = &'a [u8]>,
 {
-    if out.len() < Log::HEADER_LEN {
-        return Err(EncodeError::BufferTooSmall);
-    }
-    write_u16_le(out, 0, dropped);
-    let mut written = Log::HEADER_LEN;
-    for frame in frames {
-        if frame.is_empty() {
-            return Err(EncodeError::Value);
-        }
-        let len = u16::try_from(frame.len()).map_err(|_| EncodeError::Value)?;
-        let end = written
-            .checked_add(LOG_RECORD_LENGTH_BYTES)
-            .and_then(|value| value.checked_add(frame.len()))
-            .ok_or(EncodeError::Value)?;
-        if end > LOG_PAYLOAD_MAX {
-            return Err(EncodeError::Value);
-        }
-        if end > out.len() {
-            return Err(EncodeError::BufferTooSmall);
-        }
-        write_u16_le(out, written, len);
-        out[written + LOG_RECORD_LENGTH_BYTES..end].copy_from_slice(frame);
-        written = end;
-    }
-    Ok(written)
+    log_batch::encode_frames(dropped, frames, out).map_err(map_encode_error)
 }

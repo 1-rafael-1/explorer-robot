@@ -11,6 +11,7 @@ use std::{
     fmt,
     io::Write,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -227,6 +228,88 @@ enum ElfBytesError {
     Invalid(String),
 }
 
+/// The pending no-log warning for the current capture Session.
+#[derive(Clone, Copy, Debug)]
+struct NoLogWarning {
+    /// When the warning fires if no Firmware Log arrived first.
+    deadline: Instant,
+    /// The configured timeout named in the warning line.
+    timeout: Duration,
+}
+
+/// The daemon's Log Capture mode and its small caller interface.
+///
+/// Disabled mode makes every Session operation a no-op; enabled mode shares the sink and keeps
+/// the per-Session sequence, warning deadline and output routing inside it. The Host asks
+/// [`Self::wants_session`] for headless ownership, and `Link`/`Session` hand it the `LOG` batches
+/// and timer ticks without checking whether a capture exists.
+#[derive(Clone, Debug, Default)]
+pub struct LogCaptureMode {
+    /// The shared capture sink when Log Capture mode is enabled.
+    sink: Option<Arc<Mutex<LogCapture>>>,
+}
+
+impl LogCaptureMode {
+    /// Returns the disabled mode: no capture, no headless Session.
+    #[must_use]
+    pub const fn off() -> Self {
+        Self { sink: None }
+    }
+
+    /// Returns an enabled mode over `sink`.
+    #[must_use]
+    pub const fn on(sink: Arc<Mutex<LogCapture>>) -> Self {
+        Self { sink: Some(sink) }
+    }
+
+    /// Returns whether a Log Capture wants a Session without a Remote App.
+    #[must_use]
+    pub const fn wants_session(&self) -> bool {
+        self.sink.is_some()
+    }
+
+    /// Starts a capture Session at `now`, resetting the per-Session sequence and warning timer.
+    pub fn begin_session(&self, now: Instant, timeout: Duration) {
+        if let Some(sink) = &self.sink {
+            lock_capture(sink).begin_session(now, timeout);
+        }
+    }
+
+    /// Hands one decoded `LOG` batch to the capture, if enabled.
+    pub fn on_batch(&self, seq: u16, log: &Log<'_>) {
+        if let Some(sink) = &self.sink {
+            lock_capture(sink).on_batch(seq, log);
+        }
+    }
+
+    /// Hands one structurally malformed `LOG` batch to the capture, if enabled.
+    pub fn on_invalid_batch(&self, seq: u16, detail: &str) {
+        if let Some(sink) = &self.sink {
+            lock_capture(sink).on_invalid_batch(seq, detail);
+        }
+    }
+
+    /// Advances the no-log warning timer for the current Session, if enabled.
+    pub fn tick_warning(&self, now: Instant) {
+        if let Some(sink) = &self.sink {
+            lock_capture(sink).tick_warning(now);
+        }
+    }
+
+    /// Returns the next no-log warning deadline, if capture is enabled and still waiting.
+    #[must_use]
+    pub fn warning_deadline(&self) -> Option<Instant> {
+        self.sink
+            .as_ref()
+            .and_then(|sink| lock_capture(sink).warning_deadline())
+    }
+}
+
+/// Locks the capture sink, recovering a guard if another thread panicked while holding it.
+fn lock_capture(capture: &Mutex<LogCapture>) -> MutexGuard<'_, LogCapture> {
+    capture.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// One Log Capture sink: the loaded table, its output streams and its sequence/error state.
 pub struct LogCapture {
     /// The firmware's defmt table.
@@ -237,8 +320,8 @@ pub struct LogCapture {
     err: Box<dyn Write + Send>,
     /// The last `LOG` batch sequence seen in the current Session.
     last_seq: Option<u16>,
-    /// Whether any `LOG` batch arrived in the current Session.
-    received_any: bool,
+    /// The pending no-log warning for the current Session, if still unresolved.
+    warning: Option<NoLogWarning>,
     /// The last decode-error diagnostic time, for rate limiting.
     last_error_at: Option<Instant>,
     /// Decode errors suppressed since the last reported diagnostic.
@@ -254,7 +337,7 @@ impl LogCapture {
             out,
             err,
             last_seq: None,
-            received_any: false,
+            warning: None,
             last_error_at: None,
             suppressed_errors: 0,
         }
@@ -295,16 +378,37 @@ impl LogCapture {
         Ok(Self::new(FirmwareLogs::from_elf_bytes(bytes)?, out, err))
     }
 
-    /// Resets the per-Session sequence and received state before a new Session brings up.
-    pub const fn reset_session(&mut self) {
+    /// Starts a capture Session at `now`, resetting the sequence and arming the no-log warning.
+    ///
+    /// Any `LOG` batch before the deadline resolves the warning; otherwise [`Self::tick_warning`]
+    /// emits it once on the diagnostics stream and keeps the Session open.
+    pub fn begin_session(&mut self, now: Instant, timeout: Duration) {
         self.last_seq = None;
-        self.received_any = false;
+        self.warning = Some(NoLogWarning {
+            deadline: now + timeout,
+            timeout,
+        });
     }
 
-    /// Returns whether any `LOG` batch arrived since the last [`Self::reset_session`].
+    /// Returns the no-log warning deadline while the current Session is still waiting for one.
     #[must_use]
-    pub const fn received_any(&self) -> bool {
-        self.received_any
+    pub fn warning_deadline(&self) -> Option<Instant> {
+        self.warning.map(|warning| warning.deadline)
+    }
+
+    /// Advances the no-log warning timer, warning once when the deadline passes without logs.
+    pub fn tick_warning(&mut self, now: Instant) {
+        let Some(warning) = self.warning else {
+            return;
+        };
+        if now < warning.deadline {
+            return;
+        }
+        self.warning = None;
+        let seconds = warning.timeout.as_secs_f64();
+        self.emit_diagnostic(&format!(
+            "{PROGRAM_NAME}: no Firmware Logs arrived within {seconds} s; keeping the Session open"
+        ));
     }
 
     /// Handles one decoded `LOG` batch.
@@ -327,17 +431,9 @@ impl LogCapture {
         self.report_decode_error(detail);
     }
 
-    /// Writes the no-log warning to the diagnostics stream.
-    pub fn warn_no_logs(&mut self, timeout: Duration) {
-        let seconds = timeout.as_secs_f64();
-        self.emit_diagnostic(&format!(
-            "{PROGRAM_NAME}: no Firmware Logs arrived within {seconds} s; keeping the Session open"
-        ));
-    }
-
-    /// Tracks the `LOG` sequence and emits the gap marker on a jump.
+    /// Tracks the `LOG` sequence, resolves the warning and emits the gap marker on a jump.
     fn note_sequence(&mut self, seq: u16) {
-        self.received_any = true;
+        self.warning = None;
         if let Some(previous) = self.last_seq
             && seq != previous.wrapping_add(1)
         {
@@ -387,7 +483,131 @@ impl fmt::Debug for LogCapture {
             .debug_struct("LogCapture")
             .field("logs", &self.logs)
             .field("last_seq", &self.last_seq)
-            .field("received_any", &self.received_any)
+            .field("warning", &self.warning)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io,
+        sync::{Arc, Mutex},
+    };
+
+    use super::*;
+
+    /// A recording writer shared with the test.
+    #[derive(Clone, Default)]
+    struct Recorder {
+        /// The recorded bytes.
+        bytes: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Recorder {
+        /// Returns everything recorded as text.
+        fn text(&self) -> String {
+            let bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+    }
+
+    impl Write for Recorder {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if let Ok(mut bytes) = self.bytes.lock() {
+                bytes.extend_from_slice(buf);
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Builds a capture over the fixture ELF and recording outputs.
+    fn capture() -> (LogCapture, Recorder, Recorder) {
+        let out = Recorder::default();
+        let err = Recorder::default();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/firmware.elf");
+        let capture =
+            LogCapture::from_elf_path(&path, Box::new(out.clone()), Box::new(err.clone())).unwrap_or_else(|error| {
+                assert_eq!(error.to_string().len(), usize::MAX, "the fixture ELF loads: {error}");
+                std::process::abort()
+            });
+        (capture, out, err)
+    }
+
+    /// The warning fires once at the deadline, resets for a new Session and stays on stderr.
+    #[test]
+    fn warning_fires_once_and_resets_for_a_new_session() {
+        let (mut capture, out, err) = capture();
+        let base = Instant::now();
+        capture.begin_session(base, Duration::from_secs(5));
+        assert_eq!(capture.warning_deadline(), Some(base + Duration::from_secs(5)));
+
+        capture.tick_warning(base + Duration::from_secs(4));
+        assert_eq!(err.text(), "", "no warning before the deadline");
+        capture.tick_warning(base + Duration::from_secs(5));
+        let diagnostics = err.text();
+        assert_eq!(diagnostics.lines().count(), 1, "the warning fires once");
+        assert!(diagnostics.contains("within 5 s"), "the timeout is named");
+        assert!(diagnostics.contains("keeping the Session open"));
+        assert_eq!(capture.warning_deadline(), None);
+        assert!(out.text().is_empty(), "the warning stays off stdout");
+
+        capture.tick_warning(base + Duration::from_secs(10));
+        assert_eq!(err.text().lines().count(), 1, "the warning does not repeat");
+
+        capture.begin_session(base + Duration::from_secs(20), Duration::from_secs(5));
+        assert_eq!(capture.warning_deadline(), Some(base + Duration::from_secs(25)));
+        capture.tick_warning(base + Duration::from_secs(25));
+        assert_eq!(err.text().lines().count(), 2, "a new Session arms a fresh warning");
+    }
+
+    /// A batch resolves the pending warning and a new Session resets the gap sequence.
+    #[test]
+    fn batch_resolves_the_warning_and_a_new_session_resets_the_sequence() {
+        let (mut capture, out, err) = capture();
+        let base = Instant::now();
+        capture.begin_session(base, Duration::from_secs(5));
+        capture.on_batch(1, &Log::marker(2));
+        assert_eq!(capture.warning_deadline(), None, "a batch resolves the warning");
+        capture.tick_warning(base + Duration::from_secs(10));
+        assert_eq!(err.text(), "");
+        assert_eq!(out.text(), "!! firmware-logs dropped: 2\n");
+
+        capture.begin_session(base + Duration::from_secs(20), Duration::from_secs(5));
+        capture.on_batch(1, &Log::marker(0));
+        assert!(
+            !out.text().contains("log batch gap"),
+            "the new Session restarts at its first sequence"
+        );
+        capture.on_batch(3, &Log::marker(0));
+        assert!(out.text().contains("!! log batch gap: seq 1 -> 3"));
+    }
+
+    /// The mode interface is a no-op when disabled and delegates the Session lifecycle when on.
+    #[test]
+    fn mode_off_is_inert_and_mode_on_owns_the_session_lifecycle() {
+        let off = LogCaptureMode::off();
+        let base = Instant::now();
+        assert!(!off.wants_session());
+        off.begin_session(base, Duration::from_secs(5));
+        assert_eq!(off.warning_deadline(), None);
+        off.on_batch(1, &Log::marker(0));
+        off.on_invalid_batch(2, "bad");
+        off.tick_warning(base + Duration::from_secs(10));
+
+        let (capture, out, err) = capture();
+        let mode = LogCaptureMode::on(Arc::new(Mutex::new(capture)));
+        assert!(mode.wants_session());
+        mode.begin_session(base, Duration::from_secs(5));
+        assert_eq!(mode.warning_deadline(), Some(base + Duration::from_secs(5)));
+        mode.on_batch(1, &Log::marker(3));
+        assert_eq!(mode.warning_deadline(), None);
+        mode.tick_warning(base + Duration::from_secs(10));
+        assert_eq!(err.text(), "");
+        assert_eq!(out.text(), "!! firmware-logs dropped: 3\n");
     }
 }

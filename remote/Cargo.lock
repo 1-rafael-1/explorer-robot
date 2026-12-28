@@ -986,6 +986,9 @@ dependencies = [
 [[package]]
 name = "link-protocol"
 version = "2.4.0"
+dependencies = [
+ "log-batch",
+]
 
 [[package]]
 name = "linux-raw-sys"
@@ -1001,6 +1004,10 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 dependencies = [
  "serde_core",
 ]
+
+[[package]]
+name = "log-batch"
+version = "0.1.0"
 
 [[package]]
 name = "mach2"

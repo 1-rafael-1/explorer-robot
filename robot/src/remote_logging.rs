@@ -7,8 +7,10 @@
 //! counted by the ring; frames are never truncated. The producer path runs in a critical section
 //! and never awaits or blocks.
 //!
-//! The 10 Hz Link Task drains at most one 1024-byte batch per tick through [`drain_batch`]. There
-//! is no RTT tee: a `remote_logging` build has no RTT log sink.
+//! The 10 Hz Link Task drains at most one 1024-byte batch per tick through [`sample_log`] and
+//! confirms its emission through [`confirm_log_emitted`]. The `log-ring` drain handshake owns the
+//! request/pending gate and the emission confirmation; this module adapts the static ring and the
+//! Link Core to it. There is no RTT tee: a `remote_logging` build has no RTT log sink.
 
 use core::{
     cell::UnsafeCell,
@@ -17,7 +19,9 @@ use core::{
 
 use critical_section::RestoreState;
 use defmt::{Encoder, Logger};
-use log_ring::{LogRing, MAX_BATCH_BYTES, StagingBuffer};
+use link_core::LinkCore;
+use link_protocol::{PayloadCodec, Stream, StreamSample, payload::stream::Log};
+use log_ring::{BatchBuffer, LogDrain, LogLink, LogRing, LogRingSource, StagingBuffer};
 
 /// The `defmt` global logger for Link-backed Firmware Logs.
 #[defmt::global_logger]
@@ -145,26 +149,70 @@ unsafe impl Logger for RemoteLogger {
     }
 }
 
-/// Drains at most one 1024-byte batch from the log ring.
-///
-/// Runs in a critical section so it cannot race the producer path on either core. Returns `None`
-/// when the ring has neither a record nor a pending drop.
-pub fn drain_batch(out: &mut [u8; MAX_BATCH_BYTES]) -> Option<usize> {
-    critical_section::with(|_cs| {
-        // SAFETY: the closure runs in a critical section, so the producer cannot access the ring.
-        let ring = unsafe { &mut *LOGGER.ring.get() };
-        ring.drain_batch(out)
-    })
+/// The static ring behind the logger's critical section, as a [`LogRingSource`].
+struct SharedRing;
+
+impl LogRingSource for SharedRing {
+    fn take_batch(&mut self, out: &mut BatchBuffer) -> Option<usize> {
+        critical_section::with(|_cs| {
+            // SAFETY: the closure runs in a critical section, so the producer cannot access the ring.
+            let ring = unsafe { &mut *LOGGER.ring.get() };
+            LogRing::drain_batch(ring, out)
+        })
+    }
+
+    fn confirm_batch(&mut self) {
+        critical_section::with(|_cs| {
+            // SAFETY: the closure runs in a critical section, so the producer cannot access the ring.
+            let ring = unsafe { &mut *LOGGER.ring.get() };
+            LogRing::confirm_emitted(ring);
+        });
+    }
 }
 
-/// Marks the last drained batch as emitted by the Link Core.
+/// The Link Core as the [`LogLink`] seam.
+struct LinkLogs<'a> {
+    /// The core this tick publishes into and reads emission facts from.
+    core: &'a mut LinkCore,
+}
+
+impl LogLink for LinkLogs<'_> {
+    fn log_requested(&self) -> bool {
+        self.core.stream_requested(Stream::Log)
+    }
+
+    fn log_pending(&self) -> bool {
+        self.core.stream_pending(Stream::Log)
+    }
+
+    fn publish_log_batch(&mut self, batch: &[u8], now_ms: u64) {
+        let Ok(log) = Log::decode(batch) else {
+            return;
+        };
+        self.core.publish_stream(&StreamSample::Log(log), 0, now_ms);
+    }
+
+    fn take_log_emitted(&mut self) -> bool {
+        self.core.take_stream_emitted(Stream::Log)
+    }
+}
+
+/// Drains and publishes at most one `LOG` batch for this 10 Hz tick.
 ///
-/// Called from the Link Task after the emitted `LOG` frame leaves the core; the next drain then
-/// carries only new drops. Without this confirmation the next drain keeps the in-flight count.
-pub fn confirm_emitted() {
-    critical_section::with(|_cs| {
-        // SAFETY: the closure runs in a critical section, so the producer cannot access the ring.
-        let ring = unsafe { &mut *LOGGER.ring.get() };
-        ring.confirm_emitted();
-    });
+/// `LogDrain` owns the request/pending gate, the ring drain and the publish; the ring is accessed
+/// only inside its critical section and the Link Core is never parsed from the wire.
+pub fn sample_log(core: &mut LinkCore, now_ms: u64) {
+    let mut ring = SharedRing;
+    let mut link = LinkLogs { core };
+    let _ = LogDrain::sample(&mut ring, &mut link, now_ms);
+}
+
+/// Confirms the last drained batch once the Link Core reports the `LOG` frame left it.
+///
+/// Called after [`LinkCore::next_frame`] returns a frame; the drain checks the core's one-shot
+/// emission notice instead of parsing the frame. The next drain then carries only new drops.
+pub fn confirm_log_emitted(core: &mut LinkCore) {
+    let mut ring = SharedRing;
+    let mut link = LinkLogs { core };
+    let _ = LogDrain::confirm_emitted(&mut ring, &mut link);
 }

@@ -2,8 +2,10 @@
 //!
 //! [`LogRing`] owns the robot-side Firmware Log buffering rules: a fixed 8 KiB drop-oldest ring
 //! of complete encoded frames, a saturating dropped-record count and packing into a Log Stream
-//! batch of at most 1024 bytes. [`StagingBuffer`] owns the 512-byte staging acceptance for one
-//! frame across a defmt logger's `acquire`/`write`/`release` cycle.
+//! batch of at most 1024 bytes. The batch byte layout lives in the dependency-free [`log_batch`]
+//! crate; this crate keeps the buffering policy and delegates header and record framing to it.
+//! [`StagingBuffer`] owns the 512-byte staging acceptance for one frame across a defmt logger's
+//! `acquire`/`write`/`release` cycle.
 //!
 //! The crate is `#![no_std]` and depends on neither `defmt` nor the firmware or a HAL. The
 //! logger glue, the critical section and the Link Task supply those; the `std` feature exists only
@@ -12,20 +14,18 @@
 #![no_std]
 #![warn(missing_docs)]
 
+mod drain;
+
+pub use drain::{LogDrain, LogLink, LogRingSource};
+
 /// Maximum bytes in one complete encoded Firmware Log record.
 pub const MAX_RECORD_BYTES: usize = 512;
 
 /// Fixed ring capacity in bytes, including each stored record's two-byte length prefix.
 pub const RING_BYTES: usize = 8 * 1024;
 
-/// Maximum Log Stream batch payload in bytes.
-pub const MAX_BATCH_BYTES: usize = 1024;
-
-/// Bytes in a batch's leading dropped-record count.
-pub const BATCH_HEADER_BYTES: usize = 2;
-
-/// Bytes prefixed to each record in the ring and in a batch.
-pub const RECORD_LENGTH_BYTES: usize = 2;
+/// The fixed buffer that receives one drained Log Stream batch.
+pub type BatchBuffer = [u8; log_batch::PAYLOAD_MAX];
 
 /// The outcome of offering one encoded record to [`LogRing`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,9 +122,10 @@ impl Default for StagingBuffer {
 
 /// The fixed drop-oldest ring of complete Firmware Log records.
 ///
-/// Records are stored as `len: u16` little-endian followed by the complete frame bytes, matching
-/// the record encoding inside a Log Stream batch. The ring holds at most [`RING_BYTES`] bytes of
-/// framed records and drops the oldest record whenever a new record needs space.
+/// Records are stored as `len: u16` little-endian followed by the complete frame bytes, the same
+/// record framing the shared [`log_batch`] layout uses inside a Log Stream batch. The ring holds
+/// at most [`RING_BYTES`] bytes of framed records and drops the oldest record whenever a new
+/// record needs space.
 #[derive(Debug)]
 pub struct LogRing {
     /// The circular byte storage.
@@ -168,11 +169,11 @@ impl LogRing {
             self.count_drop();
             return Admission::Oversize;
         }
-        let Ok(len) = u16::try_from(record.len()) else {
+        let Ok(length) = log_batch::encode_length(record.len()) else {
             self.count_drop();
             return Admission::Oversize;
         };
-        let framed = RECORD_LENGTH_BYTES + record.len();
+        let framed = log_batch::frame_len(record.len());
         if framed > RING_BYTES {
             self.count_drop();
             return Admission::Oversize;
@@ -181,8 +182,8 @@ impl LogRing {
             self.evict_oldest();
         }
         let tail = self.used;
-        self.write_at(tail, &len.to_le_bytes());
-        self.write_at(tail + RECORD_LENGTH_BYTES, record);
+        self.write_at(tail, &length);
+        self.write_at(tail + log_batch::RECORD_LENGTH_BYTES, record);
         self.used += framed;
         self.records += 1;
         Admission::Stored
@@ -200,31 +201,31 @@ impl LogRing {
         self.push_record(staging.bytes())
     }
 
-    /// Drains at most one 1024-byte batch payload into `out`.
+    /// Drains at most one batch payload into `out`.
     ///
     /// The payload starts with the little-endian pending dropped count, followed by zero or more
-    /// `len: u16` little-endian length-prefixed complete records. When the ring has no records but
-    /// drops are pending, it returns a marker-only batch. When there is neither a record nor a
-    /// pending drop, it returns [`None`].
+    /// `len: u16` little-endian length-prefixed complete records, using the shared [`log_batch`]
+    /// layout. When the ring has no records but drops are pending, it returns a marker-only
+    /// batch. When there is neither a record nor a pending drop, it returns [`None`].
     ///
     /// The batch's drop count remains in flight until [`LogRing::confirm_emitted`] is called. If
     /// the Link Core is replaced before emission, the next drain carries the unconfirmed count
     /// forward instead of silently losing it.
-    pub fn drain_batch(&mut self, out: &mut [u8; MAX_BATCH_BYTES]) -> Option<usize> {
+    pub fn drain_batch(&mut self, out: &mut BatchBuffer) -> Option<usize> {
         if self.records == 0 && self.dropped == 0 && self.unemitted_dropped == 0 {
             return None;
         }
 
         let dropped = self.take_dropped();
-        out[..BATCH_HEADER_BYTES].copy_from_slice(&dropped.to_le_bytes());
+        log_batch::write_header(out, dropped).ok()?;
         if self.records == 0 {
-            return Some(BATCH_HEADER_BYTES);
+            return Some(log_batch::HEADER_BYTES);
         }
 
-        let mut offset = BATCH_HEADER_BYTES;
+        let mut offset = log_batch::HEADER_BYTES;
         while self.records > 0 {
-            let framed = RECORD_LENGTH_BYTES + self.length_at(0);
-            if offset + framed > MAX_BATCH_BYTES {
+            let framed = log_batch::frame_len(self.length_at(0));
+            if offset + framed > log_batch::PAYLOAD_MAX {
                 break;
             }
             self.copy_from_ring(0, &mut out[offset..offset + framed]);
@@ -300,7 +301,7 @@ impl LogRing {
     fn length_at(&self, offset: usize) -> usize {
         let low = self.read_byte(offset);
         let high = self.read_byte(offset + 1);
-        usize::from(u16::from_le_bytes([low, high]))
+        log_batch::decode_length([low, high])
     }
 
     /// Copies `dst.len()` bytes from a logical offset from the head, wrapping at the ring end.
@@ -336,7 +337,7 @@ impl LogRing {
 
     /// Evicts the oldest complete record and counts it as dropped.
     fn evict_oldest(&mut self) {
-        let framed = RECORD_LENGTH_BYTES + self.length_at(0);
+        let framed = log_batch::frame_len(self.length_at(0));
         self.advance_head(framed);
         self.count_drop();
     }

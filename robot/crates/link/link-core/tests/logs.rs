@@ -291,6 +291,7 @@ fn pending_guard_distinguishes_un_emitted_and_emitted_batches() {
     let (mut core, mut wire, mut remote) = harness();
     assert!(!core.stream_pending(Stream::Log));
     assert!(!core.stream_emitted(Stream::Log));
+    assert!(!core.take_stream_emitted(Stream::Log));
 
     publish_log(&mut core, 0, b"A", 0);
     assert!(core.stream_pending(Stream::Log));
@@ -298,6 +299,7 @@ fn pending_guard_distinguishes_un_emitted_and_emitted_batches() {
     core.tick(500);
     assert!(emit_bytes(&mut core).is_none());
     assert!(core.stream_pending(Stream::Log), "no request leaves the slot pending");
+    assert!(!core.take_stream_emitted(Stream::Log), "publishing is not emission");
 
     request_log(&mut core, &mut wire, &mut remote, 500);
     let Some(_) = emit_stream(&mut core) else {
@@ -305,8 +307,17 @@ fn pending_guard_distinguishes_un_emitted_and_emitted_batches() {
     };
     assert!(!core.stream_pending(Stream::Log));
     assert!(core.stream_emitted(Stream::Log));
+    assert!(
+        core.take_stream_emitted(Stream::Log),
+        "emission reports a one-shot notice"
+    );
+    assert!(
+        !core.take_stream_emitted(Stream::Log),
+        "the emission notice is cleared on take"
+    );
 
     publish_log(&mut core, 1, b"B", 600);
     assert!(core.stream_pending(Stream::Log));
     assert!(!core.stream_emitted(Stream::Log));
+    assert!(!core.take_stream_emitted(Stream::Log));
 }
