@@ -262,7 +262,9 @@ enters the Relay's stream slots or App Snapshot, and the Bridge's single-client
 rule means the systemd user unit or another daemon must be stopped or given the
 flag for a capture to connect. The
 [daemon README](../../remote/daemon/README.md#capturing-firmware-logs---logs-)
-has the capture workflow and caveats.
+has the flag reference and caveats, and the
+[assembled-robot runbook](../operate.md#7-capture-firmware-logs-over-the-link-untethered)
+has the end-to-end build, flash and capture recipe.
 
 There is deliberately **no token flag**: a pairing secret is never accepted on
 the command line, so it cannot land in shell history, process listings or

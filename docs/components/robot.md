@@ -337,6 +337,9 @@ To stream the telemetry set over the Link instead of RTT, add
 cargo build -p explorer-robot --release --features telemetry_logs,remote_logging
 ```
 
+The full build, ELF-matching and daemon capture recipe is in the
+[assembled-robot runbook: Capture Firmware Logs over the Link](../operate.md#7-capture-firmware-logs-over-the-link-untethered).
+
 Turns Test also carries the telemetry-gated DMP lifecycle A/B. The baseline
 `--features telemetry_logs` build stops and restarts the DMP between turns;
 `--features telemetry_logs_dmp_continuous` holds one stream across all turns,

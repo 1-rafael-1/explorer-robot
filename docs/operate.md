@@ -119,7 +119,103 @@ robot sends `LIDAR_CLOUD` over the Link and the Remote App draws it in the
 scan updates only in Room Scan, while the robot is stationary — it is not shown
 live while Straight Drive or Turns Test are running.
 
-## 7. What does not work yet
+## 7. Capture Firmware Logs over the Link (untethered)
+
+Use **Log Capture** when you want the robot's **Firmware Logs** over the Wi-Fi Link
+without a probe and laptop tether. Flashing and memory access still use `probe-rs`;
+this replaces only the logging transport. The build matrix and the no-RTT consequence
+are in [Robot](components/robot.md#logging-feature-matrix).
+
+### Build and keep the matching ELF
+
+Choose the build for the logs you want:
+
+- `--features telemetry_logs,remote_logging` streams the high-rate telemetry log set
+  (what `telemetry_logs` alone sends over RTT).
+- `--features remote_logging` streams only the build's default log sites, without the
+  high-rate telemetry sites.
+
+From the repository root:
+
+```sh
+cargo build -p explorer-robot --release --features telemetry_logs,remote_logging
+cp target/thumbv8m.main-none-eabihf/release/explorer-robot /path/to/explorer-robot-telemetry.elf
+cargo run -p explorer-robot --release --features telemetry_logs,remote_logging
+```
+
+Copy the ELF somewhere stable **before** flashing or rebuilding: the daemon decodes
+Firmware Logs against that exact ELF, and deliberately has no ELF auto-search. If you
+rebuild the firmware, use the new ELF for the next capture; a stale ELF produces
+decode errors on stderr and skipped records.
+
+A `remote_logging` build links no RTT log sink and prints no logs through `probe-rs`;
+flash/reset as usual and disconnect the probe and tether once the build has booted.
+There is no RTT tee: to get probe logs, build with `telemetry_logs` without
+`remote_logging`.
+
+### Stop any competing daemon
+
+The Bridge allows one authenticated client. If the systemd user unit or another daemon
+is running, stop it first (or add `--logs <ELF>` to its command line):
+
+```sh
+systemctl --user stop explorer-robot-remote-daemon
+```
+
+Also stop any other daemon on this PC; the Discovery Beacon listener also binds UDP
+9001. Pairing uses the existing per-user token store from
+[step 4](#4-open-the-app-and-pair); there is no token flag on the capture command.
+
+### Start the capture
+
+The matching firmware ELF must be supplied; the daemon holds the Session headlessly
+and requests `LOG` at 10 Hz even with no app open:
+
+```sh
+# from remote/
+cargo run -p remote-daemon -- --logs /path/to/explorer-robot-telemetry.elf > firmware.log
+```
+
+Or with the installed binary, from any directory:
+
+```sh
+explorer-robot-remote-daemon --logs /path/to/explorer-robot-telemetry.elf > firmware.log
+```
+
+- **stdout** (`firmware.log` here) receives one decoded Firmware Log per line, flushed,
+  plus the loss markers below. Pipe it to a file or agent, or watch it live with
+  `tail -f firmware.log`.
+- **stderr** receives daemon startup/diagnostics (including the URL and build stamp in
+  capture mode), decode errors and the 5 s no-log warning. Leave stderr on the terminal
+  or redirect it separately; it never contaminates the capture.
+
+The app server still runs while capturing, so the Remote App may attach to the printed
+URL; `LOG` is routed only to the capture and never enters the App Snapshot or App
+Boundary. The Remote App **Log View** is not built yet.
+
+With the capture running, run the test from the panel as usual (for example
+**Test Mode** → **Turns Test** or **Straight Drive**), then stop the capture with
+`Ctrl-C`. Use the untethered build and matching ELF for the whole run.
+
+### Read the capture
+
+Decoded lines keep defmt's timestamp, level and text. Two fixed markers are plain
+lines in the capture:
+
+- `!! firmware-logs dropped: N` — the robot's 8 KiB ring overflowed or an oversize
+  record (over 512 bytes) was dropped; the next batch reports the count.
+- `!! log batch gap: seq A -> B` — one or more `LOG` batches were lost over the Link
+  or at the Bridge (latest-wins coalescing); the missing sequence range is not
+  recoverable.
+
+If the Session is up but no Firmware Logs arrive for 5 s, the daemon prints a warning
+on stderr and keeps the Session alive: check that the flashed build includes
+`remote_logging`, that the supplied ELF matches it, and that the robot is paired and
+reachable. Malformed/undecodable records are reported on stderr (rate-limited) and
+skipped while capture continues; a wrong ELF is the usual cause. Logs are not retained
+or replayed by the daemon — the redirected file or pipe is the capture.
+
+## 8. What does not work yet
 
 - **Coast-and-Avoid** has not been run on the assembled robot; the next step is
   collision control tuned for the LiDAR's position. **Attempt Straight Line**

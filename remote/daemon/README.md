@@ -175,7 +175,11 @@ cargo run -p remote-daemon -- --logs ../path/to/explorer-robot > firmware.log
 
 The Bridge allows one authenticated client, so a running daemon (for example the
 systemd user unit below) must be stopped or given `--logs` for a capture to
-connect; a second daemon is refused with `busy`.
+connect; a second daemon is refused with `busy` (on the same PC, a second daemon also
+cannot bind the Discovery Beacon UDP port 9001). The
+[assembled-robot runbook](../../docs/operate.md#7-capture-firmware-logs-over-the-link-untethered)
+walks through building and flashing the matching firmware, keeping its ELF, stopping
+the unit, running the capture and reading the loss markers.
 
 ## The config store
 
