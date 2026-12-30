@@ -8,19 +8,12 @@ MEMORY {
     FLASH : ORIGIN = 0x10000000, LENGTH = 2048K - 8K
     FLASH_STORAGE : ORIGIN = 0x10000000 + 2048K - 8K, LENGTH = 8K
     /*
-     * RAM consists of 8 banks, SRAM0-SRAM7, with a striped mapping.
-     * This is usually good for performance, as it distributes load on
-     * those banks evenly.
+     * 520 KiB total SRAM: SRAM0-SRAM7 are the 512 KiB striped main region;
+     * SRAM8 and SRAM9 are two direct-mapped 4 KiB banks at 0x20080000 and
+     * 0x20081000. They are adjacent in the address map, so one RAM region
+     * covers the whole 520 KiB and the stack starts at the top of SRAM9.
      */
-    RAM : ORIGIN = 0x20000000, LENGTH = 512K
-    /*
-     * RAM banks 8 and 9 use a direct mapping. They can be used to have
-     * memory areas dedicated for some specific job, improving predictability
-     * of access times.
-     * Example: Separate stacks for core0 and core1.
-     */
-    SRAM4 : ORIGIN = 0x20080000, LENGTH = 4K
-    SRAM5 : ORIGIN = 0x20081000, LENGTH = 4K
+    RAM : ORIGIN = 0x20000000, LENGTH = 520K
 }
 
 SECTIONS {
