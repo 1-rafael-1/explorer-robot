@@ -19,20 +19,56 @@ use embedded_graphics::{
 };
 
 /// Raw RGB565 channel values for a palette colour.
-type Rgb = (u8, u8, u8);
+#[derive(Debug, Clone, Copy)]
+struct Rgb {
+    /// Red channel (0..=31).
+    r: u8,
+    /// Green channel (0..=63).
+    g: u8,
+    /// Blue channel (0..=31).
+    b: u8,
+}
+
+impl Rgb {
+    /// Build a channel triple.
+    const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+
+    /// Whether every channel fits the RGB565 5-6-5 layout.
+    const fn fits_rgb565(self) -> bool {
+        self.r <= 31 && self.g <= 63 && self.b <= 31
+    }
+
+    /// Whether two colours have identical channels.
+    const fn same(self, other: Self) -> bool {
+        self.r == other.r && self.g == other.g && self.b == other.b
+    }
+}
+
+/// One named palette colour and the slot it occupies.
+#[derive(Debug, Clone, Copy)]
+struct NamedColour {
+    /// Palette slot index.
+    slot: usize,
+    /// Channel values for the slot.
+    rgb: Rgb,
+}
 
 /// Assemble the sixteen palette slots from the named colours.
 ///
 /// Named colours fill their declared slots; every other slot repeats index 0
-/// ([`BG`]), the background and unknown-colour fallback.
-const fn palette_channels(named: &[(usize, Rgb)]) -> [Rgb; 16] {
-    let mut channels = [(0, 0, 0); 16];
+/// ([`BG`]), the background and unknown-colour fallback. This is the single
+/// place that validates slots and fills placeholders.
+const fn palette_channels(named: &[NamedColour]) -> [Rgb; 16] {
+    let mut channels = [Rgb::new(0, 0, 0); 16];
     let mut occupied = [false; 16];
     let mut i = 0;
     while i < named.len() {
-        let slot = named[i].0;
+        let slot = named[i].slot;
         assert!(slot < 16, "palette slot out of range");
-        channels[slot] = named[i].1;
+        assert!(named[i].rgb.fits_rgb565(), "RGB565 channel out of range");
+        channels[slot] = named[i].rgb;
         occupied[slot] = true;
         i += 1;
     }
@@ -53,8 +89,8 @@ const fn palette_colours(channels: [Rgb; 16]) -> [Rgb565; 16] {
     let mut palette = [Rgb565::new(0, 0, 0); 16];
     let mut i = 0;
     while i < 16 {
-        let (r, g, b) = channels[i];
-        palette[i] = Rgb565::new(r, g, b);
+        let color = channels[i];
+        palette[i] = Rgb565::new(color.r, color.g, color.b);
         i += 1;
     }
     palette
@@ -82,8 +118,8 @@ macro_rules! define_palette {
         )*
 
         /// The named colours with their palette slots and channels.
-        const NAMED_COLOURS: &[(usize, Rgb)] = &[
-            $( ($index, ($r, $g, $b)) ),*
+        const NAMED_COLOURS: &[NamedColour] = &[
+            $( NamedColour { slot: $index, rgb: Rgb { r: $r, g: $g, b: $b } } ),*
         ];
 
         /// The channels of every palette slot, with placeholders filled from
@@ -138,54 +174,20 @@ const _: () = {
 
     let named = NAMED_COLOURS;
 
-    // Every named slot is in range and its channels fit RGB565, so distinct
-    // channel triples are distinct colours.
-    let mut i = 0;
-    while i < named.len() {
-        assert!(named[i].0 < PALETTE_CHANNELS.len(), "palette slot out of range");
-        let (r, g, b) = named[i].1;
-        assert!(r <= 31 && g <= 63 && b <= 31, "RGB565 channel out of range");
-        i += 1;
-    }
-
     // Named indices, and the colours at those indices in the shipped table,
-    // are pairwise distinct.
-    i = 0;
+    // are pairwise distinct. Slot range, channel range and placeholder filling
+    // are all enforced once by `palette_channels`.
+    let mut i = 0;
     while i < named.len() {
         let mut j = i + 1;
         while j < named.len() {
-            assert!(named[i].0 != named[j].0, "named palette indices must be distinct");
-            let a = PALETTE_CHANNELS[named[i].0];
-            let b = PALETTE_CHANNELS[named[j].0];
-            assert!(
-                a.0 != b.0 || a.1 != b.1 || a.2 != b.2,
-                "named palette colours must be distinct"
-            );
+            assert!(named[i].slot != named[j].slot, "named palette indices must be distinct");
+            let a = PALETTE_CHANNELS[named[i].slot];
+            let b = PALETTE_CHANNELS[named[j].slot];
+            assert!(!a.same(b), "named palette colours must be distinct");
             j += 1;
         }
         i += 1;
-    }
-
-    // Every unnamed slot is a placeholder set to BG (index 0).
-    let bg = PALETTE_CHANNELS[BG_INDEX];
-    let mut slot = 0;
-    while slot < PALETTE_CHANNELS.len() {
-        let mut is_named = false;
-        let mut i = 0;
-        while i < named.len() {
-            if named[i].0 == slot {
-                is_named = true;
-            }
-            i += 1;
-        }
-        if !is_named {
-            let c = PALETTE_CHANNELS[slot];
-            assert!(
-                c.0 == bg.0 && c.1 == bg.1 && c.2 == bg.2,
-                "placeholder palette slots must repeat BG"
-            );
-        }
-        slot += 1;
     }
 };
 

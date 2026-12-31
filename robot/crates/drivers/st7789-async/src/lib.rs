@@ -266,6 +266,15 @@ fn madctl(config: Config) -> u8 {
     value
 }
 
+/// A validated pixel coordinate inside a framebuffer.
+#[derive(Debug, Clone, Copy)]
+struct PixelPosition {
+    /// Column in pixels.
+    x: usize,
+    /// Row in pixels.
+    y: usize,
+}
+
 /// Framebuffer geometry shared by the display types.
 ///
 /// Holds the validated pixel dimensions and the coordinate rules common to
@@ -300,10 +309,10 @@ impl FrameGeometry {
 
     /// Convert framebuffer coordinates to unsigned pixel coordinates, clipping
     /// points outside the frame.
-    fn pixel(self, x: i32, y: i32) -> Option<(usize, usize)> {
+    fn pixel(self, x: i32, y: i32) -> Option<PixelPosition> {
         let x = usize::try_from(x).ok()?;
         let y = usize::try_from(y).ok()?;
-        (x < usize::from(self.width) && y < usize::from(self.height)).then_some((x, y))
+        (x < usize::from(self.width) && y < usize::from(self.height)).then_some(PixelPosition { x, y })
     }
 }
 
@@ -553,11 +562,11 @@ where
 impl<SPI, DC> St7789<'_, SPI, DC> {
     /// Write a single pixel into the framebuffer, clipping out-of-bounds points.
     fn set_pixel(&mut self, x: i32, y: i32, color: Rgb565) {
-        let Some((x, y)) = self.geometry.pixel(x, y) else {
+        let Some(position) = self.geometry.pixel(x, y) else {
             return;
         };
 
-        let index = (y * usize::from(self.geometry.width) + x) * 2;
+        let index = (position.y * usize::from(self.geometry.width) + position.x) * 2;
         let bytes = color.into_storage().to_be_bytes();
         self.framebuffer[index] = bytes[0];
         self.framebuffer[index + 1] = bytes[1];
@@ -697,19 +706,19 @@ impl<SPI, DC> IndexedSt7789<'_, SPI, DC> {
         usize::from(self.geometry.width) / 2
     }
 
-    /// Resolve a colour to a palette index and whether it matched an entry.
+    /// Resolve a colour to its palette index, or `None` if it is not in the
+    /// palette.
     ///
-    /// An unknown colour resolves to index 0.
-    fn resolve_index(&self, color: Rgb565) -> (u8, bool) {
+    /// An unknown colour draws palette index 0 via the caller's fallback.
+    fn resolve_index(&self, color: Rgb565) -> Option<u8> {
         let storage = color.into_storage();
-        let found = (0u8..16).find(|&index| self.palette[usize::from(index)].into_storage() == storage);
-        (found.unwrap_or(0), found.is_some())
+        (0u8..16).find(|&index| self.palette[usize::from(index)].into_storage() == storage)
     }
 
     /// Trip `debug_assert!` after an unknown colour has drawn palette index 0.
-    fn assert_known(color: Rgb565, known: bool) {
+    fn assert_known(color: Rgb565, resolved: Option<u8>) {
         debug_assert!(
-            known,
+            resolved.is_some(),
             "colour {:#06x} is not in the palette; drawing palette index 0",
             color.into_storage()
         );
@@ -729,14 +738,15 @@ impl<SPI, DC> IndexedSt7789<'_, SPI, DC> {
 
     /// Write one packed pixel, clipping out-of-bounds points.
     fn set_pixel(&mut self, x: i32, y: i32, color: Rgb565) {
-        let Some((x, y)) = self.geometry.pixel(x, y) else {
+        let Some(position) = self.geometry.pixel(x, y) else {
             return;
         };
 
-        let (index, known) = self.resolve_index(color);
-        let byte = y * self.row_bytes() + x / 2;
-        self.framebuffer[byte] = Self::merge_nibble(self.framebuffer[byte], x, index);
-        Self::assert_known(color, known);
+        let resolved = self.resolve_index(color);
+        let index = resolved.unwrap_or(0);
+        let byte = position.y * self.row_bytes() + position.x / 2;
+        self.framebuffer[byte] = Self::merge_nibble(self.framebuffer[byte], position.x, index);
+        Self::assert_known(color, resolved);
     }
 }
 
@@ -799,7 +809,8 @@ impl<SPI, DC> DrawTarget for IndexedSt7789<'_, SPI, DC> {
             return Ok(());
         };
 
-        let (index, known) = self.resolve_index(color);
+        let resolved = self.resolve_index(color);
+        let index = resolved.unwrap_or(0);
         let row_bytes = self.row_bytes();
         let packed = (index << 4) | index;
         for row in y0..y0 + span_height {
@@ -823,7 +834,7 @@ impl<SPI, DC> DrawTarget for IndexedSt7789<'_, SPI, DC> {
                 self.framebuffer[byte] = Self::merge_nibble(self.framebuffer[byte], x, index);
             }
         }
-        Self::assert_known(color, known);
+        Self::assert_known(color, resolved);
         Ok(())
     }
 }

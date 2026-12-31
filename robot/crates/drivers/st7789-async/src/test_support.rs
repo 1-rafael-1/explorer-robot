@@ -25,12 +25,15 @@ use std::{
 use embedded_hal::digital::OutputPin;
 use embedded_hal_async::spi::{ErrorType, Operation, SpiDevice};
 
+// Source the mock's command opcodes from the driver's command table so the
+// mock cannot drift from the wire constants used to build a frame.
+
 /// Column address set command.
-pub const CASET: u8 = 0x2A;
+pub const CASET: u8 = crate::CASET;
 /// Row address set command.
-pub const RASET: u8 = 0x2B;
+pub const RASET: u8 = crate::RASET;
 /// Memory write command.
-pub const RAMWR: u8 = 0x2C;
+pub const RAMWR: u8 = crate::RAMWR;
 
 /// The data/command line level recorded by [`RecordingSpi`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
