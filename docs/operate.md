@@ -217,10 +217,11 @@ or replayed by the daemon — the redirected file or pipe is the capture.
 
 ## 8. What does not work yet
 
-- **Coast-and-Avoid** has not been run on the assembled robot; the next step is
-  collision control tuned for the LiDAR's position. **Attempt Straight Line**
-  and **Gap Analysis** are not implemented.
-- Room exploration and the AI camera driver are not implemented.
+- **Coast-and-Avoid** has not been run on the assembled robot; it waits on the
+  footprint-aware LiDAR obstacle detector. **Reach Point** (with its gap
+  analysis) is not implemented.
+- The Room mapping Drive Mode is not implemented; the AI camera is an
+  exploration.
 - The Remote App's drive UI (point-and-go / Manual Drive) is developed against
   the bench stub but is not yet part of the verified robot workflow; the manual
   phone pass is unfinished.
