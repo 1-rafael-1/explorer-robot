@@ -1,6 +1,6 @@
 [package]
 name = "explorer-robot"
-version = "0.2.14"
+version = "0.2.15"
 edition = "2024"
 license = "MIT"
 authors = ["Rafael Koch <rafael.koch@gmx.net>"]
