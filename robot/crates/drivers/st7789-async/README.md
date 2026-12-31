@@ -68,6 +68,18 @@ address window and one `RAMWR` per frame followed by repeated data writes. The
 wire bytes are byte-for-byte identical to the RGB565 driver's big-endian
 stream, so the panel input format does not change.
 
+## Host tests
+
+Enable the `std` feature to run the host-side integration tests. It turns on
+the host-only `test_mocks` feature, which exposes the recording SPI/DC mock
+module (`st7789_async::test_support`) used by these tests and by dependent
+crates' integration tests; on bare-metal targets the feature compiles to
+nothing.
+
+```sh
+cargo test -p st7789-async --features std --target x86_64-unknown-linux-gnu --tests
+```
+
 ## Wiring
 
 | Signal | RP2350 pin |

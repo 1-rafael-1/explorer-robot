@@ -1997,8 +1997,6 @@ dependencies = [
  "dmp-cal",
  "drive-geometry",
  "embedded-graphics",
- "embedded-hal 1.0.0",
- "embedded-hal-async",
  "libm",
  "link-state",
  "motor-cal",

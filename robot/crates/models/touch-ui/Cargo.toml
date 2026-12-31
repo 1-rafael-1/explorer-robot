@@ -23,9 +23,7 @@ motor-cal = { path = "../motor-cal" }
 std = []
 
 [dev-dependencies]
-embedded-hal = "1.0.0"
-embedded-hal-async = "1.0.0"
-st7789-async = { path = "../../drivers/st7789-async" }
+st7789-async = { path = "../../drivers/st7789-async", features = ["test_mocks"] }
 
 [[test]]
 name = "ui"

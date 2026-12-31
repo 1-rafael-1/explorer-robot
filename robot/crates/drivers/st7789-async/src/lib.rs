@@ -21,7 +21,8 @@
 //! same big-endian RGB565 wire stream during [`IndexedSt7789::flush`] through a
 //! caller-owned chunk buffer, so the driver keeps no hidden buffer.
 //!
-//! Enable the `std` feature to build and run the host-side integration tests.
+//! Enable the `std` feature to build and run the host-side integration tests;
+//! the shared recording SPI/DC mocks then live in `test_support`.
 //!
 //! # Example
 //!
@@ -35,6 +36,15 @@
 
 #![no_std]
 #![warn(missing_docs)]
+
+/// The `test_mocks` feature is host-only: on a `no_std` target it compiles to
+/// nothing, so the workspace's `--all-features` clippy pass stays valid for the
+/// firmware.
+#[cfg(all(feature = "test_mocks", not(target_os = "none")))]
+extern crate std;
+
+#[cfg(all(feature = "test_mocks", not(target_os = "none")))]
+pub mod test_support;
 
 use core::convert::Infallible;
 

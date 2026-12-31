@@ -16,7 +16,10 @@ embedded-hal = "1.0.0"
 embedded-hal-async = "1.0.0"
 
 [features]
-std = []
+# Host-side integration tests: enables the shared recording mock module.
+std = ["test_mocks"]
+# Host-only test-support module (`test_support`); no-op on bare-metal targets.
+test_mocks = []
 
 [dev-dependencies]
 embedded-hal-bus = { version = "0.1.0", features = ["async"] }
