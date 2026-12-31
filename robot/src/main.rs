@@ -104,7 +104,7 @@ pub static IMAGE_DEF: ImageDef = ImageDef::secure_exe();
 
 // ── Core stacks & executors ────────────────────────────────────────────────────
 
-/// Core1 stack — 64 KiB for the real COIN-D6 `LiDAR` driver task.
+/// Core1 stack — 32 KiB for the real COIN-D6 `LiDAR` driver task.
 ///
 /// The task future lives in its static `TaskPool`, but the generated state-machine
 /// `poll` frames are far larger than the future's steady-state buffers: the compiler
@@ -118,9 +118,11 @@ pub static IMAGE_DEF: ImageDef = ImageDef::secure_exe();
 ///
 /// The RP2350 runs with `MSPLIM` set to the stack bottom, so an undersized stack
 /// faults on the first store below it — before the task's first log — and takes
-/// core1 down while core0 keeps running. 64 KiB leaves headroom for the interrupt
-/// handler and for the states growing.
-static mut CORE1_STACK: Stack<65536> = Stack::new();
+/// core1 down while core0 keeps running. 32 KiB is hardware-validated for this
+/// `LiDAR` task (Room Scan and the Remote App `LIDAR_CLOUD` stream). That margin is
+/// LiDAR-only; re-check the stack when the core1 matcher (ADR-0007) or another
+/// core1 frame lands, or if RAM becomes strapped.
+static mut CORE1_STACK: Stack<32768> = Stack::new();
 
 /// Executor for core0 (orchestrator, drive, UI, sensors on I2C).
 static EXECUTOR0: StaticCell<Executor> = StaticCell::new();

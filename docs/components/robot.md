@@ -380,9 +380,11 @@ The device-info probe is best-effort: a missed frame is logged and tolerated,
 and warm-up is the proof that data flows. The power/probe and room-scan intent
 logs are behind `telemetry_logs` (see above).
 
-The LiDAR task's release frame is about 29 KiB, so the 64 KiB core1 stack and
-the dev package `opt-level = 1` override are load-bearing. Do not reduce either
-without re-measuring.
+The LiDAR task's release frame is about 29 KiB, so the 32 KiB core1 stack and
+the dev package `opt-level = 1` override are load-bearing. The 32 KiB stack was
+validated on hardware with Room Scan and the Remote App `LIDAR_CLOUD` stream; it
+is a LiDAR-only result, so re-check the stack when the core1 matcher (ADR-0007)
+lands. Do not reduce either without re-measuring.
 
 ## Common failures
 
@@ -395,7 +397,7 @@ without re-measuring.
 | `cargo +nightly fmt` cannot find the toolchain | Install a nightly toolchain with `rustfmt`; the pin only supplies stable 1.99.1. |
 | Host test crate cannot resolve `std` | The `--features std` flag was omitted; the feature is host-only. |
 | LiDAR never spins in Room Scan; caption may show `LiDAR failed` | Check the J7 RX/TX pair (`J7.3` = sensor RX/MCU TX, `J7.4` = sensor TX/MCU RX) and set the bench supply to at least 500 mA; a 300 mA limit prevents spin-up. Use `--features telemetry_logs` for the probe/warm-up lines. |
-| No `[lidar]` log and no power gate | Core1 may have faulted on an undersized stack; keep the 64 KiB `CORE1_STACK` and the dev package `opt-level = 1`. |
+| No `[lidar]` log and no power gate | Core1 may have faulted on an undersized stack; keep the validated 32 KiB `CORE1_STACK` and the dev package `opt-level = 1`. |
 
 ## Source material
 
