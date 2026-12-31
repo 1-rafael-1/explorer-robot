@@ -13,22 +13,21 @@ use embedded_graphics::{
     Pixel, draw_target::DrawTarget, geometry::OriginDimensions, pixelcolor::Rgb565, prelude::*, primitives::Rectangle,
 };
 use link_state::{
-    BridgeFlags, BridgeStatus, ControlOutcome, ControlReply, ControlStatus, LinkPhase, LinkState, PairingCode, Peer,
-    Presence, STALE_AFTER_MS, SetupCredentials, Station, StationSsid,
+    ControlOutcome, ControlReply, ControlStatus, LinkPhase, LinkState, PairingCode, Peer, Presence, STALE_AFTER_MS,
+    SetupCredentials, Station, StationSsid,
 };
 use motor_cal::{
     DirectionalDistanceScale, DistanceScale, MotorCalibrationRecord, NOMINAL_COUNTS_PER_CM, POWER_STEPS,
     RECORD_FORMAT_VERSION, SPROCKET_CIRCUMFERENCE_CM, StepMeasurement, TEST_LEGS,
 };
 use touch_ui::{
-    AllLegMax, AttitudeZeroSummary, BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, BuildIdentity,
-    CalibrationSummary, CorrectedCheck, CorrectedMax, Correction, Direction, DirectionCalibrationSummary,
-    DistanceCalibrationResult, DistanceCalibrationSummary, DmpBiasSummary, DmpCalibrationSnapshot, DmpCheckFail,
-    DmpCheckState, DmpHint, FloorState, HeaderStatus, Hit, InfoPage, InfoSection, Item, LinkAction,
-    MotorCalibrationSummary, Procedure, PromptAction, PromptView, ProtectionState, RangeStatusName,
-    RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, ResetCause, ResetFlags, ScreenEntry,
-    SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS, TestLeg, Track,
-    UNKNOWN, Ui,
+    AllLegMax, BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, CalibrationSummary, CorrectedCheck,
+    CorrectedMax, Correction, Direction, DirectionCalibrationSummary, DistanceCalibrationResult,
+    DistanceCalibrationSummary, DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint, FloorState, HeaderStatus,
+    Hit, InfoPage, InfoSection, Item, LinkAction, Procedure, PromptAction, PromptView, ProtectionState,
+    RangeStatusName, RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, ResetCause, ResetFlags,
+    ScreenEntry, SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS,
+    TestLeg, Track, UNKNOWN, Ui,
     basic_motor::{SUMMARY_POWERS, SUMMARY_TABLE_ROWS, SummaryRow},
     buffer::{TEXT_BUF_LEN, TextBuf},
     geometry::{
@@ -51,6 +50,8 @@ use touch_ui::{
     system_info::{CalibrationStatus, SystemInfo},
     widgets::{header_title_font, link_info_rows, wrap_text},
 };
+
+mod common;
 
 /// A draw target that discards every pixel, so a test can render a screen without
 /// depending on the panel or asserting its pixels.
@@ -1036,119 +1037,15 @@ fn the_scroll_track_sits_beside_the_list() {
     assert!(track.top_left.x > bottom_right(first).x);
 }
 
-/// A full calibration summary for the calibration-page tests.
-fn sample_calibration() -> CalibrationSummary {
-    let corrections = [
-        Some(Correction::Factor(1000)),
-        Some(Correction::Factor(970)),
-        Some(Correction::Factor(960)),
-        Some(Correction::Factor(950)),
-    ];
-    CalibrationSummary {
-        motor: MotorCalibrationSummary {
-            record_version: Some(RECORD_FORMAT_VERSION),
-            run_id: Some(7),
-            floor_percent: Some(20),
-            breakaways: [Some(20), Some(30), Some(40), Some(50)],
-            counts: [
-                [Some(400), Some(600), Some(800), Some(1000)],
-                [Some(410), Some(610), Some(810), Some(1010)],
-                [Some(420), Some(620), Some(820), Some(1020)],
-                [Some(430), Some(630), Some(830), Some(1030)],
-            ],
-            corrections: [corrections; 4],
-        },
-        distance: DistanceCalibrationSummary {
-            forward: DirectionCalibrationSummary {
-                counts_per_cm: Some(17.4),
-                counts_per_rev: Some(1740.0),
-                measured: true,
-                speed_trim: Some(17.4 / 17.6),
-            },
-            reverse: DirectionCalibrationSummary {
-                counts_per_cm: Some(17.6),
-                counts_per_rev: Some(1760.0),
-                measured: true,
-                speed_trim: Some(1.0),
-            },
-            record_version: Some(RECORD_FORMAT_VERSION),
-        },
-        dmp: DmpBiasSummary {
-            snapshot_version: Some(DMP_BIAS_FORMAT_VERSION),
-            bias: Some([1, -2, 3, -4, 5, -6, 7, -8, 9]),
-        },
-        attitude_zero: AttitudeZeroSummary {
-            record_version: Some(ATTITUDE_ZERO_FORMAT_VERSION),
-            pitch_deg: Some(2.5),
-            roll_deg: Some(-1.25),
-        },
-    }
-}
-
-/// A full System Info snapshot for the detail-page tests.
-fn sample_system_info() -> SystemInfo {
+/// The shared full snapshot with no IMU lifecycle state yet published.
+///
+/// The Sensors page's unknown-IMU tests use this variant so they keep checking
+/// the unknown marker rather than inventing a state.
+const fn sample_system_info_without_imu() -> SystemInfo {
     SystemInfo {
-        battery_level: Some(87),
-        battery_voltage: Some(7.4),
-        rail_voltage: Some(8.1),
-        compensation: Some(0.83),
-        sample_age_ms: Some(1234),
-        robot_identity: BuildIdentity {
-            version_major: 1,
-            version_minor: 2,
-            version_patch: 3,
-            commit: Some(*b"a1b2c3d4"),
-            dirty: true,
-            build_unix: 1_731_234_567,
-        },
-        bridge_identity: Some(BuildIdentity {
-            version_major: 4,
-            version_minor: 5,
-            version_patch: 6,
-            commit: Some(*b"deadbeef"),
-            dirty: false,
-            build_unix: 1_731_239_999,
-        }),
-        protocol_major: 2,
-        protocol_minor: 3,
-        motor_calibration: CalibrationStatus::Loaded,
-        distance_calibration: CalibrationStatus::Loaded,
-        dmp_calibration: CalibrationStatus::Loaded,
-        attitude_calibration: CalibrationStatus::Loaded,
-        calibration: sample_calibration(),
-        uptime_ms: 3_723_000,
-        reset_cause: ResetCause::Watchdog,
-        lidar: SensorState::Streaming,
-        rangefinder: Some(RangefinderPairSummary {
-            pair: ProtectionState::Armed,
-            front: RangefinderSensorSummary {
-                state: ProtectionState::Armed,
-                range_mm: Some(123),
-                status: Some(RangeStatusName::Valid),
-            },
-            rear: RangefinderSensorSummary {
-                state: ProtectionState::Degraded,
-                range_mm: Some(812),
-                status: Some(RangeStatusName::SignalFail),
-            },
-        }),
         imu: None,
+        ..common::sample_system_info()
     }
-}
-
-/// Every detail page the System Info tree ships.
-const fn all_info_pages() -> [InfoPage; 9] {
-    [
-        InfoPage::Firmware,
-        InfoPage::Power,
-        InfoPage::MotorCal,
-        InfoPage::MotorCurve,
-        InfoPage::Distance,
-        InfoPage::Dmp,
-        InfoPage::Attitude,
-        InfoPage::Runtime,
-        InfoPage::Sensors,
-    ]
 }
 
 /// The rows of `page` as owned `(label, value)` pairs.
@@ -1162,7 +1059,7 @@ fn info_rows(page: InfoPage, info: &SystemInfo) -> Vec<(String, String)> {
 #[test]
 fn firmware_page_names_both_builds() {
     assert_eq!(
-        info_rows(InfoPage::Firmware, &sample_system_info()),
+        info_rows(InfoPage::Firmware, &common::sample_system_info()),
         vec![
             ("Robot ver".to_owned(), "1.2.3".to_owned()),
             ("Robot commit".to_owned(), "a1b2c3d4".to_owned()),
@@ -1183,7 +1080,7 @@ fn firmware_page_names_both_builds() {
 fn firmware_page_shows_unknown_bridge_values() {
     let info = SystemInfo {
         bridge_identity: None,
-        ..sample_system_info()
+        ..common::sample_system_info()
     };
     let rows = info_rows(InfoPage::Firmware, &info);
     assert_eq!(rows.len(), 9);
@@ -1198,7 +1095,7 @@ fn firmware_page_shows_unknown_bridge_values() {
 #[test]
 fn power_page_formats_a_full_snapshot() {
     assert_eq!(
-        info_rows(InfoPage::Power, &sample_system_info()),
+        info_rows(InfoPage::Power, &common::sample_system_info()),
         vec![
             ("Battery".to_owned(), "87%".to_owned()),
             ("Pack".to_owned(), "7.4V".to_owned()),
@@ -1224,7 +1121,7 @@ fn power_page_shows_unknown_values() {
 #[test]
 fn motor_cal_page_names_the_applied_record() {
     assert_eq!(
-        info_rows(InfoPage::MotorCal, &sample_system_info()),
+        info_rows(InfoPage::MotorCal, &common::sample_system_info()),
         vec![
             ("Status".to_owned(), "Loaded".to_owned()),
             ("Record ver".to_owned(), RECORD_FORMAT_VERSION.to_string()),
@@ -1242,7 +1139,7 @@ fn motor_cal_page_names_the_applied_record() {
 #[test]
 fn motor_curve_page_tabulates_counts_and_corrections() {
     assert_eq!(
-        info_rows(InfoPage::MotorCurve, &sample_system_info()),
+        info_rows(InfoPage::MotorCurve, &common::sample_system_info()),
         vec![
             ("Counts".to_owned(), "    40    60    80   100".to_owned()),
             ("L fwd".to_owned(), "   400   600   800  1000".to_owned()),
@@ -1263,7 +1160,7 @@ fn motor_curve_page_tabulates_counts_and_corrections() {
 #[test]
 fn distance_page_names_the_applied_scale() {
     assert_eq!(
-        info_rows(InfoPage::Distance, &sample_system_info()),
+        info_rows(InfoPage::Distance, &common::sample_system_info()),
         vec![
             ("Status".to_owned(), "Loaded".to_owned()),
             ("Fwd counts/cm".to_owned(), "17.4".to_owned()),
@@ -1283,7 +1180,7 @@ fn distance_page_names_the_applied_scale() {
 #[test]
 fn dmp_page_names_the_snapshot() {
     assert_eq!(
-        info_rows(InfoPage::Dmp, &sample_system_info()),
+        info_rows(InfoPage::Dmp, &common::sample_system_info()),
         vec![
             ("Status".to_owned(), "Loaded".to_owned()),
             ("Snapshot ver".to_owned(), DMP_BIAS_FORMAT_VERSION.to_string()),
@@ -1303,7 +1200,7 @@ fn dmp_page_names_the_snapshot() {
 /// Test that the widest possible bias word fits the value column on one row.
 #[test]
 fn every_dmp_bias_word_fits_the_value_column() {
-    let mut info = sample_system_info();
+    let mut info = common::sample_system_info();
     info.calibration.dmp.bias = Some([i32::MIN; 9]);
 
     for (index, row) in InfoPage::Dmp.rows(&info).enumerate() {
@@ -1324,7 +1221,7 @@ fn every_dmp_bias_word_fits_the_value_column() {
 #[test]
 fn runtime_page_names_the_running_build() {
     assert_eq!(
-        info_rows(InfoPage::Runtime, &sample_system_info()),
+        info_rows(InfoPage::Runtime, &common::sample_system_info()),
         vec![
             ("Uptime".to_owned(), "1h 02m 03s".to_owned()),
             ("Reset cause".to_owned(), "Watchdog".to_owned()),
@@ -1411,7 +1308,7 @@ fn reset_cause_follows_the_precedence_order() {
 #[test]
 fn sensors_page_names_the_sensor_states() {
     assert_eq!(
-        info_rows(InfoPage::Sensors, &sample_system_info()),
+        info_rows(InfoPage::Sensors, &sample_system_info_without_imu()),
         vec![
             ("LiDAR".to_owned(), "Streaming".to_owned()),
             ("RF pair".to_owned(), "Armed".to_owned()),
@@ -1428,7 +1325,7 @@ fn sensors_page_names_the_sensor_states() {
 fn sensors_page_shows_unknown_rangefinder_values() {
     let info = SystemInfo {
         rangefinder: None,
-        ..sample_system_info()
+        ..sample_system_info_without_imu()
     };
     let rows = info_rows(InfoPage::Sensors, &info);
     assert_eq!(rows.len(), 5);
@@ -1456,7 +1353,7 @@ fn sensors_page_omits_a_missing_range_and_status() {
                 status: None,
             },
         }),
-        ..sample_system_info()
+        ..common::sample_system_info()
     };
     let rows = info_rows(InfoPage::Sensors, &info);
     assert_eq!(rows[1], ("RF pair".to_owned(), "Arming".to_owned()));
@@ -1470,7 +1367,7 @@ fn sensors_page_omits_a_missing_range_and_status() {
 fn calibration_pages_show_unknown_values_without_a_summary() {
     let info = SystemInfo {
         calibration: CalibrationSummary::empty(),
-        ..sample_system_info()
+        ..common::sample_system_info()
     };
 
     let motor_cal = info_rows(InfoPage::MotorCal, &info);
@@ -1512,7 +1409,7 @@ fn calibration_pages_show_unknown_values_without_a_summary() {
 #[test]
 fn attitude_page_shows_status_and_stored_zero() {
     assert_eq!(
-        info_rows(InfoPage::Attitude, &sample_system_info()),
+        info_rows(InfoPage::Attitude, &common::sample_system_info()),
         vec![
             ("Status".to_owned(), "Loaded".to_owned()),
             ("Pitch".to_owned(), "2.50 deg".to_owned()),
@@ -1528,7 +1425,7 @@ fn attitude_page_shows_missing_and_unknown_values() {
     let missing = SystemInfo {
         attitude_calibration: CalibrationStatus::Missing,
         calibration: CalibrationSummary::empty(),
-        ..sample_system_info()
+        ..common::sample_system_info()
     };
     assert_eq!(
         info_rows(InfoPage::Attitude, &missing),
@@ -1832,7 +1729,7 @@ fn calibration_summary_maps_partial_direction_speed_trim_with_nominal_fallback()
 /// measured, and a reverse-only record still leaves Forward Missing.
 #[test]
 fn distance_page_reports_loaded_only_when_both_directions_are_measured() {
-    let mut info = sample_system_info();
+    let mut info = common::sample_system_info();
     info.distance_calibration = CalibrationStatus::Missing;
     info.calibration.distance.forward = DirectionCalibrationSummary {
         counts_per_cm: Some(NOMINAL_COUNTS_PER_CM),
@@ -1866,7 +1763,7 @@ fn distance_page_reports_loaded_only_when_both_directions_are_measured() {
 /// and it never mirrors the measured direction.
 #[test]
 fn distance_page_shows_each_directions_measured_status() {
-    let mut info = sample_system_info();
+    let mut info = common::sample_system_info();
     info.distance_calibration = CalibrationStatus::Missing;
     info.calibration.distance = DistanceCalibrationSummary {
         forward: DirectionCalibrationSummary {
@@ -1906,7 +1803,7 @@ fn distance_page_shows_each_directions_measured_status() {
 
 /// Render the Distance page for a record carrying `scales`.
 fn distance_rows_for(scales: DirectionalDistanceScale) -> Vec<(String, String)> {
-    let mut info = sample_system_info();
+    let mut info = common::sample_system_info();
     info.distance_calibration = CalibrationStatus::Missing;
     info.calibration = CalibrationSummary::from_record(&symmetric_record_with(scales));
     info_rows(InfoPage::Distance, &info)
@@ -2140,7 +2037,7 @@ fn other_calibration_updates_preserve_the_attitude_zero_part() {
 #[test]
 fn a_neutral_snapshot_renders_unknown_values() {
     let info = SystemInfo::new();
-    for page in all_info_pages() {
+    for page in common::all_info_pages() {
         for row in page.rows(&info) {
             if matches!(row.label(), "Counts" | "Corr") {
                 continue;
@@ -2216,10 +2113,10 @@ fn calibration_section_opens_a_nested_menu() {
 /// row rectangle is inside the 240-pixel framebuffer.
 #[test]
 fn every_info_page_fits_the_budget_and_the_framebuffer() {
-    let info = sample_system_info();
+    let info = common::sample_system_info();
     let fb_h = i32::try_from(FB_H).unwrap_or(i32::MAX);
 
-    for page in all_info_pages() {
+    for page in common::all_info_pages() {
         let rows: Vec<_> = page.rows(&info).collect();
         assert!(rows.len() <= INFO_PAGE_ROWS, "{page:?} exceeds the row budget");
         assert!(!rows.is_empty(), "{page:?} has at least one row");
@@ -2249,7 +2146,7 @@ fn every_info_page_fits_the_budget_and_the_framebuffer() {
 #[test]
 fn info_detail_pages_do_not_scroll() {
     let mut ui = Ui::new();
-    for page in all_info_pages() {
+    for page in common::all_info_pages() {
         assert!(ui.show_screen(Screen::InfoPage(page)));
         assert!(ui.screen().items().is_empty(), "{page:?} is not a list");
         assert_eq!(ui.max_scroll(), 0, "{page:?} does not scroll");
@@ -2267,10 +2164,10 @@ fn info_detail_pages_do_not_scroll() {
 #[test]
 fn info_screens_render() {
     let mut ui = Ui::new();
-    ui.set_system_info(sample_system_info());
+    ui.set_system_info(common::sample_system_info());
 
     let mut screens = vec![Screen::SystemInfo, Screen::SystemInfoCalibration];
-    screens.extend(all_info_pages().into_iter().map(Screen::InfoPage));
+    screens.extend(common::all_info_pages().into_iter().map(Screen::InfoPage));
     for screen in screens {
         assert!(ui.show_screen(screen));
         render_ok(&ui);
@@ -2300,7 +2197,7 @@ fn an_info_page_redraws_only_when_a_rendered_row_changes() {
     let mut ui = Ui::new();
     assert!(ui.show_screen(Screen::InfoPage(InfoPage::Runtime)));
 
-    let info = sample_system_info();
+    let info = common::sample_system_info();
     assert!(ui.set_system_info(info), "the first snapshot changes every row");
 
     let same_second = SystemInfo {
@@ -2317,27 +2214,6 @@ fn an_info_page_redraws_only_when_a_rendered_row_changes() {
         ..info
     };
     assert!(ui.set_system_info(next_second), "a new uptime second is drawn");
-}
-
-/// A representative Bridge Status for the Link tests.
-const fn sample_bridge_status() -> BridgeStatus {
-    BridgeStatus {
-        rssi_dbm: Some(-57),
-        channel: Some(6),
-        station: Station::Associated,
-        flags: BridgeFlags {
-            provisioned: true,
-            setup_open: false,
-            link_ready: true,
-        },
-        uart_dropped_bytes: 1,
-        dma_stalls: 2,
-        crc_failures: 3,
-        resyncs: 4,
-        wdt_feeds: 5,
-        wdt_withheld: 6,
-        ssid: None,
-    }
 }
 
 /// The Link entry's index in the Main Menu.
@@ -2427,7 +2303,7 @@ fn the_link_actions_are_distinct_and_hittable() {
 /// A link state whose Bridge reports `ssid`, for the info-row tests.
 fn link_with_ssid(ssid: Option<&[u8]>) -> LinkState {
     let mut state = link_with_control(ControlOutcome::Idle);
-    let mut status = sample_bridge_status();
+    let mut status = common::sample_bridge_status();
     status.ssid = ssid.and_then(StationSsid::new);
     state.set_bridge_status(status, 0);
     state
@@ -2783,7 +2659,7 @@ fn a_retained_stale_bridge_status_is_still_readable() {
     let mut state = LinkState::new();
     state.set_presence(Presence::Ready);
     state.set_peer(Peer::PeerLive);
-    state.set_bridge_status(sample_bridge_status(), 1_000);
+    state.set_bridge_status(common::sample_bridge_status(), 1_000);
 
     let fresh = state.snapshot(1_000 + STALE_AFTER_MS);
     assert!(fresh.bridge.is_some(), "the status stays readable");
@@ -5645,4 +5521,50 @@ fn a_prompt_stops_back_to_the_calibrate_submenu() {
     assert!(ui.show_prompt(dmp_prompt("Place flat. Hold still.")));
     assert!(ui.show_screen(Procedure::DmpCompassCalibration.landing_screen()));
     assert_eq!(ui.screen(), Screen::Calibrate);
+}
+
+/// Test that the palette table pins the eight named colours at indices 0–7,
+/// leaves placeholders at 8–15 set to the background, and keeps every named
+/// colour constant equal to its previous value.
+#[test]
+fn the_palette_table_pins_the_named_colours_and_placeholders() {
+    use touch_ui::palette::{
+        ACCENT, ACCENT_INDEX, BG, BG_INDEX, BUTTON_BG, BUTTON_BG_INDEX, BUTTON_BORDER, BUTTON_BORDER_INDEX, MUTED,
+        MUTED_INDEX, PALETTE, RADAR_RETURN, RADAR_RETURN_INDEX, RADAR_RING, RADAR_RING_INDEX, TEXT, TEXT_INDEX,
+    };
+
+    assert_eq!(
+        [
+            BG_INDEX,
+            BUTTON_BG_INDEX,
+            BUTTON_BORDER_INDEX,
+            TEXT_INDEX,
+            MUTED_INDEX,
+            ACCENT_INDEX,
+            RADAR_RING_INDEX,
+            RADAR_RETURN_INDEX,
+        ],
+        [0, 1, 2, 3, 4, 5, 6, 7]
+    );
+
+    let named = [
+        (BG_INDEX, BG, Rgb565::new(2, 4, 6)),
+        (BUTTON_BG_INDEX, BUTTON_BG, Rgb565::new(8, 12, 16)),
+        (BUTTON_BORDER_INDEX, BUTTON_BORDER, Rgb565::new(18, 24, 30)),
+        (TEXT_INDEX, TEXT, Rgb565::new(30, 60, 30)),
+        (MUTED_INDEX, MUTED, Rgb565::new(14, 28, 14)),
+        (ACCENT_INDEX, ACCENT, Rgb565::new(3, 40, 31)),
+        (RADAR_RING_INDEX, RADAR_RING, Rgb565::WHITE),
+        (RADAR_RETURN_INDEX, RADAR_RETURN, Rgb565::new(21, 63, 6)),
+    ];
+
+    for (index, constant, previous) in named {
+        assert_eq!(PALETTE[index], previous);
+        assert_eq!(constant, previous);
+    }
+
+    for placeholder in &PALETTE[8..] {
+        assert_eq!(*placeholder, Rgb565::new(2, 4, 6));
+        assert_eq!(*placeholder, BG);
+    }
 }

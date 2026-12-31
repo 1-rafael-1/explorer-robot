@@ -14,6 +14,17 @@ Channel, Station and Setup, the **Bridge Status** freshness (`No status` /
 host-tested; confirming the rendered glass and the actions below the block is
 **bench-required**.
 
+**The Display.** The panel's 320×240 landscape ST7789 Display is backed by a
+4-bit indexed framebuffer: 38,400 B of palette indices (two pixels per byte,
+high nibble the even pixel, 160 B per row) with a 2,048 B static expansion
+chunk beside it, replacing the former 153,600 B RGB565 frame. `Panel::new`
+takes both statics once; `st7789-async`'s `IndexedSt7789` draws through the
+generic `DrawTarget<Color = Rgb565>` using the `touch-ui` 16-entry **Palette**,
+and `Panel::flush` expands the frame in 2,048-byte chunks (512 indexed bytes
+per write, 75 writes per frame) to the same big-endian RGB565 wire stream with
+one address window and one `RAMWR`. The render/flush seam and Touch UI model
+are unchanged; see [ADR-0072](../adr/0072-4bit-indexed-tft-framebuffer.md).
+
 Run every command on this page from the **repository root**. Cargo discovers
 `.cargo/config.toml` from the current directory upward, and the root file sets
 both the `thumbv8m.main-none-eabihf` default target and the `probe-rs` runner.
@@ -231,6 +242,7 @@ one. Every suite must end with `test result: ok.` and `0 failed`.
 ```sh
 cargo test -p coin-d6 --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p touch-async --features std --target x86_64-unknown-linux-gnu --tests
+cargo test -p st7789-async --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p lidar-cloud --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p touch-ui --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p attitude-cal --features std --target x86_64-unknown-linux-gnu --tests
@@ -440,3 +452,5 @@ Owning decisions:
   Stamp compiled into the firmware.
 - [ADR-0063](../../docs/adr/0063-identity-on-the-wire.md) — `GET_IDENTITY`,
   `BRIDGE_INFO` and the System Info identity surfaces.
+- [ADR-0072](../../docs/adr/0072-4bit-indexed-tft-framebuffer.md) — the 4-bit
+  indexed Display framebuffer and palette expansion in the display driver.

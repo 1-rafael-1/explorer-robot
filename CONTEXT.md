@@ -22,8 +22,10 @@
 - **Rear Rangefinder** — VL53L1X (TOF0400C) time-of-flight module at the rear of the enclosure, angled down and backward, on dedicated I2C1 (GPIO26/27). Its `XSHUT` is GPIO3 and its `INT` is GPIO31; it has the same power and connector treatment as the front unit (ADR-0026). Detects floor drops and near-field obstacles behind when reversing.
 - **Rangefinder Pair** — The front and rear VL53L1X modules together. Their buses are electrically separate, so both keep the default `0x29` address without XSHUT sequencing. The pair is a floor-drop/near-field sensor; feeding it into obstacle avoidance is deferred (ADR-0026). It is armed on demand, and both sensors must be **Armed** for motion (ADR-0048).
 - **Panel** — The 2.8″ 240×320 (320×240 landscape) ST7789 TFT display module and its resistive touch layer, sharing a full-duplex SPI1 bus. Its 5 V branch is switched by a TPS22917 high-side load switch enabled by `PANEL_PWR` (GPIO0, ADR-0024). The robot's only input and output surface: the Display draws, the Touch Panel senses.
-- **Display** — The Panel's drawing surface: a 320×240 landscape RGB565 framebuffer rendered by the ST7789 controller.
+- **Display** — The Panel's drawing surface: a 320×240 landscape framebuffer of 4-bit palette indices (two pixels per byte), rendered to the ST7789 controller through the touch UI's 16-colour palette.
   _Avoid_: OLED, screen
+- **Palette** — The fixed set of 16 colours the Display can show, owned by the touch UI. Index 0 is the background and is the fallback for any colour outside the set.
+  _Avoid_: colour map, lookup table
 - **RGB LED** — Common-cathode RGB LED. Indicates battery state (green → yellow → red) from pack voltage and obstacle alerts (flashing red).
 - **Battery** — 2S LiPo (twin 18650, 8.4V max). Placed at the front to counterbalance the rear-mounted motors (~400g combined). Voltage read via ADC. Motors compensated to 6V target.
 - **Pack Voltage** — The estimated pack-terminal voltage: the ADC divider directly measures the protected `+8V` rail, and the measurement adds the idle-load cable and reverse-polarity FET drop (`PACK_DROP_K / rail`, ADR-0019). Motor current adds further drop, so this is an estimate, not an independent terminal measurement. Drives the RGB LED's battery indication and the panel/Link telemetry.

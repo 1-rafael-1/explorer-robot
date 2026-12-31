@@ -31,9 +31,10 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
 use embassy_time::{Delay, Duration, Timer};
 use embedded_graphics::prelude::*;
 use moving_median::MovingMedian;
-use st7789_async::{ColorOrder, Config as DisplayConfig, Orientation, Rotation, St7789};
+use st7789_async::{ColorOrder, Config as DisplayConfig, IndexedSt7789, Orientation, Rotation};
 use static_cell::{ConstStaticCell, StaticCell};
 use touch_async::{Calibration, TouchPanel, TouchSample};
+use touch_ui::palette::PALETTE;
 
 use crate::{Irqs, resources::PanelResources};
 
@@ -46,7 +47,10 @@ pub type PanelBus = Mutex<CriticalSectionRawMutex, Spi<'static, Async>>;
 pub type PanelDevice = SpiDeviceWithConfig<'static, CriticalSectionRawMutex, Spi<'static, Async>, Output<'static>>;
 
 /// The ST7789 display driver, exposed so the UI task can draw into it.
-pub type Display = St7789<'static, PanelDevice, Output<'static>>;
+///
+/// The display is backed by the 4-bit indexed framebuffer and expands it to
+/// big-endian RGB565 during [`Panel::flush`] using the touch UI palette.
+pub type Display = IndexedSt7789<'static, PanelDevice, Output<'static>>;
 
 /// The touch driver owned by the panel.
 type Touch = TouchPanel<PanelDevice>;
@@ -63,8 +67,15 @@ const FB_W: usize = 320;
 /// Framebuffer height in pixels.
 const FB_H: usize = 240;
 
-/// Framebuffer byte length (big-endian RGB565).
-const FB_LEN: usize = FB_W * FB_H * 2;
+/// Framebuffer byte length (4-bit palette indices, two pixels per byte).
+const FB_LEN: usize = FB_W * FB_H / 2;
+
+/// Expansion chunk length in bytes: 512 indexed bytes become 2,048 wire bytes.
+///
+/// The full frame is 38,400 indexed bytes, so the flush takes 75 chunks of
+/// 2,048 big-endian RGB565 bytes. Chunks are not row-aligned because the
+/// full-frame stream needs no alignment.
+const CHUNK_LEN: usize = 2_048;
 
 /// Attempts before the display is declared offline.
 const INIT_RETRIES: u8 = 5;
@@ -78,8 +89,12 @@ const PANEL_RESET_LOW_MS: u64 = 10;
 /// Panel settle after the reset is released, in milliseconds.
 const PANEL_RESET_HIGH_MS: u64 = 120;
 
-/// Statically-allocated framebuffer (`153_600` bytes of zeroed `.bss`).
+/// Statically-allocated indexed framebuffer (`38_400` bytes of zeroed `.bss`).
 static FB: ConstStaticCell<[u8; FB_LEN]> = ConstStaticCell::new([0; FB_LEN]);
+
+/// Static RGB565 expansion chunk (`2_048` bytes of zeroed `.bss`), held beside
+/// the framebuffer so the flush does not inflate the UI task's future.
+static CHUNK: ConstStaticCell<[u8; CHUNK_LEN]> = ConstStaticCell::new([0; CHUNK_LEN]);
 
 /// Static storage for the shared bus, created once by [`Panel::new`].
 static PANEL_SPI_BUS: StaticCell<PanelBus> = StaticCell::new();
@@ -175,6 +190,8 @@ pub struct Panel {
     /// through [`Panel::pen_up`]. It is not the sole authority, because the touch
     /// UI bounds how long a stuck-low line may hold a gesture open.
     irq: Input<'static>,
+    /// The expansion chunk handed to the display driver on every flush.
+    chunk: &'static mut [u8; CHUNK_LEN],
     /// The display's reset line, pulsed once at boot.
     rst: Output<'static>,
     /// The display's backlight line, held high while the panel is powered.
@@ -194,7 +211,7 @@ impl Panel {
     /// The backlight is turned on here; the reset pulse and controller
     /// initialisation happen in [`Panel::bring_up`], which is the first
     /// operation that must await. This must be called exactly once per boot:
-    /// it consumes the static framebuffer.
+    /// it consumes the static framebuffer and expansion chunk together.
     #[must_use]
     pub fn new(pins: PanelResources) -> Self {
         let bus = PANEL_SPI_BUS.init(new_shared_bus(
@@ -211,11 +228,21 @@ impl Panel {
         let touch_dev = SpiDeviceWithConfig::new(bus, Output::new(pins.touch_cs, Level::High), touch_spi_config());
         let width = u16::try_from(FB_W).unwrap_or(u16::MAX);
         let height = u16::try_from(FB_H).unwrap_or(u16::MAX);
+        let fb = FB.take();
+        let chunk = CHUNK.take();
         Self {
-            display: St7789::new(display_dev, Output::new(pins.dc, Level::Low), FB.take(), width, height),
+            display: IndexedSt7789::new(
+                display_dev,
+                Output::new(pins.dc, Level::Low),
+                fb,
+                width,
+                height,
+                &PALETTE,
+            ),
             touch: TouchPanel::new(touch_dev),
             irq: Input::new(pins.penirq, Pull::Up),
             rst: Output::new(pins.rst, Level::Low),
+            chunk,
             blk: Output::new(pins.blk, Level::High),
             pwr: Output::new(pins.power_enable, Level::High),
             reset_done: false,
@@ -254,10 +281,12 @@ impl Panel {
 
     /// Flush the whole framebuffer to the panel.
     ///
+    /// The indexed framebuffer is expanded to big-endian RGB565 through the
+    /// static chunk buffer, one address window and one `RAMWR` per frame.
     /// Returns `Err(())` if the transfer fails, which takes the panel offline
     /// until the next successful bring-up.
     pub async fn flush(&mut self) -> Result<(), ()> {
-        self.display.flush().await.map_err(|_| ())
+        self.display.flush(self.chunk.as_mut_slice()).await.map_err(|_| ())
     }
 
     /// Wait for the pen to go down, returning its first calibrated pixel.
