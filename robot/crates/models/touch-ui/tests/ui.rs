@@ -5646,3 +5646,49 @@ fn a_prompt_stops_back_to_the_calibrate_submenu() {
     assert!(ui.show_screen(Procedure::DmpCompassCalibration.landing_screen()));
     assert_eq!(ui.screen(), Screen::Calibrate);
 }
+
+/// Test that the palette table pins the eight named colours at indices 0–7,
+/// leaves placeholders at 8–15 set to the background, and keeps every named
+/// colour constant equal to its previous value.
+#[test]
+fn the_palette_table_pins_the_named_colours_and_placeholders() {
+    use touch_ui::palette::{
+        ACCENT, ACCENT_INDEX, BG, BG_INDEX, BUTTON_BG, BUTTON_BG_INDEX, BUTTON_BORDER, BUTTON_BORDER_INDEX, MUTED,
+        MUTED_INDEX, PALETTE, RADAR_RETURN, RADAR_RETURN_INDEX, RADAR_RING, RADAR_RING_INDEX, TEXT, TEXT_INDEX,
+    };
+
+    assert_eq!(
+        [
+            BG_INDEX,
+            BUTTON_BG_INDEX,
+            BUTTON_BORDER_INDEX,
+            TEXT_INDEX,
+            MUTED_INDEX,
+            ACCENT_INDEX,
+            RADAR_RING_INDEX,
+            RADAR_RETURN_INDEX,
+        ],
+        [0, 1, 2, 3, 4, 5, 6, 7]
+    );
+
+    let named = [
+        (BG_INDEX, BG, Rgb565::new(2, 4, 6)),
+        (BUTTON_BG_INDEX, BUTTON_BG, Rgb565::new(8, 12, 16)),
+        (BUTTON_BORDER_INDEX, BUTTON_BORDER, Rgb565::new(18, 24, 30)),
+        (TEXT_INDEX, TEXT, Rgb565::new(30, 60, 30)),
+        (MUTED_INDEX, MUTED, Rgb565::new(14, 28, 14)),
+        (ACCENT_INDEX, ACCENT, Rgb565::new(3, 40, 31)),
+        (RADAR_RING_INDEX, RADAR_RING, Rgb565::WHITE),
+        (RADAR_RETURN_INDEX, RADAR_RETURN, Rgb565::new(21, 63, 6)),
+    ];
+
+    for (index, constant, previous) in named {
+        assert_eq!(PALETTE[index], previous);
+        assert_eq!(constant, previous);
+    }
+
+    for placeholder in &PALETTE[8..] {
+        assert_eq!(*placeholder, Rgb565::new(2, 4, 6));
+        assert_eq!(*placeholder, BG);
+    }
+}
