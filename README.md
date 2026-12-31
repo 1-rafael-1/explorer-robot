@@ -16,9 +16,7 @@ hand with tape and an external heading check on hardwood, tiles and carpet (the
 test procedure is in the [operator runbook](docs/operate.md)). A 360° COIN-D6
 LiDAR, two VL53L1X rangefinders, an ICM-20948 IMU, an ST7789 touch panel and an
 RGB LED are mounted and working, and the Wi-Fi link was verified on two networks
-down to −79 dBm. The
-next milestone is collision control tuned for the LiDAR's position, then
-**Coast-and-Avoid** (drive forward until an obstacle is seen, back up and turn).
+down to −79 dBm.
 
 ## What I find interesting
 
@@ -36,7 +34,7 @@ next milestone is collision control tuned for the LiDAR's position, then
   [domain glossary](CONTEXT.md); behaviour is checked by host tests and bench
   measurements, and the [hardware page](hardware/README.md) has the BOM, print
   notes and electrical safety.
-- What is not done yet is listed below.
+- There is a [Roadmap](#roadmap) of what is not built yet.
 
 **Straight Drive**, **Turns Test**, **Room Scan** and the other capitalized names
 are the panel menu's own labels; the [operator runbook](docs/operate.md) explains
@@ -44,11 +42,13 @@ what each does.
 
 ## State
 
-| Area | Works today | Not yet |
-|---|---|---|
-| Robot | Assembled and integrated: PCB v0.1, touch panel, LiDAR, two VL53L1X rangefinders, ICM-20948 IMU, RGB LED, battery and C3 bridge. **Straight Drive** ≈ 1 cm per 150 cm leg and **Turns Test** < 0.5° on hardwood, tiles and carpet (measured by hand with tape and an external heading check). LiDAR clouds stream over the Link; the link was verified on two networks down to −79 dBm. | **Coast-and-Avoid** has not yet been run on the assembled robot — the next step is collision control tuned for the LiDAR's position. **Attempt Straight Line**, **Gap Analysis**, room exploration and the Grove Vision AI V2 camera driver are not implemented. Straight Drive still shows an occasional heading wobble (open tuning item). |
-| Remote | The daemon connects over the Bridge, pairs with the panel's Pairing Token, shows telemetry and the LiDAR room scan, and can send Stop. | Remote drive UI (point-and-go / Manual Drive) is developed against the bench stub but is not yet part of the verified robot workflow; the manual phone pass is unfinished and the phone app is still an idea. |
-| Hardware | PCB v0.1, chassis, track pods and print files are in [`hardware/`](hardware/README.md). | The Grove Vision AI V2 camera is not mounted or integrated; its bay is reserved. |
+What is not built yet is in the [Roadmap](#roadmap).
+
+| Area | Works today |
+|---|---|
+| Robot | Assembled and integrated: PCB v0.1, touch panel, LiDAR, two VL53L1X rangefinders, ICM-20948 IMU, RGB LED, battery and C3 bridge. **Straight Drive** ≈ 1 cm per 150 cm leg and **Turns Test** < 0.5° on hardwood, tiles and carpet (measured by hand with tape and an external heading check). LiDAR clouds stream over the Link; the link was verified on two networks down to −79 dBm. |
+| Remote | The daemon connects over the Bridge, pairs with the panel's Pairing Token, shows telemetry and the LiDAR room scan, and can send Stop. |
+| Hardware | PCB v0.1, chassis, track pods and print files are in [`hardware/`](hardware/README.md); the Grove Vision AI V2 bay is reserved and the camera is not mounted. |
 
 ## Hardware, PCB and Remote App
 
@@ -111,10 +111,11 @@ parts, print notes and assembly; the component pages cover the firmware.
 
 The target is a tracked robot that explores a room, keeps its own map and pose,
 and executes multi-stage drive paths sent from the web app. The robot owns the
-map and localisation; the web app is the display and supervision surface. Once
-the Grove Vision AI V2 camera is integrated, the next extension is item search: the camera is
-loaded with a model for an object, and the robot drives until it finds the object
-or counts the instances it finds.
+map and localisation; the web app is the display and supervision surface. The AI
+camera is an open exploration rather than a committed goal: instead of loading a
+single object model onto the edge chip, the direction worth testing is a plain
+camera board streaming frames to the Remote App for detection. Low interest at
+the moment.
 
 ## Repository map
 
@@ -202,6 +203,28 @@ What AI did **not** do:
 - **Ownership** — architecture, review, tests, bench measurements and the final
   decisions are mine. Code and documentation are drafted with the agent and
   co-reviewed; everything that requires hardware is verified on the bench.
+
+## Roadmap
+
+- [ ] **Floor-drop protection** — Make floor-drop protection reliable driving forward. Document the reverse sensor-placement limitation.
+- [ ] **Rangefinder placement revision** — Revise the rangefinder placement in the chassis so floor-drop protection works in reverse. The rear sensor looks straight down and inboard, where the motor weight already has the robot tipping over the edge.
+- [ ] **Tilt drive compensation** — Adapt motor power on slopes so the robot keeps the intended speed as the front raises or lowers.
+- [ ] **Roll drive compensation** — Detect roll that threatens to topple the robot and stop it. Test and compensate straight-drive slip when one side is higher than the other.
+- [ ] **Blocked, stalled and crashed detection** — Detect a crash against an obstacle: stationary with motors powered, sliding after an angled collision, or a violent IMU jolt. Also detect motors powered with encoders turning far less than expected or nothing; decide which sensors give reliable detection.
+- [ ] **Closed-loop track speed control** — Close the residual and low-speed error left by the feed-forward motor curve. It may prove too heavy for the RP2350.
+- [ ] **Straight-drive heading wobble** — The occasional heading wobble seen on Straight Drive is still an open tuning item.
+- [ ] **Arc drive tuning** — Tune arc driving the way straight and rotation are tuned, using encoders and IMU for as much precision as possible. Pose and heading relative to a map are out of scope.
+- [ ] **LiDAR obstacle detector** — Make the LiDAR a first-class obstacle detector using the robot's real footprint: how much room there is from the LiDAR centre to the front, sides and rear. Obstacles should raise the `ObstacleDetected` event.
+- [ ] **Coast-and-Avoid** — Make the Drive Mode work on the assembled robot, using the footprint-aware LiDAR obstacle detector.
+- [ ] **Pose and localisation in the map** — Give the robot its pose and position in a map from onboard sensing, using odometry and scan matching.
+- [ ] **Occupancy grid mapping** — Let the robot build the occupancy grid map it localises in.
+- [ ] **Room mapping Drive Mode** — A Drive Mode where the robot moves around and maps as far as it can.
+- [ ] **Reach Point** — A Drive Mode where the robot is sent to a point N metres away and uses the LiDAR to find a path there. It is also the per-leg primitive for remote drive paths, and is experimental.
+- [ ] **Remote drive paths** — Let the operator point and click a drive path on the Remote App's map and send it to the robot for execution.
+- [ ] **Remote Drive Mode commands** — Let the Remote App command every Drive Mode.
+- [ ] **Map save and push** — Save a robot-built map to the Remote App, and push a map from the Remote App to the robot for it to use. Relocalising after a push is experimental.
+- [ ] **Room Scan panel visuals** — Improve the panel's room-scan drawing so continuous walls look continuous and the layout is clear. The data is good; the Remote App shows what can be done with it.
+- [ ] **AI camera exploration** — Explore a plain camera board streaming images to the Remote App for detection, instead of one edge model on the Grove Vision AI V2. Low interest at the moment.
 
 ## Read next
 
