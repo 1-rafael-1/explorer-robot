@@ -1508,6 +1508,100 @@ mod tests {
         );
     }
 
+    /// A wire-major-3 `LIDAR_CLOUD` decodes millimetres and temporarily feeds the App
+    /// Boundary's `ranges_cm`: `0xFFFF` is no return and 0 is a valid return.
+    #[test]
+    fn lidar_cloud_wire_major_3_decodes_millimetres_into_temporary_ranges_cm() {
+        use std::sync::Mutex;
+
+        use link_protocol::{
+            Direction, Frame, MAX_ROBOT_TO_PC_FRAME, PROTOCOL_MAJOR, Seq, StreamSample, decode_stream,
+            payload::stream::{LidarCloud, LidarRange},
+        };
+
+        use crate::{
+            relay::Relay,
+            schema::{StreamName, StreamValue},
+        };
+
+        assert_eq!(PROTOCOL_MAJOR, 3, "the daemon speaks wire major 3");
+
+        let mut payload = [0xFFu8; LidarCloud::ENCODED_LEN];
+        // Slot 0 stays 0xFFFF (no return); slot 1 is 0 mm; slot 2 is 420 mm;
+        // slot 3 is 65,534 mm. Every other slot stays 0xFFFF.
+        payload[2..4].copy_from_slice(&0u16.to_le_bytes());
+        payload[4..6].copy_from_slice(&420u16.to_le_bytes());
+        payload[6..8].copy_from_slice(&65_534u16.to_le_bytes());
+
+        let Ok(frame) = Frame::new(
+            PROTOCOL_MAJOR,
+            Class::Stream,
+            LinkFlags::default(),
+            Stream::LidarCloud.wire_id(),
+            Seq::new(1),
+            &payload,
+        ) else {
+            return;
+        };
+        let mut bytes = [0u8; MAX_ROBOT_TO_PC_FRAME];
+        let Ok(written) = frame.encode_into(&mut bytes) else {
+            return;
+        };
+        let Ok(decoded) = Frame::decode(&bytes[..written], Direction::RobotToPc) else {
+            return;
+        };
+        assert_eq!(decoded.header.major, 3, "the frame carries wire major 3");
+        let Ok(StreamSample::LidarCloud(cloud)) = decode_stream(Stream::LidarCloud, decoded.payload) else {
+            return;
+        };
+        assert_eq!(cloud.slots[0], None, "0xFFFF decodes to no return");
+        assert_eq!(cloud.slots[1].map(LidarRange::mm), Some(0));
+        assert_eq!(cloud.slots[2].map(LidarRange::mm), Some(420));
+        assert_eq!(cloud.slots[3].map(LidarRange::mm), Some(65_534));
+
+        let raw = RawFrame {
+            class: decoded.header.class,
+            flags: decoded.header.flags,
+            id: decoded.header.id,
+            seq: decoded.header.seq.get(),
+            payload: decoded.payload.to_vec(),
+        };
+
+        let mut relay = Relay::new();
+        relay.session_up(7, 0);
+        let app = relay.connect_app(0);
+        let _ = relay.poll(app, 0);
+        let relay = Mutex::new(relay);
+
+        handle_stream_frame(&raw, &relay, &LogCaptureMode::off(), 10);
+
+        let snapshot = lock(&relay).snapshot(app, 20);
+        let Some(snapshot) = snapshot else {
+            return;
+        };
+        let Some(entry) = snapshot.streams.iter().find(|entry| entry.name == StreamName::Lidar) else {
+            return;
+        };
+        let StreamValue::Lidar {
+            ranges_cm,
+            first_deg,
+            step_deg,
+            clockwise,
+        } = &entry.v
+        else {
+            return;
+        };
+        assert_eq!(ranges_cm.len(), 360, "the cloud keeps all 360 slots");
+        assert_eq!(ranges_cm[0], None, "no return becomes null");
+        assert_eq!(ranges_cm[1], Some(0), "0 mm stays a valid return");
+        assert_eq!(ranges_cm[2], Some(42), "420 mm temporarily rounds to 42 cm");
+        assert_eq!(ranges_cm[3], Some(6_553), "65,534 mm temporarily rounds to 6,553 cm");
+        assert_eq!(ranges_cm[4], None, "the remaining 0xFFFF slots are null");
+        assert_eq!(*first_deg, 0);
+        assert_eq!(*step_deg, 1);
+        assert!(*clockwise, "the grid stays clockwise");
+    }
+
     /// A `BRIDGE_INFO` stream frame reaches the Relay and the App Snapshot without a robot frame.
     #[test]
     fn a_bridge_info_stream_populates_the_snapshot_identity() {

@@ -53,7 +53,7 @@ pub enum Stream {
     Activity = 0x0003,
     /// `PERCEPTION`: obstacle and floor-drop flags.
     Perception = 0x0004,
-    /// `LIDAR_CLOUD`: the 360-slot range grid in whole centimetres.
+    /// `LIDAR_CLOUD`: the 360-slot range grid in whole millimetres.
     LidarCloud = 0x0005,
     /// `CALIBRATION`: the four calibration status bytes.
     Calibration = 0x0006,

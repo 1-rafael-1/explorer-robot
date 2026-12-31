@@ -11,8 +11,8 @@ use link_protocol::{
     payload::{
         event::{EventOverflow, FloorDrop, Obstacle},
         stream::{
-            Activity, ActivityStage, Calibration, CalibrationStatus as WireCalibrationStatus, LidarCloud, Motion,
-            Perception, Power,
+            Activity, ActivityStage, Calibration, CalibrationStatus as WireCalibrationStatus, LidarCloud, LidarRange,
+            Motion, Perception, Power,
         },
     },
 };
@@ -75,11 +75,15 @@ pub const fn perception(bits: u8) -> Perception {
     Perception::from_bits(bits)
 }
 
-/// Builds a 360-slot cloud with one no-return slot and one ordinary range.
+/// Builds a 360-slot millimetre cloud with no-return, zero, maximum and ordinary ranges.
 pub const fn lidar() -> LidarCloud {
-    let mut cloud = LidarCloud { slots: [100; 360] };
-    cloud.slots[0] = LidarCloud::NO_RETURN;
-    cloud.slots[1] = 42;
+    let mut cloud = LidarCloud {
+        slots: [Some(LidarRange::from_mm(1_000)); 360],
+    };
+    cloud.slots[0] = None;
+    cloud.slots[1] = Some(LidarRange::from_mm(420));
+    cloud.slots[2] = Some(LidarRange::from_mm(0));
+    cloud.slots[3] = Some(LidarRange::from_mm(LidarRange::MAX_MM));
     cloud
 }
 

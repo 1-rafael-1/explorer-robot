@@ -31,6 +31,15 @@ fn all_covers_every_variant_with_unique_in_range_ids() {
     }
 }
 
+/// `LIDAR_CLOUD` keeps id `0x0005` and the catalogue keeps seven streams (ADR-0031, ADR-0071).
+#[test]
+fn lidar_cloud_keeps_its_id_and_catalogue_count() {
+    assert_eq!(Stream::LidarCloud.wire_id(), 0x0005);
+    assert_eq!(Stream::from_wire(0x0005), Some(Stream::LidarCloud));
+    assert_eq!(Stream::LidarCloud.index(), 4);
+    assert_eq!(Stream::COUNT, 7);
+}
+
 /// `LOG` implements the reserved `0x0014` id as the seventh stream (ADR-0070).
 #[test]
 fn log_is_the_seventh_stream_at_0x0014() {

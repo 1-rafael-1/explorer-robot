@@ -174,7 +174,7 @@ A cold cache compiles the whole workspace; a warm cache compiles only what
 changed. Either way the last line is the invariant:
 
 ```text
-   Compiling link-protocol v2.4.0 (...)
+   Compiling link-protocol v3.0.0 (...)
    Compiling link-core v0.1.0 (...)
     Finished `release` profile [optimized + debuginfo] target(s) in 0.61s
 ```

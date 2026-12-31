@@ -13,7 +13,7 @@ name = "explorer-robot-remote-daemon"
 path = "src/main.rs"
 
 [dependencies]
-link-protocol = { path = "../../robot/crates/link/link-protocol", version = "2" }
+link-protocol = { path = "../../robot/crates/link/link-protocol", version = "3" }
 bridge-net = { path = "../bridge-net", version = "1" }
 
 # Firmware Log decoding against the matching firmware ELF (ADR-0070).

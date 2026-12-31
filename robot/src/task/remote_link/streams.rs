@@ -22,7 +22,7 @@ use link_protocol::{
     ProcedureId, Stream, StreamSample,
     payload::stream::{
         Activity as WireActivity, ActivityStage, Calibration as WireCalibration,
-        CalibrationStatus as WireCalibrationStatus, LEVEL_UNKNOWN, LidarCloud, Motion, Perception, Power,
+        CalibrationStatus as WireCalibrationStatus, LEVEL_UNKNOWN, LidarCloud, LidarRange, Motion, Perception, Power,
         VOLTAGE_UNKNOWN_MV,
     },
 };
@@ -216,7 +216,7 @@ async fn sample_cloud(core: &mut LinkCore, now_ms: u64) {
         let Some(cloud) = cloud else {
             if LAST_CLOUD_SEQUENCE.load(Ordering::Relaxed) != NO_SEQUENCE {
                 let empty = LidarCloud {
-                    slots: [LidarCloud::NO_RETURN; lidar_cloud::SLOTS],
+                    slots: [None; lidar_cloud::SLOTS],
                 };
                 core.publish_stream(&StreamSample::LidarCloud(empty), 0, now_ms);
                 LAST_CLOUD_SEQUENCE.store(NO_SEQUENCE, Ordering::Relaxed);
@@ -230,15 +230,9 @@ async fn sample_cloud(core: &mut LinkCore, now_ms: u64) {
             return;
         }
 
-        // TEMPORARY (ADR-0071, ticket 02): the wire still carries whole
-        // centimetres in this ticket, so the cloud's millimetres pass through
-        // the old millimetre-to-centimetre conversion here. Ticket 02 changes
-        // `LIDAR_CLOUD` to millimetres and removes this adapter.
-        let mut slots = [LidarCloud::NO_RETURN; lidar_cloud::SLOTS];
+        let mut slots = [None; lidar_cloud::SLOTS];
         for (slot, out) in slots.iter_mut().enumerate() {
-            if let Some(distance_mm) = cloud.distance_mm(slot) {
-                *out = wire_cm_from_mm(distance_mm);
-            }
+            *out = cloud.distance_mm(slot).map(LidarRange::from_mm);
         }
 
         let sample = LidarCloud { slots };
@@ -353,16 +347,4 @@ const fn wire_calibration_status(status: CalibrationStatus) -> WireCalibrationSt
 fn voltage_mv(volts: f32) -> u16 {
     let rounded = libm::roundf(volts * 1000.0);
     rounded.clamp(0.0, f32::from(VOLTAGE_UNKNOWN_MV - 1)) as u16
-}
-
-/// Round a millimetre distance to a whole centimetre below the no-return
-/// sentinel.
-///
-/// TEMPORARY (ADR-0071, ticket 02): keeps the existing centimetre wire
-/// semantics until `LIDAR_CLOUD` changes to millimetres. Remove with the
-/// conversion in [`sample_cloud`].
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn wire_cm_from_mm(distance_mm: u16) -> u16 {
-    let rounded = libm::roundf(f32::from(distance_mm) / 10.0);
-    rounded.clamp(0.0, f32::from(LidarCloud::NO_RETURN - 1)) as u16
 }

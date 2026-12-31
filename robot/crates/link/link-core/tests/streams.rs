@@ -8,7 +8,9 @@ use link_protocol::{
     Class, Direction, Flags, Frame, MAX_ROBOT_TO_PC_FRAME, PROTOCOL_MAJOR, Seq, StreamSample,
     codec::decode_stream,
     ids::{ProcedureId, Stream},
-    payload::stream::{Activity, ActivityStage, Calibration, CalibrationStatus, LidarCloud, Motion, Perception, Power},
+    payload::stream::{
+        Activity, ActivityStage, Calibration, CalibrationStatus, LidarCloud, LidarRange, Motion, Perception, Power,
+    },
     sim::{FakeRemote, Faults, Wire},
 };
 
@@ -49,11 +51,11 @@ fn frame_bytes(id: u16, class: Class, payload: &[u8]) -> Option<Vec<u8>> {
     Some(buffer[..written].to_vec())
 }
 
-/// A `LiDAR` sample with a representative no-return slot.
+/// A `LiDAR` sample with a 0 mm return and a no-return slot.
 const fn cloud() -> LidarCloud {
-    let mut slots = [7u16; 360];
-    slots[0] = 0;
-    slots[179] = LidarCloud::NO_RETURN;
+    let mut slots = [Some(LidarRange::from_mm(7)); 360];
+    slots[0] = Some(LidarRange::from_mm(0));
+    slots[179] = None;
     LidarCloud { slots }
 }
 
