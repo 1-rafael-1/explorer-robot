@@ -16,6 +16,11 @@
 //! bytes, stored big-endian RGB565 so [`flush`](St7789::flush) can DMA it to
 //! the panel verbatim (the ST7789 expects 16-bit pixels MSB-first on the wire).
 //!
+//! [`IndexedSt7789`] is an additive alternative backed by a 4-bit indexed
+//! framebuffer (two pixels per byte, sixteen-entry palette). It expands to the
+//! same big-endian RGB565 wire stream during [`IndexedSt7789::flush`] through a
+//! caller-owned chunk buffer, so the driver keeps no hidden buffer.
+//!
 //! Enable the `std` feature to build and run the host-side integration tests.
 //!
 //! # Example
@@ -249,6 +254,114 @@ fn madctl(config: Config) -> u8 {
     value
 }
 
+/// Shared SPI and command core used by every display type.
+struct Core<SPI, DC> {
+    /// The async SPI bus.
+    spi: SPI,
+    /// The data/command GPIO.
+    dc: DC,
+}
+
+impl<SPI, DC> Core<SPI, DC>
+where
+    SPI: SpiDevice<u8>,
+    DC: OutputPin,
+{
+    /// Wrap an SPI device and a data/command pin.
+    const fn new(spi: SPI, dc: DC) -> Self {
+        Self { spi, dc }
+    }
+
+    /// Send the ST7789 bring-up sequence.
+    async fn init(&mut self, config: &Config, delay: &mut impl DelayNs) -> Result<(), Error<SPI::Error, DC::Error>> {
+        self.write_command(SWRESET).await?;
+        delay.delay_ms(150).await;
+
+        self.write_command(SLPOUT).await?;
+        delay.delay_ms(10).await;
+
+        self.write_command_data(MADCTL, &[madctl(*config)]).await?;
+
+        self.write_command(if config.invert_colors { INVON } else { INVOFF })
+            .await?;
+
+        self.write_command_data(COLMOD, &[COLMOD_RGB565]).await?;
+        delay.delay_ms(10).await;
+
+        self.write_command(NORON).await?;
+        delay.delay_ms(10).await;
+
+        self.write_command(DISPON).await?;
+        delay.delay_ms(120).await;
+
+        Ok(())
+    }
+
+    /// Set the inclusive address window for subsequent pixel writes.
+    async fn set_address_window(
+        &mut self,
+        x0: u16,
+        y0: u16,
+        x1: u16,
+        y1: u16,
+    ) -> Result<(), Error<SPI::Error, DC::Error>> {
+        let mut buf = [0u8; 4];
+
+        buf[0..2].copy_from_slice(&x0.to_be_bytes());
+        buf[2..4].copy_from_slice(&x1.to_be_bytes());
+        self.write_command_data(CASET, &buf).await?;
+
+        buf[0..2].copy_from_slice(&y0.to_be_bytes());
+        buf[2..4].copy_from_slice(&y1.to_be_bytes());
+        self.write_command_data(RASET, &buf).await?;
+
+        Ok(())
+    }
+
+    /// Send `RAMWR` and then the data verbatim.
+    async fn write_pixels(&mut self, data: &[u8]) -> Result<(), Error<SPI::Error, DC::Error>> {
+        self.write_command(RAMWR).await?;
+        self.write_data(data).await
+    }
+
+    /// Set an address window and write its pixels in one shot.
+    async fn fill_region(
+        &mut self,
+        x0: u16,
+        y0: u16,
+        x1: u16,
+        y1: u16,
+        data: &[u8],
+    ) -> Result<(), Error<SPI::Error, DC::Error>> {
+        self.set_address_window(x0, y0, x1, y1).await?;
+        self.write_pixels(data).await
+    }
+
+    /// Send `RAMWR` and raise the data/command line for streaming pixel data.
+    async fn start_ram_write(&mut self) -> Result<(), Error<SPI::Error, DC::Error>> {
+        self.write_command(RAMWR).await?;
+        self.dc.set_high().map_err(Error::Pin)
+    }
+
+    /// Send a command byte with the data/command line held low.
+    async fn write_command(&mut self, command: u8) -> Result<(), Error<SPI::Error, DC::Error>> {
+        self.dc.set_low().map_err(Error::Pin)?;
+        self.spi.write(&[command]).await.map_err(Error::Spi)
+    }
+
+    /// Send a command byte followed by its data payload.
+    async fn write_command_data(&mut self, command: u8, data: &[u8]) -> Result<(), Error<SPI::Error, DC::Error>> {
+        self.write_command(command).await?;
+        self.write_data(data).await
+    }
+
+    /// Send raw data with the data/command line held high.
+    async fn write_data(&mut self, data: &[u8]) -> Result<(), Error<SPI::Error, DC::Error>> {
+        self.dc.set_high().map_err(Error::Pin)?;
+        self.spi.write(data).await.map_err(Error::Spi)
+    }
+}
+
 /// An asynchronous ST7789 display driver.
 ///
 /// Owns an async SPI bus and a data/command pin, and borrows a caller-allocated
@@ -256,10 +369,8 @@ fn madctl(config: Config) -> u8 {
 /// performs a hardware reset (or relies on the software reset issued during
 /// [`init`](Self::init)) before constructing the driver.
 pub struct St7789<'fb, SPI, DC> {
-    /// The async SPI bus.
-    spi: SPI,
-    /// The data/command GPIO.
-    dc: DC,
+    /// Shared SPI and command core.
+    core: Core<SPI, DC>,
     /// The caller-allocated framebuffer, big-endian RGB565.
     framebuffer: &'fb mut [u8],
     /// Framebuffer width in pixels.
@@ -290,8 +401,7 @@ where
             "framebuffer must hold exactly width * height * 2 bytes"
         );
         Self {
-            spi,
-            dc,
+            core: Core::new(spi, dc),
             framebuffer,
             width,
             height,
@@ -309,27 +419,7 @@ where
     /// Returns [`Error::Spi`] if the SPI bus fails, or [`Error::Pin`] if the
     /// data/command GPIO fails.
     pub async fn init(&mut self, config: &Config, delay: &mut impl DelayNs) -> Result<(), Error<SPI::Error, PinE>> {
-        self.write_command(SWRESET).await?;
-        delay.delay_ms(150).await;
-
-        self.write_command(SLPOUT).await?;
-        delay.delay_ms(10).await;
-
-        self.write_command_data(MADCTL, &[madctl(*config)]).await?;
-
-        self.write_command(if config.invert_colors { INVON } else { INVOFF })
-            .await?;
-
-        self.write_command_data(COLMOD, &[COLMOD_RGB565]).await?;
-        delay.delay_ms(10).await;
-
-        self.write_command(NORON).await?;
-        delay.delay_ms(10).await;
-
-        self.write_command(DISPON).await?;
-        delay.delay_ms(120).await;
-
-        Ok(())
+        self.core.init(config, delay).await
     }
 
     /// Set the address window for subsequent pixel writes.
@@ -349,17 +439,7 @@ where
         x1: u16,
         y1: u16,
     ) -> Result<(), Error<SPI::Error, PinE>> {
-        let mut buf = [0u8; 4];
-
-        buf[0..2].copy_from_slice(&x0.to_be_bytes());
-        buf[2..4].copy_from_slice(&x1.to_be_bytes());
-        self.write_command_data(CASET, &buf).await?;
-
-        buf[0..2].copy_from_slice(&y0.to_be_bytes());
-        buf[2..4].copy_from_slice(&y1.to_be_bytes());
-        self.write_command_data(RASET, &buf).await?;
-
-        Ok(())
+        self.core.set_address_window(x0, y0, x1, y1).await
     }
 
     /// Write raw pixel data at the current address window.
@@ -373,8 +453,7 @@ where
     /// Returns [`Error::Spi`] if the SPI bus fails, or [`Error::Pin`] if the
     /// data/command GPIO fails.
     pub async fn write_pixels(&mut self, data: &[u8]) -> Result<(), Error<SPI::Error, PinE>> {
-        self.write_command(RAMWR).await?;
-        self.write_data(data).await
+        self.core.write_pixels(data).await
     }
 
     /// Set an address window and write its pixels in one shot.
@@ -391,8 +470,7 @@ where
         y1: u16,
         data: &[u8],
     ) -> Result<(), Error<SPI::Error, PinE>> {
-        self.set_address_window(x0, y0, x1, y1).await?;
-        self.write_pixels(data).await
+        self.core.fill_region(x0, y0, x1, y1, data).await
     }
 
     /// Borrow the raw framebuffer bytes (read access).
@@ -407,8 +485,11 @@ where
     /// Returns [`Error::Spi`] if the SPI bus fails, or [`Error::Pin`] if the
     /// data/command GPIO fails.
     pub async fn flush(&mut self) -> Result<(), Error<SPI::Error, PinE>> {
-        self.set_address_window(0, 0, self.width - 1, self.height - 1).await?;
-        self.write_framebuffer().await
+        self.core
+            .set_address_window(0, 0, self.width - 1, self.height - 1)
+            .await?;
+        self.core.start_ram_write().await?;
+        self.core.spi.write(self.framebuffer).await.map_err(Error::Spi)
     }
 
     /// Consume the driver and return the SPI bus and data/command pin.
@@ -416,35 +497,7 @@ where
     /// The borrowed framebuffer is simply dropped; the caller retains ownership
     /// of its storage.
     pub fn release(self) -> (SPI, DC) {
-        (self.spi, self.dc)
-    }
-
-    /// Send a command byte with the data/command line held low.
-    async fn write_command(&mut self, command: u8) -> Result<(), Error<SPI::Error, PinE>> {
-        self.dc.set_low().map_err(Error::Pin)?;
-        self.spi.write(&[command]).await.map_err(Error::Spi)
-    }
-
-    /// Send a command byte followed by its data payload.
-    async fn write_command_data(&mut self, command: u8, data: &[u8]) -> Result<(), Error<SPI::Error, PinE>> {
-        self.write_command(command).await?;
-        self.write_data(data).await
-    }
-
-    /// Send raw data with the data/command line held high.
-    async fn write_data(&mut self, data: &[u8]) -> Result<(), Error<SPI::Error, PinE>> {
-        self.dc.set_high().map_err(Error::Pin)?;
-        self.spi.write(data).await.map_err(Error::Spi)
-    }
-
-    /// Send the `RAMWR` command followed by the full framebuffer payload.
-    ///
-    /// Uses disjoint field borrows so the framebuffer can be read while the SPI
-    /// bus is written in the same statement.
-    async fn write_framebuffer(&mut self) -> Result<(), Error<SPI::Error, PinE>> {
-        self.write_command(RAMWR).await?;
-        self.dc.set_high().map_err(Error::Pin)?;
-        self.spi.write(self.framebuffer).await.map_err(Error::Spi)
+        (self.core.spi, self.core.dc)
     }
 }
 
@@ -461,6 +514,187 @@ impl<SPI, DC> St7789<'_, SPI, DC> {
         let bytes = color.into_storage().to_be_bytes();
         self.framebuffer[index] = bytes[0];
         self.framebuffer[index + 1] = bytes[1];
+    }
+}
+
+/// An asynchronous ST7789 display driver backed by a 4-bit indexed framebuffer.
+///
+/// Two pixels are packed per byte: the high nibble holds the even (left) pixel
+/// and the low nibble holds the odd (right) pixel. Rows are `width / 2` bytes
+/// with no padding, so the framebuffer length is exactly `width * height / 2`
+/// bytes and `width` must be even. A zeroed framebuffer reads as palette index
+/// 0, which callers conventionally use as the background.
+///
+/// Colours drawn through `DrawTarget<Color = Rgb565>` are looked up in the
+/// sixteen-entry palette. A colour that is not in the palette draws palette
+/// index 0 and trips a `debug_assert!` in debug builds.
+///
+/// [`flush`](Self::flush) expands the packed frame to big-endian RGB565 into a
+/// caller-owned chunk buffer and streams it as one address window and one
+/// `RAMWR` per frame; the driver owns no hidden expansion buffer.
+pub struct IndexedSt7789<'fb, SPI, DC> {
+    /// Shared SPI and command core.
+    core: Core<SPI, DC>,
+    /// The caller-allocated framebuffer, two 4-bit palette indices per byte.
+    framebuffer: &'fb mut [u8],
+    /// Framebuffer width in pixels (must be even).
+    width: u16,
+    /// Framebuffer height in pixels.
+    height: u16,
+    /// The sixteen-entry RGB565 palette.
+    palette: &'static [Rgb565; 16],
+}
+
+impl<'fb, SPI, DC, PinE> IndexedSt7789<'fb, SPI, DC>
+where
+    SPI: SpiDevice<u8>,
+    DC: OutputPin<Error = PinE>,
+{
+    /// Create a new indexed driver from an SPI device, a data/command pin, a
+    /// packed framebuffer, its dimensions, and a sixteen-entry palette.
+    ///
+    /// The framebuffer must hold exactly `width * height / 2` bytes. The high
+    /// nibble is the even (left) pixel and the low nibble the odd (right) pixel,
+    /// with a row stride of `width / 2` bytes and no padding.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `width` or `height` is zero, if `width` is odd, or if
+    /// `framebuffer` is not exactly `width * height / 2` bytes long.
+    pub const fn new(
+        spi: SPI,
+        dc: DC,
+        framebuffer: &'fb mut [u8],
+        width: u16,
+        height: u16,
+        palette: &'static [Rgb565; 16],
+    ) -> Self {
+        assert!(width != 0 && height != 0, "width and height must be non-zero");
+        assert!(width.is_multiple_of(2), "width must be even");
+        assert!(
+            framebuffer.len() == width as usize * height as usize / 2,
+            "framebuffer must hold exactly width * height / 2 bytes"
+        );
+        Self {
+            core: Core::new(spi, dc),
+            framebuffer,
+            width,
+            height,
+            palette,
+        }
+    }
+
+    /// Initialise the display.
+    ///
+    /// Sends a software reset followed by the standard ST7789 bring-up sequence:
+    /// sleep out, address mode, inversion, pixel format, normal mode, and
+    /// display on, with the required inter-command delays. The panel stays in
+    /// 16-bit RGB565 input mode; indexed pixels are expanded during
+    /// [`flush`](Self::flush).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Spi`] if the SPI bus fails, or [`Error::Pin`] if the
+    /// data/command GPIO fails.
+    pub async fn init(&mut self, config: &Config, delay: &mut impl DelayNs) -> Result<(), Error<SPI::Error, PinE>> {
+        self.core.init(config, delay).await
+    }
+
+    /// Borrow the raw indexed framebuffer bytes (read access).
+    pub const fn data(&self) -> &[u8] {
+        &*self.framebuffer
+    }
+
+    /// Flush the entire indexed framebuffer to the panel.
+    ///
+    /// The packed frame is expanded to big-endian RGB565 into `chunk`, then
+    /// streamed with one full-frame address window and one `RAMWR` command
+    /// followed by repeated data writes. Each chunk holds `chunk.len() / 4`
+    /// indexed bytes (four wire bytes per packed byte). The emitted wire bytes
+    /// are identical to the RGB565 driver's big-endian stream.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `chunk` is shorter than 4 bytes or its length is not a
+    /// multiple of 4.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Spi`] if the SPI bus fails, or [`Error::Pin`] if the
+    /// data/command GPIO fails.
+    pub async fn flush(&mut self, chunk: &mut [u8]) -> Result<(), Error<SPI::Error, PinE>> {
+        assert!(
+            chunk.len() >= 4 && chunk.len().is_multiple_of(4),
+            "chunk must be at least 4 bytes and a multiple of 4"
+        );
+
+        self.core
+            .set_address_window(0, 0, self.width - 1, self.height - 1)
+            .await?;
+        self.core.start_ram_write().await?;
+
+        let indexed_per_chunk = chunk.len() / 4;
+        let mut offset = 0usize;
+        while offset < self.framebuffer.len() {
+            let count = indexed_per_chunk.min(self.framebuffer.len() - offset);
+            {
+                let source = &self.framebuffer[offset..offset + count];
+                for (slot, &packed) in source.iter().enumerate() {
+                    let high = self.palette[usize::from(packed >> 4)];
+                    let low = self.palette[usize::from(packed & 0x0F)];
+                    let base = slot * 4;
+                    chunk[base..base + 2].copy_from_slice(&high.into_storage().to_be_bytes());
+                    chunk[base + 2..base + 4].copy_from_slice(&low.into_storage().to_be_bytes());
+                }
+            }
+            self.core.spi.write(&chunk[..count * 4]).await.map_err(Error::Spi)?;
+            offset += count;
+        }
+        Ok(())
+    }
+
+    /// Consume the driver and return the SPI bus and data/command pin.
+    ///
+    /// The borrowed framebuffer is simply dropped; the caller retains ownership
+    /// of its storage.
+    pub fn release(self) -> (SPI, DC) {
+        (self.core.spi, self.core.dc)
+    }
+}
+
+impl<SPI, DC> IndexedSt7789<'_, SPI, DC> {
+    /// Look up a colour in the palette, returning its index and whether it was
+    /// found. Unknown colours map to index 0.
+    fn palette_index(&self, color: Rgb565) -> (u8, bool) {
+        let storage = color.into_storage();
+        for index in 0u8..16 {
+            if self.palette[usize::from(index)].into_storage() == storage {
+                return (index, true);
+            }
+        }
+        (0, false)
+    }
+
+    /// Write one packed pixel, clipping out-of-bounds points.
+    fn set_pixel(&mut self, x: i32, y: i32, color: Rgb565) {
+        let Ok(x) = usize::try_from(x) else { return };
+        let Ok(y) = usize::try_from(y) else { return };
+        if x >= usize::from(self.width) || y >= usize::from(self.height) {
+            return;
+        }
+
+        let (index, known) = self.palette_index(color);
+        let byte = y * (usize::from(self.width) / 2) + x / 2;
+        if x.is_multiple_of(2) {
+            self.framebuffer[byte] = (self.framebuffer[byte] & 0x0F) | (index << 4);
+        } else {
+            self.framebuffer[byte] = (self.framebuffer[byte] & 0xF0) | index;
+        }
+        debug_assert!(
+            known,
+            "colour {:#06x} is not in the palette; drawing palette index 0",
+            color.into_storage()
+        );
     }
 }
 
@@ -484,6 +718,80 @@ impl<SPI, DC> DrawTarget for St7789<'_, SPI, DC> {
         for Pixel(point, color) in pixels {
             self.set_pixel(point.x, point.y, color);
         }
+        Ok(())
+    }
+}
+
+impl<SPI, DC> Dimensions for IndexedSt7789<'_, SPI, DC> {
+    fn bounding_box(&self) -> Rectangle {
+        Rectangle::new(
+            Point::new(0, 0),
+            Size::new(u32::from(self.width), u32::from(self.height)),
+        )
+    }
+}
+
+impl<SPI, DC> DrawTarget for IndexedSt7789<'_, SPI, DC> {
+    type Color = Rgb565;
+    type Error = Infallible;
+
+    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+    where
+        I: IntoIterator<Item = Pixel<Self::Color>>,
+    {
+        for Pixel(point, color) in pixels {
+            self.set_pixel(point.x, point.y, color);
+        }
+        Ok(())
+    }
+
+    fn fill_solid(&mut self, area: &Rectangle, color: Rgb565) -> Result<(), Self::Error> {
+        let clipped = area.intersection(&self.bounding_box());
+        if clipped.size.width == 0 || clipped.size.height == 0 {
+            return Ok(());
+        }
+        let Ok(x0) = usize::try_from(clipped.top_left.x) else {
+            return Ok(());
+        };
+        let Ok(y0) = usize::try_from(clipped.top_left.y) else {
+            return Ok(());
+        };
+        let Ok(span_width) = usize::try_from(clipped.size.width) else {
+            return Ok(());
+        };
+        let Ok(span_height) = usize::try_from(clipped.size.height) else {
+            return Ok(());
+        };
+
+        let (index, known) = self.palette_index(color);
+        let row_bytes = usize::from(self.width) / 2;
+        let packed = (index << 4) | index;
+        for row in y0..y0 + span_height {
+            let base = row * row_bytes;
+            let end = x0 + span_width;
+            let mut x = x0;
+            if !x.is_multiple_of(2) {
+                let byte = base + x / 2;
+                self.framebuffer[byte] = (self.framebuffer[byte] & 0xF0) | index;
+                x += 1;
+            }
+            let even_end = end & !1;
+            if x < even_end {
+                let first = base + x / 2;
+                let last = base + even_end / 2;
+                self.framebuffer[first..last].fill(packed);
+                x = even_end;
+            }
+            if x < end {
+                let byte = base + x / 2;
+                self.framebuffer[byte] = (self.framebuffer[byte] & 0x0F) | (index << 4);
+            }
+        }
+        debug_assert!(
+            known,
+            "colour {:#06x} is not in the palette; drawing palette index 0",
+            color.into_storage()
+        );
         Ok(())
     }
 }
