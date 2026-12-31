@@ -20,6 +20,15 @@ version bump is still a missed repository convention.
 | `remote/` (daemon, `bridge-net`, embedded app) | `remote/daemon/Cargo.toml` | `remote-daemon` |
 | `robot/crates/link/link-protocol/` (wire change only) | `robot/crates/link/link-protocol/Cargo.toml` | `link-protocol` |
 
+**Dependency rule (Bridge).** `bridge-firmware` compiles `robot/crates/link/link-protocol/` and
+`remote/bridge-net/`. A change to either is a change to a compiled Bridge dependency and bumps
+`bridge/Cargo.toml` even when `bridge/` itself is unchanged; this is the same path set the
+Bridge's dirty check uses in `bridge/build.rs`. The wire contract is compiled into the Bridge
+(envelope parser/encoder, ids, Bridge-relevant payloads and `PROTOCOL_MAJOR`, which the Bridge
+re-stamps on forwarded frames), so a wire change is not outside the Bridge merely because the
+Bridge does not interpret every payload. `build-support` is build-time only and does not trigger
+a package bump.
+
 `build-support` is host-only and stays at `0.0.0`. Internal workspace crates under
 `robot/crates/` are not deployed identities, so they do not need a bump for a robot
 feature unless their own manifest is later published.

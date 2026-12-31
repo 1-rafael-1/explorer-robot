@@ -2,7 +2,8 @@
 
 The Link Protocol (ADR-0030, ADR-0031) settles the wire between the robot and the Bridge.
 ADR-0038 settles the app-facing JSON: one versioned WebSocket, centimetres and counter-clockwise
-degrees, a reload-safe snapshot, replayed events and the connection states. Ticket 15 shapes the
+degrees (LiDAR ranges in millimetres, ADR-0071), a reload-safe snapshot, replayed events and the
+connection states. Ticket 15 shapes the
 daemon that sits between the two, and the shape is mostly fixed by two facts: the app is a static
 folder with no build step, and the Bridge is a `no_std` C3 whose only protocol is a framed binary
 stream.
@@ -169,7 +170,8 @@ additive later.
 
 The daemon serves the SPA at `/` and one WebSocket at **`/ws`**. The app derives the URL from the
 page origin, `ws(s)://${location.host}/ws`; the version lives in `hello.protocol`, never in the
-path, because the schema is additive-only. The server's `hello` uses a stable service name,
+path, because the schema is additive by default and versioned; a breaking field change bumps
+`hello.protocol` (ADR-0038, ADR-0071). The server's `hello` uses a stable service name,
 `"explorer-remote"`, not a process name; `robot.model` is `null` unless the Bridge advertises one.
 Nothing in the app-facing contract names the daemon, its files or its CLI.
 
@@ -256,7 +258,7 @@ The conversion is ADR-0031 → ADR-0038 with these concrete rules:
 | `ACTIVITY` stage 0/1/2 | `running` / `complete` / `failed`; `percent 0xFF` → `null` |
 | `CALIBRATION` 0/1/2 | `unknown` / `loaded` / `missing` |
 | `PERCEPTION` flags bit 0/1/2/3 | `obstacle`, `floor_drop`, `floor_drop_front`, `floor_drop_rear` booleans; the per-sensor fields are `null` when the robot sends only the aggregate (ADR-0051) |
-| `LIDAR_CLOUD` 360 × u16, `0xFFFF` | `ranges_cm` with `null`; `first_deg:0`, `step_deg:1`, `clockwise:true` |
+| `LIDAR_CLOUD` 360 × u16 mm, `0xFFFF` | `ranges_mm` with `null`; `first_deg:0`, `step_deg:1`, `clockwise:true` (ADR-0071; `hello.protocol` 2) |
 | `OBSTACLE` source 0 | `"lidar"`; an unknown source is `"unknown"` |
 | `ROTATE_BY` `angle_cdeg` (clockwise) | `angle_deg` counter-clockwise; the daemon sends `round(-angle_deg × 100)` |
 | `ROTATE_COMPLETED` `target_cdeg` | `target_deg` counter-clockwise |

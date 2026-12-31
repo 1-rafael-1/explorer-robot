@@ -35,3 +35,8 @@ blind spot must never have.
   hazard.
 - Gap-following navigation becomes more conservative: an absorbent surface at range reads as
   an obstacle rather than as an opening.
+
+**Amendment (2026-12-31, ADR-0071).** The `lidar-cloud` `Cloud` now stores millimetres as
+`Option<RangeMm>` (a biased `NonZeroU16`, `None` = no return) rather than `Option<f32>`
+centimetres. The no-return rule above is unchanged: a no-return slot is neither an obstacle
+nor a clear angle.

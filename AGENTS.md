@@ -32,8 +32,9 @@ empty — query with `graphify` in the terminal. Full workflow: `docs/agents/gra
 
 A change to a deployed package bumps its manual package version in the same feature
 before the final commit: `robot/Cargo.toml` for `robot/`, `bridge/Cargo.toml` for
-`bridge/`, and `remote/daemon/Cargo.toml` for `remote/`. A wire change also bumps
-`link-protocol` under its own wire rule. Details: `docs/agents/versioning.md`.
+`bridge/` (and its compiled path dependencies `robot/crates/link/link-protocol/` and
+`remote/bridge-net/`), and `remote/daemon/Cargo.toml` for `remote/`. A wire change also
+bumps `link-protocol` under its own wire rule. Details: `docs/agents/versioning.md`.
 
 ### Validation
 
