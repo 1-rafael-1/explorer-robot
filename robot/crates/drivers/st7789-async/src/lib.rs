@@ -266,6 +266,47 @@ fn madctl(config: Config) -> u8 {
     value
 }
 
+/// Framebuffer geometry shared by the display types.
+///
+/// Holds the validated pixel dimensions and the coordinate rules common to
+/// both framebuffer formats: the non-zero constructor assertion, the bounding
+/// box, and out-of-bounds clipping.
+#[derive(Debug, Clone, Copy)]
+struct FrameGeometry {
+    /// Framebuffer width in pixels.
+    width: u16,
+    /// Framebuffer height in pixels.
+    height: u16,
+}
+
+impl FrameGeometry {
+    /// Create geometry from non-zero dimensions.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `width` or `height` is zero.
+    const fn new(width: u16, height: u16) -> Self {
+        assert!(width != 0 && height != 0, "width and height must be non-zero");
+        Self { width, height }
+    }
+
+    /// The frame's bounding box, anchored at the origin.
+    fn bounding_box(self) -> Rectangle {
+        Rectangle::new(
+            Point::new(0, 0),
+            Size::new(u32::from(self.width), u32::from(self.height)),
+        )
+    }
+
+    /// Convert framebuffer coordinates to unsigned pixel coordinates, clipping
+    /// points outside the frame.
+    fn pixel(self, x: i32, y: i32) -> Option<(usize, usize)> {
+        let x = usize::try_from(x).ok()?;
+        let y = usize::try_from(y).ok()?;
+        (x < usize::from(self.width) && y < usize::from(self.height)).then_some((x, y))
+    }
+}
+
 /// Shared SPI and command core used by every display type.
 struct Core<SPI, DC> {
     /// The async SPI bus.
@@ -349,8 +390,10 @@ where
         self.write_pixels(data).await
     }
 
-    /// Send `RAMWR` and raise the data/command line for streaming pixel data.
-    async fn start_ram_write(&mut self) -> Result<(), Error<SPI::Error, DC::Error>> {
+    /// Address the full frame and start a `RAMWR` pixel stream.
+    async fn begin_frame(&mut self, geometry: FrameGeometry) -> Result<(), Error<SPI::Error, DC::Error>> {
+        self.set_address_window(0, 0, geometry.width - 1, geometry.height - 1)
+            .await?;
         self.write_command(RAMWR).await?;
         self.dc.set_high().map_err(Error::Pin)
     }
@@ -385,10 +428,8 @@ pub struct St7789<'fb, SPI, DC> {
     core: Core<SPI, DC>,
     /// The caller-allocated framebuffer, big-endian RGB565.
     framebuffer: &'fb mut [u8],
-    /// Framebuffer width in pixels.
-    width: u16,
-    /// Framebuffer height in pixels.
-    height: u16,
+    /// Validated framebuffer geometry.
+    geometry: FrameGeometry,
 }
 
 impl<'fb, SPI, DC, PinE> St7789<'fb, SPI, DC>
@@ -407,7 +448,7 @@ where
     /// Panics if `width` or `height` is zero, or if `framebuffer` is not
     /// exactly `width * height * 2` bytes long.
     pub const fn new(spi: SPI, dc: DC, framebuffer: &'fb mut [u8], width: u16, height: u16) -> Self {
-        assert!(width != 0 && height != 0, "width and height must be non-zero");
+        let geometry = FrameGeometry::new(width, height);
         assert!(
             framebuffer.len() == width as usize * height as usize * 2,
             "framebuffer must hold exactly width * height * 2 bytes"
@@ -415,8 +456,7 @@ where
         Self {
             core: Core::new(spi, dc),
             framebuffer,
-            width,
-            height,
+            geometry,
         }
     }
 
@@ -497,10 +537,8 @@ where
     /// Returns [`Error::Spi`] if the SPI bus fails, or [`Error::Pin`] if the
     /// data/command GPIO fails.
     pub async fn flush(&mut self) -> Result<(), Error<SPI::Error, PinE>> {
-        self.core
-            .set_address_window(0, 0, self.width - 1, self.height - 1)
-            .await?;
-        self.core.write_pixels(self.framebuffer).await
+        self.core.begin_frame(self.geometry).await?;
+        self.core.write_data(self.framebuffer).await
     }
 
     /// Consume the driver and return the SPI bus and data/command pin.
@@ -515,13 +553,11 @@ where
 impl<SPI, DC> St7789<'_, SPI, DC> {
     /// Write a single pixel into the framebuffer, clipping out-of-bounds points.
     fn set_pixel(&mut self, x: i32, y: i32, color: Rgb565) {
-        let Ok(x) = usize::try_from(x) else { return };
-        let Ok(y) = usize::try_from(y) else { return };
-        if x >= self.width as usize || y >= self.height as usize {
+        let Some((x, y)) = self.geometry.pixel(x, y) else {
             return;
-        }
+        };
 
-        let index = (y * self.width as usize + x) * 2;
+        let index = (y * usize::from(self.geometry.width) + x) * 2;
         let bytes = color.into_storage().to_be_bytes();
         self.framebuffer[index] = bytes[0];
         self.framebuffer[index + 1] = bytes[1];
@@ -548,10 +584,8 @@ pub struct IndexedSt7789<'fb, SPI, DC> {
     core: Core<SPI, DC>,
     /// The caller-allocated framebuffer, two 4-bit palette indices per byte.
     framebuffer: &'fb mut [u8],
-    /// Framebuffer width in pixels (must be even).
-    width: u16,
-    /// Framebuffer height in pixels.
-    height: u16,
+    /// Validated framebuffer geometry (width is even).
+    geometry: FrameGeometry,
     /// The sixteen-entry RGB565 palette.
     palette: &'static [Rgb565; 16],
 }
@@ -580,7 +614,7 @@ where
         height: u16,
         palette: &'static [Rgb565; 16],
     ) -> Self {
-        assert!(width != 0 && height != 0, "width and height must be non-zero");
+        let geometry = FrameGeometry::new(width, height);
         assert!(width.is_multiple_of(2), "width must be even");
         assert!(
             framebuffer.len() == width as usize * height as usize / 2,
@@ -589,8 +623,7 @@ where
         Self {
             core: Core::new(spi, dc),
             framebuffer,
-            width,
-            height,
+            geometry,
             palette,
         }
     }
@@ -639,10 +672,7 @@ where
             "chunk must be at least 4 bytes and a multiple of 4"
         );
 
-        self.core
-            .set_address_window(0, 0, self.width - 1, self.height - 1)
-            .await?;
-        self.core.start_ram_write().await?;
+        self.core.begin_frame(self.geometry).await?;
 
         let mut offset = 0usize;
         while offset < self.framebuffer.len() {
@@ -662,47 +692,57 @@ where
 }
 
 impl<SPI, DC> IndexedSt7789<'_, SPI, DC> {
-    /// Look up a colour in the palette.
-    fn palette_index(&self, color: Rgb565) -> Option<u8> {
+    /// Packed framebuffer row stride in bytes: two pixels per byte, no padding.
+    fn row_bytes(&self) -> usize {
+        usize::from(self.geometry.width) / 2
+    }
+
+    /// Resolve a colour to a palette index and whether it matched an entry.
+    ///
+    /// An unknown colour resolves to index 0.
+    fn resolve_index(&self, color: Rgb565) -> (u8, bool) {
         let storage = color.into_storage();
-        (0u8..16).find(|&index| self.palette[usize::from(index)].into_storage() == storage)
+        let found = (0u8..16).find(|&index| self.palette[usize::from(index)].into_storage() == storage);
+        (found.unwrap_or(0), found.is_some())
     }
 
     /// Trip `debug_assert!` after an unknown colour has drawn palette index 0.
-    fn assert_known(color: Rgb565, index: Option<u8>) {
+    fn assert_known(color: Rgb565, known: bool) {
         debug_assert!(
-            index.is_some(),
+            known,
             "colour {:#06x} is not in the palette; drawing palette index 0",
             color.into_storage()
         );
     }
 
+    /// Merge `index` into the nibble for column `x`, preserving the other pixel.
+    ///
+    /// Even (left) columns occupy the high nibble; odd (right) columns the low
+    /// nibble.
+    const fn merge_nibble(byte: u8, x: usize, index: u8) -> u8 {
+        if x.is_multiple_of(2) {
+            (byte & 0x0F) | (index << 4)
+        } else {
+            (byte & 0xF0) | index
+        }
+    }
+
     /// Write one packed pixel, clipping out-of-bounds points.
     fn set_pixel(&mut self, x: i32, y: i32, color: Rgb565) {
-        let Ok(x) = usize::try_from(x) else { return };
-        let Ok(y) = usize::try_from(y) else { return };
-        if x >= usize::from(self.width) || y >= usize::from(self.height) {
+        let Some((x, y)) = self.geometry.pixel(x, y) else {
             return;
-        }
+        };
 
-        let found = self.palette_index(color);
-        let index = found.unwrap_or(0);
-        let byte = y * (usize::from(self.width) / 2) + x / 2;
-        if x.is_multiple_of(2) {
-            self.framebuffer[byte] = (self.framebuffer[byte] & 0x0F) | (index << 4);
-        } else {
-            self.framebuffer[byte] = (self.framebuffer[byte] & 0xF0) | index;
-        }
-        Self::assert_known(color, found);
+        let (index, known) = self.resolve_index(color);
+        let byte = y * self.row_bytes() + x / 2;
+        self.framebuffer[byte] = Self::merge_nibble(self.framebuffer[byte], x, index);
+        Self::assert_known(color, known);
     }
 }
 
 impl<SPI, DC> Dimensions for St7789<'_, SPI, DC> {
     fn bounding_box(&self) -> Rectangle {
-        Rectangle::new(
-            Point::new(0, 0),
-            Size::new(u32::from(self.width), u32::from(self.height)),
-        )
+        self.geometry.bounding_box()
     }
 }
 
@@ -723,10 +763,7 @@ impl<SPI, DC> DrawTarget for St7789<'_, SPI, DC> {
 
 impl<SPI, DC> Dimensions for IndexedSt7789<'_, SPI, DC> {
     fn bounding_box(&self) -> Rectangle {
-        Rectangle::new(
-            Point::new(0, 0),
-            Size::new(u32::from(self.width), u32::from(self.height)),
-        )
+        self.geometry.bounding_box()
     }
 }
 
@@ -762,9 +799,8 @@ impl<SPI, DC> DrawTarget for IndexedSt7789<'_, SPI, DC> {
             return Ok(());
         };
 
-        let found = self.palette_index(color);
-        let index = found.unwrap_or(0);
-        let row_bytes = usize::from(self.width) / 2;
+        let (index, known) = self.resolve_index(color);
+        let row_bytes = self.row_bytes();
         let packed = (index << 4) | index;
         for row in y0..y0 + span_height {
             let base = row * row_bytes;
@@ -772,7 +808,7 @@ impl<SPI, DC> DrawTarget for IndexedSt7789<'_, SPI, DC> {
             let mut x = x0;
             if !x.is_multiple_of(2) {
                 let byte = base + x / 2;
-                self.framebuffer[byte] = (self.framebuffer[byte] & 0xF0) | index;
+                self.framebuffer[byte] = Self::merge_nibble(self.framebuffer[byte], x, index);
                 x += 1;
             }
             let even_end = end & !1;
@@ -784,10 +820,10 @@ impl<SPI, DC> DrawTarget for IndexedSt7789<'_, SPI, DC> {
             }
             if x < end {
                 let byte = base + x / 2;
-                self.framebuffer[byte] = (self.framebuffer[byte] & 0x0F) | (index << 4);
+                self.framebuffer[byte] = Self::merge_nibble(self.framebuffer[byte], x, index);
             }
         }
-        Self::assert_known(color, found);
+        Self::assert_known(color, known);
         Ok(())
     }
 }
