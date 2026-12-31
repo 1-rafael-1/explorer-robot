@@ -16,6 +16,8 @@
 //! bytes, stored big-endian RGB565 so [`flush`](St7789::flush) can DMA it to
 //! the panel verbatim (the ST7789 expects 16-bit pixels MSB-first on the wire).
 //!
+//! Enable the `std` feature to build and run the host-side integration tests.
+//!
 //! # Example
 //!
 //! ```ignore
