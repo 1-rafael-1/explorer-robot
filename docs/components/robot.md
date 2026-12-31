@@ -242,6 +242,7 @@ one. Every suite must end with `test result: ok.` and `0 failed`.
 ```sh
 cargo test -p coin-d6 --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p touch-async --features std --target x86_64-unknown-linux-gnu --tests
+cargo test -p st7789-async --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p lidar-cloud --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p touch-ui --features std --target x86_64-unknown-linux-gnu --tests
 cargo test -p attitude-cal --features std --target x86_64-unknown-linux-gnu --tests

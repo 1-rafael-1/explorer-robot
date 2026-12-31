@@ -93,7 +93,7 @@ it: one address window and one `RAMWR` per frame, then repeated data writes. The
 no hidden buffer, so an embedded user chooses the chunk size and memory cost. The wire bytes
 are byte-for-byte the same RGB565 stream the RGB565 path sends.
 
-The driver gains no cargo feature and no separate public framebuffer type. One small
+The driver gains no cargo feature for indexed mode and no separate public framebuffer type. One small
 `indexed_full_frame` example and a README entry present the feature.
 
 *Robot wiring.*
