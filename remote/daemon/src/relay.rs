@@ -19,12 +19,12 @@
 //!
 //! # Unit and sign conversion
 //!
-//! The wire's `LIDAR_CLOUD` distances are whole millimetres. Until ticket 03 moves the App
-//! Boundary to `ranges_mm`, [`Relay::on_lidar`] converts them temporarily to whole centimetres
-//! so the existing `ranges_cm` field and Remote App stay green. Angles are the other sign flip:
-//! the wire's `ROTATE_BY` and `ROTATE_COMPLETED` are clockwise, while the App Boundary is
-//! counter-clockwise positive, so every degree value is negated once at this boundary (ADR-0038,
-//! ADR-0039). Unknown wire values become `null`, never a sentinel.
+//! The wire's `LIDAR_CLOUD` distances are whole millimetres and the App Boundary publishes them
+//! unchanged as `ranges_mm` (ADR-0071); the wire codec already maps the `0xFFFF` sentinel to
+//! `None`, which becomes JSON `null`. Angles are the sign flip: the wire's `ROTATE_BY` and
+//! `ROTATE_COMPLETED` are clockwise, while the App Boundary is counter-clockwise positive, so
+//! every degree value is negated once at this boundary (ADR-0038, ADR-0039). Unknown wire values
+//! become `null`, never a sentinel.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -504,17 +504,14 @@ impl Relay {
 
     /// Records a `LIDAR_CLOUD` sample and returns its daemon-sequenced stream entry.
     ///
-    /// TEMPORARY (ADR-0071, ticket 02): the wire carries millimetres, but the App
-    /// Boundary still publishes `ranges_cm` until ticket 03 replaces it with
-    /// `ranges_mm`. The sentinel is already mapped to `None` by the wire codec; each
-    /// millimetre range is rounded back to whole centimetres here so the existing
-    /// Remote App keeps the positions it had before. Remove with `ranges_cm`.
+    /// The wire codec maps `0xFFFF` to `None`, so `None` becomes JSON `null` and every
+    /// `0..=65,534` millimetre value, including 0, passes through unchanged as `ranges_mm` (ADR-0071).
     pub fn on_lidar(&mut self, lidar: &LidarCloud, now_ms: u64) -> StreamEntry {
         let value = StreamValue::Lidar {
-            ranges_cm: lidar
+            ranges_mm: lidar
                 .slots
                 .iter()
-                .map(|slot| slot.as_ref().map(|range| mm_to_cm(range.mm())))
+                .map(|slot| slot.as_ref().map(|range| range.mm()))
                 .collect(),
             first_deg: 0,
             step_deg: 1,
@@ -1457,16 +1454,6 @@ pub struct OutboundCommand {
 /// Returns `Some(value)` unless it is the wire's unknown sentinel.
 fn unknown_sentinel<T: Copy + PartialEq>(value: T, sentinel: T) -> Option<T> {
     if value == sentinel { None } else { Some(value) }
-}
-
-/// Rounds a wire millimetre distance to the App Boundary's whole centimetres.
-///
-/// TEMPORARY (ADR-0071, ticket 02): the wire carries millimetres but the App
-/// Boundary still publishes `ranges_cm` until ticket 03 replaces it with
-/// `ranges_mm`. Rounding to the nearest centimetre keeps the positions the old
-/// centimetre wire produced; remove with the `ranges_cm` field.
-fn mm_to_cm(mm: u16) -> u16 {
-    u16::try_from((u32::from(mm) + 5) / 10).unwrap_or(u16::MAX)
 }
 
 /// Converts a wire Activity stage into the app-facing stage.

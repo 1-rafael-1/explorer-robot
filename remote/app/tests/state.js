@@ -31,7 +31,7 @@ const CATALOGUE = {
 function snapshot(overrides = {}) {
   return {
     type: 'snapshot',
-    protocol: 1,
+    protocol: 2,
     boot_id: 1,
     ts: 1000,
     streams: [],
@@ -62,7 +62,7 @@ test('a snapshot replaces every stream from the array and keeps unknown null', (
           name: 'lidar',
           seq: 7,
           ts: 970,
-          v: { ranges_cm: [null, 120], first_deg: 0, step_deg: 1, clockwise: true },
+          v: { ranges_mm: [0, null, 1200], first_deg: 0, step_deg: 1, clockwise: true },
         },
         {
           name: 'calibration',
@@ -88,7 +88,7 @@ test('a snapshot replaces every stream from the array and keeps unknown null', (
     ts: 960,
   });
   assertEqual(lidarView(state).present, true);
-  assertEqual(lidarView(state).ranges_cm, [null, 120]);
+  assertEqual(lidarView(state).ranges_mm, [0, null, 1200], '0 mm is a return and null is no return');
   assertEqual(state.catalogue, CATALOGUE.procedures);
   assertEqual(latestPose(state), { x: 0, y: 0, yaw: 0, ts: 0, identity: true });
 });
@@ -576,7 +576,7 @@ test('a missing or omitted stream is unknown, never zero or a stale value', () =
   assertEqual(lidarView(state), {
     present: false,
     ts: null,
-    ranges_cm: null,
+    ranges_mm: null,
     first_deg: null,
     step_deg: null,
     clockwise: null,

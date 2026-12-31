@@ -55,7 +55,7 @@ test('loopback connects, greets, sends its hello and a 1 Hz heartbeat', () => {
   socket.receive({ type: 'connection', state: 'connected', robot: 'Explorer', detail: null, boot_id: 7, ts: 100 });
   socket.receive({
     type: 'snapshot',
-    protocol: 1,
+    protocol: 2,
     boot_id: 7,
     ts: 101,
     streams: [{ name: 'power', seq: 1, ts: 101, v: { level: 80, voltage_mv: 12_000 } }],
@@ -81,10 +81,10 @@ test('an unexpected close reconnects with backoff', () => {
   assertEqual(session.factory.count(), 2, 'the backoff elapses into a new socket');
 });
 
-test('a protocol mismatch is visible and does not reconnect', () => {
+test('an old protocol-1 Relay is a visible mismatch and does not reconnect', () => {
   const session = setup();
   const socket = start(session);
-  socket.receive(hello({ protocol: 2 }));
+  socket.receive(hello({ protocol: 1 }));
   assertEqual(session.transport.link, 'protocol_mismatch');
   assertEqual(socket.closed?.code, 4426);
   assertEqual(socket.last('hello'), undefined, 'no partial handshake after a mismatch');

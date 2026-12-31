@@ -36,7 +36,7 @@ async fn a_gated_peer_sees_auth_required() {
     let mut client = must(connect(server.addr()).await, "connect");
     let hello = json_of_type(&mut client, "hello").await;
     assert_eq!(hello["auth_required"], true);
-    assert_eq!(hello["protocol"], 1);
+    assert_eq!(hello["protocol"], 2);
     assert_eq!(hello["server"]["name"], "explorer-remote");
 }
 

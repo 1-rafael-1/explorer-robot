@@ -178,11 +178,11 @@ test('a robot unauthorized message forgets the code', () => {
   assertEqual(session.messages.at(-1).state, 'unauthorized', 'the state reaches the app');
 });
 
-test('a protocol mismatch closes 4426 with no partial handshake', () => {
+test('an old protocol-1 Relay closes 4426 with no partial handshake', () => {
   const session = setup();
   const socket = start(session);
 
-  socket.receive(hello({ protocol: 2 }));
+  socket.receive(hello({ protocol: 1 }));
 
   assertEqual(session.transport.link, 'protocol_mismatch');
   assertEqual(socket.closed?.code, 4426);

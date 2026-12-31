@@ -37,9 +37,9 @@ function rgb(hex) {
 
 const BACKGROUND = rgb(COLOR.bg);
 
-/** Builds a one-degree scan value with the v1 conventions. */
+/** Builds a one-degree scan value in integer millimetres with the v1 conventions. */
 function scanValue(ranges) {
-  return { ranges_cm: ranges, first_deg: 0, step_deg: 1, clockwise: true };
+  return { ranges_mm: ranges, first_deg: 0, step_deg: 1, clockwise: true };
 }
 
 /** Creates a laid-out canvas so `clientWidth`/`clientHeight` are real. */
@@ -160,8 +160,8 @@ test('an isolated LiDAR return is drawn as a point', () => {
   const store = createStore();
 
   const ranges = Array.from({ length: 360 }, () => null);
-  ranges[10] = 123;
-  ranges[30] = 187;
+  ranges[10] = 1230;
+  ranges[30] = 1870;
   store.dispatch({ type: 'stream', name: 'lidar', seq: 1, ts: 1000, v: scanValue(ranges) });
   radar.render(store.state, 1100);
 
@@ -241,7 +241,7 @@ test('a live scan renders onto the canvas and a stale scan dims', () => {
   assertEqual(age.textContent, 'No scan');
   assertEqual(age.dataset.stale, 'true');
 
-  const ranges = Array.from({ length: 360 }, (_, slot) => (slot % 17 === 0 ? null : 100));
+  const ranges = Array.from({ length: 360 }, (_, slot) => (slot % 17 === 0 ? null : 1000));
   store.dispatch({ type: 'stream', name: 'lidar', seq: 1, ts: 1000, v: scanValue(ranges) });
 
   radar.render(store.state, 1100);
@@ -261,7 +261,7 @@ test('the unseen complement is red and the seen region is clear', () => {
   const canvas = makeCanvas();
   const radar = createRadar(canvas, {});
   const store = createStore();
-  const ranges = Array.from({ length: 360 }, () => 300);
+  const ranges = Array.from({ length: 360 }, () => 3000);
   store.dispatch({ type: 'stream', name: 'lidar', seq: 1, ts: 1000, v: scanValue(ranges) });
 
   radar.render(store.state, 1100);
@@ -273,7 +273,7 @@ test('a fully valid seam does not leave a false unseen wedge', () => {
   const canvas = makeCanvas(1200, 1200);
   const radar = createRadar(canvas, {});
   const store = createStore();
-  const ranges = Array.from({ length: 360 }, () => 300);
+  const ranges = Array.from({ length: 360 }, () => 3000);
   store.dispatch({ type: 'stream', name: 'lidar', seq: 1, ts: 1000, v: scanValue(ranges) });
 
   radar.render(store.state, 1100);
@@ -292,8 +292,8 @@ test('a No Return sector is part of the unseen complement', () => {
   const canvas = makeCanvas();
   const radar = createRadar(canvas, {});
   const store = createStore();
-  const ranges = Array.from({ length: 360 }, () => 300);
-  for (let slot = 350; slot <= 357; slot += 1) ranges[slot] = 100;
+  const ranges = Array.from({ length: 360 }, () => 3000);
+  for (let slot = 350; slot <= 357; slot += 1) ranges[slot] = 1000;
   for (let slot = 358; slot < 360; slot += 1) ranges[slot] = null;
   for (let slot = 0; slot <= 2; slot += 1) ranges[slot] = null;
   store.dispatch({ type: 'stream', name: 'lidar', seq: 1, ts: 1000, v: scanValue(ranges) });
@@ -324,9 +324,9 @@ test('a near object leaves the space before it seen and behind it unseen', () =>
   const canvas = makeCanvas();
   const radar = createRadar(canvas, {});
   const store = createStore();
-  const ranges = Array.from({ length: 360 }, () => 300);
-  for (let slot = 350; slot < 360; slot += 1) ranges[slot] = 60;
-  for (let slot = 0; slot <= 10; slot += 1) ranges[slot] = 60;
+  const ranges = Array.from({ length: 360 }, () => 3000);
+  for (let slot = 350; slot < 360; slot += 1) ranges[slot] = 600;
+  for (let slot = 0; slot <= 10; slot += 1) ranges[slot] = 600;
   store.dispatch({ type: 'stream', name: 'lidar', seq: 1, ts: 1000, v: scanValue(ranges) });
 
   radar.render(store.state, 1100);
@@ -338,8 +338,8 @@ test('a significant step is dotted and its solid chord is gone', () => {
   const canvas = makeCanvas();
   const radar = createRadar(canvas, {});
   const store = createStore();
-  const ranges = Array.from({ length: 360 }, () => 300);
-  for (let slot = 170; slot <= 190; slot += 1) ranges[slot] = 60;
+  const ranges = Array.from({ length: 360 }, () => 3000);
+  for (let slot = 170; slot <= 190; slot += 1) ranges[slot] = 600;
   store.dispatch({ type: 'stream', name: 'lidar', seq: 1, ts: 1000, v: scanValue(ranges) });
 
   radar.render(store.state, 1100);
@@ -364,8 +364,8 @@ test('a gentle range step keeps its solid surface chord', () => {
   const canvas = makeCanvas();
   const radar = createRadar(canvas, {});
   const store = createStore();
-  const ranges = Array.from({ length: 360 }, () => 200);
-  for (let slot = 170; slot <= 190; slot += 1) ranges[slot] = 190;
+  const ranges = Array.from({ length: 360 }, () => 2000);
+  for (let slot = 170; slot <= 190; slot += 1) ranges[slot] = 1900;
   store.dispatch({ type: 'stream', name: 'lidar', seq: 1, ts: 1000, v: scanValue(ranges) });
 
   radar.render(store.state, 1100);
@@ -379,7 +379,7 @@ test('a fresh scan paints live red; a stale scan mutes the unseen fill', () => {
   const canvas = makeCanvas();
   const radar = createRadar(canvas, {});
   const store = createStore();
-  const ranges = Array.from({ length: 360 }, () => 300);
+  const ranges = Array.from({ length: 360 }, () => 3000);
   store.dispatch({ type: 'stream', name: 'lidar', seq: 1, ts: 1000, v: scanValue(ranges) });
 
   radar.render(store.state, 1100);

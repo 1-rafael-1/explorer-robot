@@ -24,7 +24,7 @@ fn a_server_hello_round_trips() {
     });
     let value = json!({
         "type": "hello",
-        "protocol": 1,
+        "protocol": 2,
         "server": {"name": "explorer-remote"},
         "robot": {"model": null},
         "auth_required": false,
@@ -77,7 +77,7 @@ fn a_snapshot_round_trips() {
                 seq: 2,
                 ts: 12_001,
                 v: StreamValue::Lidar {
-                    ranges_cm: vec![Some(30), None],
+                    ranges_mm: vec![Some(0), None, Some(65_534)],
                     first_deg: 0,
                     step_deg: 1,
                     clockwise: true,
@@ -112,7 +112,7 @@ fn a_snapshot_round_trips() {
     }));
     let value = json!({
         "type": "snapshot",
-        "protocol": 1,
+        "protocol": 2,
         "boot_id": 659_918,
         "ts": 12345,
         "streams": [
@@ -121,7 +121,7 @@ fn a_snapshot_round_trips() {
                 "name": "lidar",
                 "seq": 2,
                 "ts": 12001,
-                "v": {"ranges_cm": [30, null], "first_deg": 0, "step_deg": 1, "clockwise": true}
+                "v": {"ranges_mm": [0, null, 65534], "first_deg": 0, "step_deg": 1, "clockwise": true}
             },
         ],
         "last_terminal": {
@@ -345,7 +345,7 @@ fn a_command_result_round_trips() {
 fn the_client_messages_round_trip() {
     assert_round_trip(
         &ClientMessage::Hello(ClientHello { protocol: PROTOCOL }),
-        json!({"type": "hello", "protocol": 1}),
+        json!({"type": "hello", "protocol": 2}),
     );
     assert_round_trip(
         &ClientMessage::Auth(Auth {

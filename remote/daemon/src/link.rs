@@ -1508,10 +1508,10 @@ mod tests {
         );
     }
 
-    /// A wire-major-3 `LIDAR_CLOUD` decodes millimetres and temporarily feeds the App
-    /// Boundary's `ranges_cm`: `0xFFFF` is no return and 0 is a valid return.
+    /// A wire-major-3 `LIDAR_CLOUD` decodes millimetres into the App Boundary's `ranges_mm`:
+    /// `0xFFFF` is no return and 0 is a valid return.
     #[test]
-    fn lidar_cloud_wire_major_3_decodes_millimetres_into_temporary_ranges_cm() {
+    fn lidar_cloud_wire_major_3_decodes_millimetres_into_ranges_mm() {
         use std::sync::Mutex;
 
         use link_protocol::{
@@ -1583,7 +1583,7 @@ mod tests {
             return;
         };
         let StreamValue::Lidar {
-            ranges_cm,
+            ranges_mm,
             first_deg,
             step_deg,
             clockwise,
@@ -1591,12 +1591,12 @@ mod tests {
         else {
             return;
         };
-        assert_eq!(ranges_cm.len(), 360, "the cloud keeps all 360 slots");
-        assert_eq!(ranges_cm[0], None, "no return becomes null");
-        assert_eq!(ranges_cm[1], Some(0), "0 mm stays a valid return");
-        assert_eq!(ranges_cm[2], Some(42), "420 mm temporarily rounds to 42 cm");
-        assert_eq!(ranges_cm[3], Some(6_553), "65,534 mm temporarily rounds to 6,553 cm");
-        assert_eq!(ranges_cm[4], None, "the remaining 0xFFFF slots are null");
+        assert_eq!(ranges_mm.len(), 360, "the cloud keeps all 360 slots");
+        assert_eq!(ranges_mm[0], None, "no return becomes null");
+        assert_eq!(ranges_mm[1], Some(0), "0 mm stays a valid return");
+        assert_eq!(ranges_mm[2], Some(420), "420 mm passes through unchanged");
+        assert_eq!(ranges_mm[3], Some(65_534), "65,534 mm passes through unchanged");
+        assert_eq!(ranges_mm[4], None, "the remaining 0xFFFF slots are null");
         assert_eq!(*first_deg, 0);
         assert_eq!(*step_deg, 1);
         assert!(*clockwise, "the grid stays clockwise");

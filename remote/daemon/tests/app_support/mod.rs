@@ -506,5 +506,5 @@ pub fn assert_static_headers(response: &HttpResponse) {
 /// The JSON `hello` a client sends after the server's greeting.
 #[must_use]
 pub fn a_client_hello() -> Value {
-    json!({"type": "hello", "protocol": 1})
+    json!({"type": "hello", "protocol": 2})
 }

@@ -1,5 +1,6 @@
 import {
   CODE_ALPHABET,
+  PROTOCOL,
   labelForActivity,
   normalise180,
   normalise360,
@@ -13,6 +14,7 @@ import {
 } from '../js/protocol.js';
 import {
   FOOTPRINT,
+  NEAR_RETURN_CM,
   OCCLUSION_EDGE_MIN_CM,
   OCCLUSION_EDGE_RATIO,
   bearingDeg,
@@ -32,10 +34,14 @@ import { assert, assertClose, assertEqual, autorun, test } from './harness.js';
 const RAD = Math.PI / 180;
 const ORIGIN = { x: 0, y: 0, yaw: 0 };
 
-/** Builds a one-degree scan value with the v1 conventions. */
+/** Builds a one-degree scan value in integer millimetres with the v1 conventions. */
 function scanValue(ranges) {
-  return { ranges_cm: ranges, first_deg: 0, step_deg: 1, clockwise: true };
+  return { ranges_mm: ranges, first_deg: 0, step_deg: 1, clockwise: true };
 }
+
+test('the App Boundary protocol version is 2', () => {
+  assertEqual(PROTOCOL, 2);
+});
 
 test('the pairing code is normalised and validated against the panel alphabet', () => {
   assertEqual(normaliseCode('abcd-efgh jkmn'), 'ABCDEFGHJKMN');
@@ -92,7 +98,7 @@ test('LiDAR slot 0 is ahead and the slots run clockwise', () => {
   assertClose(slotAngleDeg({ x: 0, y: 0, yaw: 90 }, 0, 1, true, 0), 90, 1e-9);
   // `first_deg` and `step_deg` are honoured, not assumed to be 0 and 1.
   assertClose(slotAngleDeg({ x: 0, y: 0, yaw: 0 }, 10, 2, true, 5), -20, 1e-9);
-  const points = buildScan({ x: 0, y: 0, yaw: 0 }, { ranges_cm: [100, null, 200], first_deg: 0, step_deg: 1, clockwise: true }).points;
+  const points = buildScan({ x: 0, y: 0, yaw: 0 }, { ranges_mm: [1000, null, 2000], first_deg: 0, step_deg: 1, clockwise: true }).points;
   assertEqual(points.length, 2);
   assertClose(points[0].x, 100, 1e-9);
   assertClose(points[0].y, 0, 1e-9);
@@ -118,10 +124,10 @@ test('the tap guard is the drawn robot footprint', () => {
 
 test('the store merges a snapshot, dedupes streams and keeps unknown as null', () => {
   let state = initialState();
-  state = apply(state, { type: 'hello', protocol: 1, server: { name: 'explorer-remote' }, robot: { model: null } });
+  state = apply(state, { type: 'hello', protocol: 2, server: { name: 'explorer-remote' }, robot: { model: null } });
   state = apply(state, {
     type: 'snapshot',
-    protocol: 1,
+    protocol: 2,
     boot_id: 42,
     ts: 1000,
     streams: [
@@ -166,7 +172,7 @@ test('a Boot Id change clears robot state; a same-Boot-Id snapshot keeps the pla
   };
   state = apply(state, {
     type: 'snapshot',
-    protocol: 1,
+    protocol: 2,
     boot_id: 1,
     ts: 2,
     streams: [],
@@ -180,7 +186,7 @@ test('a Boot Id change clears robot state; a same-Boot-Id snapshot keeps the pla
 
   state = apply(state, {
     type: 'snapshot',
-    protocol: 1,
+    protocol: 2,
     boot_id: 2,
     ts: 3,
     streams: [],
@@ -231,7 +237,7 @@ test('the store notifies subscribers and ignores unknown messages', () => {
 });
 
 test('a full scan closes the Seen Polygon through the returns', () => {
-  const ranges = Array.from({ length: 360 }, () => 300);
+  const ranges = Array.from({ length: 360 }, () => 3000);
   const { points, seen, edges, notches } = buildScan(ORIGIN, scanValue(ranges));
 
   assertEqual(edges.length, 0, 'a flat wall has no significant range step');
@@ -246,7 +252,7 @@ test('a full scan closes the Seen Polygon through the returns', () => {
 });
 
 test('a No Return notches the Seen Polygon back to the pose', () => {
-  const ranges = Array.from({ length: 360 }, () => 300);
+  const ranges = Array.from({ length: 360 }, () => 3000);
   ranges[10] = null;
   const { seen, edges, notches } = buildScan(ORIGIN, scanValue(ranges));
 
@@ -258,7 +264,7 @@ test('a No Return notches the Seen Polygon back to the pose', () => {
   assertEqual(notches[0].before.slot, 9);
   assertEqual(notches[0].after.slot, 11);
 
-  const seam = Array.from({ length: 360 }, () => 300);
+  const seam = Array.from({ length: 360 }, () => 3000);
   seam[0] = null;
   const seamScan = buildScan(ORIGIN, scanValue(seam));
   assertEqual(seamScan.notches.length, 1, 'a No Return at slot 0 is still one notch');
@@ -273,8 +279,8 @@ test('a No Return notches the Seen Polygon back to the pose', () => {
 });
 
 test('a significant range step becomes an Occlusion Edge', () => {
-  const ranges = Array.from({ length: 360 }, () => 300);
-  for (let slot = 170; slot <= 190; slot += 1) ranges[slot] = 60;
+  const ranges = Array.from({ length: 360 }, () => 3000);
+  for (let slot = 170; slot <= 190; slot += 1) ranges[slot] = 600;
 
   const { edges } = buildScan(ORIGIN, scanValue(ranges));
   const at = (seam) => edges.find((edge) => edge.seamSlot === seam);
@@ -286,15 +292,16 @@ test('a significant range step becomes an Occlusion Edge', () => {
   assertEqual(at(190).farPoint.range, 300);
 });
 
-test('the Occlusion Edge threshold is absolute and relative', () => {
+test('the Occlusion Edge threshold stays in centimetres for millimetre inputs', () => {
   // A step is an edge only when it is at least the greater of the absolute
-  // floor and the relative fraction of the nearer return.
-  const floor = OCCLUSION_EDGE_MIN_CM;
+  // floor and the relative fraction of the nearer return. The input is
+  // millimetres; the geometry converts to centimetres before comparing.
+  const floorMm = OCCLUSION_EDGE_MIN_CM * 10;
   const ratio = OCCLUSION_EDGE_RATIO;
 
   // The step is measured against the nearer return, so a step `s` off a base
   // `b` is relative when `s >= ratio * (b - s)`; solve for the crossover.
-  const base = 500;
+  const base = 5000;
   const crossover = (ratio * base) / (1 + ratio);
   const ranges = Array.from({ length: 360 }, () => base);
   ranges[10] = base - (Math.floor(crossover) - 1); // just under the relative threshold
@@ -306,10 +313,10 @@ test('the Occlusion Edge threshold is absolute and relative', () => {
   assert(seams.has(20), 'a step just over the relative threshold is an edge');
 
   // A near base keeps the absolute floor above the relative share.
-  const near = 10;
+  const near = 100;
   const nearRanges = Array.from({ length: 360 }, () => near);
-  nearRanges[10] = near + floor - 1; // just under the absolute floor
-  nearRanges[20] = near + floor + 1; // just over it
+  nearRanges[10] = near + floorMm - 1; // just under the 20 cm floor
+  nearRanges[20] = near + floorMm + 1; // just over it
   const nearSeams = new Set(
     buildScan(ORIGIN, scanValue(nearRanges)).edges.map((edge) => edge.seamSlot),
   );
@@ -318,9 +325,9 @@ test('the Occlusion Edge threshold is absolute and relative', () => {
 });
 
 test('a near run across slot 0 is ordered cyclically', () => {
-  const ranges = Array.from({ length: 360 }, () => 300);
-  for (let slot = 355; slot < 360; slot += 1) ranges[slot] = 60;
-  for (let slot = 0; slot <= 5; slot += 1) ranges[slot] = 60;
+  const ranges = Array.from({ length: 360 }, () => 3000);
+  for (let slot = 355; slot < 360; slot += 1) ranges[slot] = 600;
+  for (let slot = 0; slot <= 5; slot += 1) ranges[slot] = 600;
 
   const { seen, edges } = buildScan(ORIGIN, scanValue(ranges));
   const seams = new Set(edges.map((edge) => edge.seamSlot));
@@ -334,7 +341,7 @@ test('a near run across slot 0 is ordered cyclically', () => {
 });
 
 test('the Seen Polygon is measured from the pose it is given', () => {
-  const ranges = Array.from({ length: 360 }, () => 300);
+  const ranges = Array.from({ length: 360 }, () => 3000);
   const pose = { x: 100, y: -50, yaw: 20 };
   const { seen } = buildScan(pose, scanValue(ranges));
   assertClose(seen[0].x, pose.x + 300 * Math.cos(pose.yaw * RAD), 1e-9);
@@ -354,7 +361,7 @@ test('an empty or all-null scan has no Seen Polygon', () => {
 test('a null return produces no point, so the cloud draws a gap', () => {
   const pose = { x: 0, y: 0, yaw: 0 };
   const points = buildScan(pose, {
-    ranges_cm: [100, null, 200, null, 300],
+    ranges_mm: [1000, null, 2000, null, 3000],
     first_deg: 0,
     step_deg: 1,
     clockwise: true,
@@ -370,13 +377,53 @@ test('a null return produces no point, so the cloud draws a gap', () => {
   assertClose(points[1].y, 200 * Math.sin(-2 * RAD), 1e-9);
 
   const only = buildScan(pose, {
-    ranges_cm: [10],
+    ranges_mm: [100],
     first_deg: 90,
     step_deg: 5,
     clockwise: false,
   }).points;
   assertClose(only[0].x, 0, 1e-9);
   assertClose(only[0].y, 10, 1e-9);
+});
+
+test('a 0 mm return is a valid point at the pose', () => {
+  const points = buildScan(ORIGIN, {
+    ranges_mm: [0, null, 1000],
+    first_deg: 0,
+    step_deg: 1,
+    clockwise: true,
+  }).points;
+  assertEqual(points.map((point) => point.slot), [0, 2], '0 mm survives and null is skipped');
+  assertEqual(points[0], { slot: 0, range: 0, x: 0, y: 0 });
+});
+
+test('buildScan converts millimetres to fractional centimetres without rounding', () => {
+  const points = buildScan(ORIGIN, {
+    ranges_mm: [1000, 1001],
+    first_deg: 0,
+    step_deg: 1,
+    clockwise: true,
+  }).points;
+  assertClose(points[0].x, 100, 1e-9);
+  assertClose(points[0].range, 100, 1e-9);
+  assertClose(points[1].range, 100.1, 1e-9, 'a 1 mm difference survives as 0.1 cm');
+  assertClose(points[1].x, 100.1 * Math.cos(-1 * RAD), 1e-9);
+  assert(points[1].x !== points[0].x, 'no integer-centimetre rounding collapses the two slots');
+});
+
+test('the near-return threshold stays 45 cm against millimetre inputs', () => {
+  const points = buildScan(ORIGIN, {
+    ranges_mm: [449, 450, 451],
+    first_deg: 0,
+    step_deg: 1,
+    clockwise: true,
+  }).points;
+  assertClose(points[0].range, 44.9, 1e-9);
+  assertClose(points[1].range, 45, 1e-9);
+  assertClose(points[2].range, 45.1, 1e-9);
+  assert(points[0].range <= NEAR_RETURN_CM, '44.9 cm is near');
+  assert(points[1].range <= NEAR_RETURN_CM, '45 cm is the inclusive boundary');
+  assert(points[2].range > NEAR_RETURN_CM, '45.1 cm is not near');
 });
 
 autorun();

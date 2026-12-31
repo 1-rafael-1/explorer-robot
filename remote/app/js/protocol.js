@@ -6,7 +6,7 @@
 // and fields are ignored by the store, never guessed at here.
 
 /** The one App Boundary protocol version (`hello.protocol`). */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 /** The close codes the Relay uses (ADR-0039). */
 export const CLOSE = Object.freeze({

@@ -143,7 +143,7 @@ async fn open_app(host: &remote_daemon::host::HostHandle) -> Client {
     let mut client = must(connect(host.addr()).await, "connect");
     let greeting = next_json(&mut client).await;
     assert_eq!(greeting["type"], "hello", "the server greets first");
-    assert_eq!(greeting["protocol"], 1);
+    assert_eq!(greeting["protocol"], 2);
     assert_eq!(
         greeting["auth_required"], false,
         "a loopback peer needs no token (ADR-0039)"
@@ -250,6 +250,52 @@ async fn the_daemon_discovers_the_stub_and_serves_the_session() {
         "a snapshot from the opened Session did not reach the app"
     );
     assert!(saw_motion, "the stub's motion stream did not reach the app");
+
+    must(host.stop().await, "stop host");
+}
+
+/// The stub's millimetre `LIDAR_CLOUD` reaches the app as `ranges_mm`: 0 stays a return and
+/// the wire `0xFFFF` becomes `null` under `hello.protocol` 2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_lidar_stream_reaches_the_app_in_millimetres() {
+    let (discovery, beacon_target) = discovery();
+    let mut scenario = Scenario::new(TOKEN.as_bytes());
+    scenario.identity.device_id = DeviceId::new(DEVICE);
+    scenario.identity.name = must_some(Name::new("Explorer-STUB"), "stub name");
+    scenario.beacon.target = beacon_target;
+    scenario.beacon.interval_ms = 50;
+    scenario.traffic.boot_id = 42;
+    scenario.traffic.streams = vec![StreamRate {
+        stream: Stream::LidarCloud,
+        rate_chz: 1_000,
+    }];
+    scenario.traffic.events = Vec::new();
+    let _stub = must(Stub::start(scenario), "start stub");
+    let (_dir, store) = store_with(Some(DeviceId::new(DEVICE)), TOKEN);
+    let host = start_host(discovery, store).await;
+
+    let mut client = open_app(&host).await;
+
+    let mut lidar = None;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline && lidar.is_none() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let Some(Frame::Json(value)) = next_frame(&mut client, remaining.min(Duration::from_millis(500))).await else {
+            continue;
+        };
+        if value["type"] == "stream" && value["name"] == "lidar" {
+            lidar = Some(value);
+        }
+    }
+
+    let frame = must_some(lidar, "the stub's lidar stream");
+    let ranges = must_some(frame["v"]["ranges_mm"].as_array(), "ranges_mm array");
+    assert_eq!(ranges.len(), 360, "the App Boundary carries all 360 slots");
+    assert_eq!(ranges[0], 0, "0 mm stays a valid return");
+    assert!(ranges[1].is_null(), "the wire 0xFFFF becomes JSON null");
+    assert_eq!(frame["v"]["first_deg"], 0);
+    assert_eq!(frame["v"]["step_deg"], 1);
+    assert_eq!(frame["v"]["clockwise"], true);
 
     must(host.stop().await, "stop host");
 }
