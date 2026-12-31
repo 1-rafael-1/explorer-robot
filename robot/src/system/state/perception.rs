@@ -27,9 +27,9 @@ use lidar_cloud::Cloud;
 // ── LiDAR point cloud ────────────────────────────────────────────────────────
 //
 // The cloud type is the `lidar-cloud` crate's [`Cloud`]: 360 one-degree slots of
-// an optional distance in centimetres, slot 0 dead ahead, increasing slots
-// clockwise on the glass (ADR-0012). A missing return is `None`, never a zero
-// distance.
+// an optional distance in millimetres (728 B), slot 0 dead ahead, increasing
+// slots clockwise on the glass (ADR-0012, ADR-0071). A missing return is `None`,
+// never a zero distance; `Some(0)` is a real zero-distance return.
 
 // ── Atomics (lock-free fast path for reads) ────────────────────────────────────
 

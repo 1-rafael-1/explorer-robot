@@ -1014,7 +1014,22 @@ async fn follow_activity(ui: &mut Ui, snapshot: &Snapshot) -> bool {
 /// the sensor's lock-free lifecycle status.
 async fn refresh_room_scan(ui: &mut Ui) -> bool {
     let mut redraw = ui.set_sensor_state(map_sensor_state(lidar::status()));
-    redraw |= perception::with_lidar(|cloud| ui.set_radar(cloud.map(|c| (c.slots(), c.sequence())))).await;
+    redraw |= perception::with_lidar(|cloud| {
+        // The touch-ui radar stays neutral and centimetre-based, independent of
+        // the Cloud representation: the panel plots a 5 m radius at 120 px
+        // (about 4 cm per pixel), so millimetres add no panel benefit. This
+        // adapter is the one place the Panel converts Cloud millimetres to
+        // centimetres.
+        let frame = cloud.map(|c| {
+            let mut slots: touch_ui::radar::Slots = [None; touch_ui::radar::SLOTS];
+            for (slot, out) in slots.iter_mut().enumerate() {
+                *out = c.distance_mm(slot).map(|distance_mm| f32::from(distance_mm) / 10.0);
+            }
+            (slots, c.sequence())
+        });
+        ui.set_radar(frame.as_ref().map(|(slots, sequence)| (slots, *sequence)))
+    })
+    .await;
     redraw
 }
 

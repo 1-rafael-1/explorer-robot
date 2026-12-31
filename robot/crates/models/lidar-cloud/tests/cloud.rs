@@ -1,16 +1,17 @@
 //! Host-side integration tests for the `lidar-cloud` crate.
 //!
-//! These exercise the driver-reduction-to-cloud mapping (millimetre conversion
-//! and mounting offset), the no-return representation, the Front Sector stop test
-//! at its boundary angles and threshold, and the deliberately opposite readings
-//! the two consumers give to a missing return.
+//! These exercise the driver-reduction-to-cloud mapping (millimetres and
+//! mounting offset), the no-return versus zero-millimetre representation, the
+//! Cloud's size, the Front Sector stop test at its boundary angles and
+//! threshold, and the deliberately opposite readings the two consumers give to
+//! a missing return.
 
 use core::num::NonZeroU16;
 
 use coin_d6::{Point, Scan, bucketise};
 use lidar_cloud::{
-    Cloud, FRONT_SECTOR_HALF_ANGLE_DEG, FRONT_SECTOR_THRESHOLD_CM, SLOT_WIDTH_DEG, SLOTS, front_sector_obstacle,
-    is_clear,
+    Cloud, FRONT_SECTOR_HALF_ANGLE_DEG, FRONT_SECTOR_THRESHOLD_MM, RangeMm, SLOT_WIDTH_DEG, SLOTS,
+    front_sector_obstacle, is_clear,
 };
 
 /// Build a [`Scan`] from `(angle_deg, distance_mm)` pairs; a distance of `0`
@@ -41,13 +42,18 @@ const fn empty_cloud() -> Cloud {
     Cloud::from_slots([None; SLOTS], 0)
 }
 
-/// A cloud with `distance_cm` at each listed slot and no-return elsewhere.
-fn cloud_with(slots: &[(usize, f32)]) -> Cloud {
+/// A cloud with `distance_mm` at each listed slot and no-return elsewhere.
+fn cloud_with(slots: &[(usize, u16)]) -> Cloud {
     let mut distances = [None; SLOTS];
-    for &(slot, distance_cm) in slots {
-        distances[slot] = Some(distance_cm);
+    for &(slot, distance_mm) in slots {
+        distances[slot] = Some(distance_mm);
     }
     Cloud::from_slots(distances, 0)
+}
+
+#[test]
+fn the_cloud_is_seven_hundred_and_twenty_eight_bytes() {
+    assert_eq!(core::mem::size_of::<Cloud>(), 728);
 }
 
 #[test]
@@ -56,17 +62,17 @@ fn mapping_from_a_synthetic_scan_places_returns_in_their_slots() {
     let cloud = cloud_from_scan(&build_scan(&[(180.0, 1000)]), 7);
 
     assert_eq!(cloud.sequence(), 7);
-    assert_eq!(cloud.distance_cm(0), Some(100.0));
+    assert_eq!(cloud.distance_mm(0), Some(1000));
     // Every other slot is a no-return, not a distance.
-    assert_eq!(cloud.distance_cm(1), None);
-    assert_eq!(cloud.distance_cm(SLOTS - 1), None);
+    assert_eq!(cloud.distance_mm(1), None);
+    assert_eq!(cloud.distance_mm(SLOTS - 1), None);
 }
 
 #[test]
-fn millimetres_become_centimetres_at_the_one_boundary() {
+fn millimetres_survive_the_reduction_without_quantisation() {
     let cloud = cloud_from_scan(&build_scan(&[(180.0, 1234)]), 0);
 
-    assert_eq!(cloud.distance_cm(0), Some(123.4));
+    assert_eq!(cloud.distance_mm(0), Some(1234));
 }
 
 #[test]
@@ -74,9 +80,9 @@ fn mounting_offset_rotates_native_bearings() {
     // Slot = native bearing - 180°, modulo 360.
     let cloud = cloud_from_scan(&build_scan(&[(0.0, 500), (225.0, 800), (270.0, 900)]), 0);
 
-    assert_eq!(cloud.distance_cm(180), Some(50.0));
-    assert_eq!(cloud.distance_cm(45), Some(80.0));
-    assert_eq!(cloud.distance_cm(90), Some(90.0));
+    assert_eq!(cloud.distance_mm(180), Some(500));
+    assert_eq!(cloud.distance_mm(45), Some(800));
+    assert_eq!(cloud.distance_mm(90), Some(900));
 }
 
 #[test]
@@ -84,8 +90,27 @@ fn a_bucket_with_no_valid_return_is_none_not_zero() {
     // The scan has no point near dead ahead, so slot 0 must be `None`.
     let cloud = cloud_from_scan(&build_scan(&[(45.0, 1000)]), 0);
 
-    assert_eq!(cloud.distance_cm(0), None);
-    assert_eq!(cloud.distance_cm(225), Some(100.0));
+    assert_eq!(cloud.distance_mm(0), None);
+    assert_eq!(cloud.distance_mm(225), Some(1000));
+}
+
+#[test]
+fn a_zero_millimetre_return_is_preserved_and_distinct_from_no_return() {
+    let mut distances = [None; SLOTS];
+    distances[0] = Some(0);
+    let cloud = Cloud::from_slots(distances, 0);
+
+    assert_eq!(cloud.distance_mm(0), Some(0));
+    assert_eq!(cloud.distance_mm(1), None);
+    assert_eq!(RangeMm::from_mm(0).mm(), 0);
+}
+
+#[test]
+fn the_driver_65535_mm_saturates_below_the_no_return_sentinel() {
+    let cloud = cloud_from_scan(&build_scan(&[(180.0, u16::MAX)]), 0);
+
+    assert_eq!(cloud.distance_mm(0), Some(65_534));
+    assert_eq!(RangeMm::from_mm(u16::MAX).mm(), 65_534);
 }
 
 #[test]
@@ -93,33 +118,32 @@ fn front_sector_includes_its_boundary_angles() {
     // A return exactly at +45° (slot 45) and exactly at -45° (slot 315) count.
     let half = 45usize;
 
-    // A return exactly at +45° (slot 45) and exactly at -45° (slot 315) count.
-    assert!(front_sector_obstacle(&cloud_with(&[(half, 10.0)]), 0.0, 45.0, 30.0));
+    assert!(front_sector_obstacle(&cloud_with(&[(half, 100)]), 0.0, 45.0, 300));
     assert!(front_sector_obstacle(
-        &cloud_with(&[(SLOTS - half, 10.0)]),
+        &cloud_with(&[(SLOTS - half, 100)]),
         0.0,
         45.0,
-        30.0
+        300
     ));
 }
 
 #[test]
 fn front_sector_excludes_just_outside_the_boundary() {
     // One degree outside ±45° is not in the sector.
-    assert!(!front_sector_obstacle(&cloud_with(&[(46, 10.0)]), 0.0, 45.0, 30.0));
+    assert!(!front_sector_obstacle(&cloud_with(&[(46, 100)]), 0.0, 45.0, 300));
     assert!(!front_sector_obstacle(
-        &cloud_with(&[(SLOTS - 46, 10.0)]),
+        &cloud_with(&[(SLOTS - 46, 100)]),
         0.0,
         45.0,
-        30.0
+        300
     ));
 }
 
 #[test]
 fn front_sector_threshold_is_inclusive_and_ignores_returns_beyond() {
-    assert!(front_sector_obstacle(&cloud_with(&[(0, 30.0)]), 0.0, 45.0, 30.0));
-    assert!(!front_sector_obstacle(&cloud_with(&[(0, 30.1)]), 0.0, 45.0, 30.0));
-    assert!(!front_sector_obstacle(&cloud_with(&[(0, 200.0)]), 0.0, 45.0, 30.0));
+    assert!(front_sector_obstacle(&cloud_with(&[(0, 300)]), 0.0, 45.0, 300));
+    assert!(!front_sector_obstacle(&cloud_with(&[(0, 301)]), 0.0, 45.0, 300));
+    assert!(!front_sector_obstacle(&cloud_with(&[(0, 2000)]), 0.0, 45.0, 300));
 }
 
 #[test]
@@ -131,7 +155,7 @@ fn a_missing_return_cannot_trigger_the_stop_test() {
         &cloud,
         0.0,
         FRONT_SECTOR_HALF_ANGLE_DEG,
-        FRONT_SECTOR_THRESHOLD_CM
+        FRONT_SECTOR_THRESHOLD_MM
     ));
 }
 
@@ -139,16 +163,18 @@ fn a_missing_return_cannot_trigger_the_stop_test() {
 fn gap_selection_treats_a_missing_return_as_not_clear() {
     // The two consumers deliberately disagree: no return is neither an obstacle
     // (the stop test above) nor a clear angle (here).
-    assert!(!is_clear(None, 40.0));
-    assert!(is_clear(Some(40.1), 40.0));
-    assert!(!is_clear(Some(40.0), 40.0));
-    assert!(!is_clear(Some(5.0), 40.0));
+    assert!(!is_clear(None, 400));
+    assert!(is_clear(Some(401), 400));
+    assert!(!is_clear(Some(400), 400));
+    assert!(!is_clear(Some(50), 400));
+    assert!(!is_clear(Some(0), 400));
 }
 
 #[test]
 fn the_named_constants_bind_the_stop_rule() {
     // A return inside the named sector at the named threshold reports an
     // obstacle through the convenience method.
-    assert!(cloud_with(&[(0, FRONT_SECTOR_THRESHOLD_CM)]).front_sector_obstacle());
-    assert!(!cloud_with(&[(0, FRONT_SECTOR_THRESHOLD_CM + 1.0)]).front_sector_obstacle());
+    assert_eq!(FRONT_SECTOR_THRESHOLD_MM, 300);
+    assert!(cloud_with(&[(0, FRONT_SECTOR_THRESHOLD_MM)]).front_sector_obstacle());
+    assert!(!cloud_with(&[(0, FRONT_SECTOR_THRESHOLD_MM + 1)]).front_sector_obstacle());
 }
