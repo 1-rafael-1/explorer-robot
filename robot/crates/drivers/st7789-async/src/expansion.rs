@@ -20,14 +20,18 @@ use embedded_graphics::pixelcolor::{IntoStorage, Rgb565};
 ///
 /// # Panics
 ///
-/// Panics in debug builds if `out` holds fewer than four bytes.
+/// Panics if `out` holds fewer than four bytes or its length is not a
+/// multiple of four.
 pub fn expand_next_chunk<'out>(
     palette: &[Rgb565; 16],
     framebuffer: &[u8],
     offset: &mut usize,
     out: &'out mut [u8],
 ) -> &'out [u8] {
-    debug_assert!(out.len() >= 4, "chunk must be at least 4 bytes");
+    assert!(
+        out.len() >= 4 && out.len().is_multiple_of(4),
+        "chunk must be at least 4 bytes and a multiple of 4"
+    );
     let packed_count = (out.len() / 4).min(framebuffer.len() - *offset);
     let wire_len = packed_count * 4;
     for (slot, &packed) in framebuffer[*offset..*offset + packed_count].iter().enumerate() {
@@ -137,5 +141,23 @@ mod tests {
 
         assert_eq!(wire, [0x00, 0x00, 0xF8, 0x00].as_slice());
         assert_eq!(out[4..], [0xAA; 4]);
+    }
+
+    #[test]
+    #[should_panic(expected = "chunk must be at least 4 bytes and a multiple of 4")]
+    fn rejects_chunk_shorter_than_four_bytes() {
+        let mut out = [0u8; 3];
+        let mut offset = 0usize;
+
+        let _ = expand_next_chunk(&PALETTE, &[0x01], &mut offset, &mut out);
+    }
+
+    #[test]
+    #[should_panic(expected = "chunk must be at least 4 bytes and a multiple of 4")]
+    fn rejects_chunk_not_a_multiple_of_four_bytes() {
+        let mut out = [0u8; 5];
+        let mut offset = 0usize;
+
+        let _ = expand_next_chunk(&PALETTE, &[0x01], &mut offset, &mut out);
     }
 }

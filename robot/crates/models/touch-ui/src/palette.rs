@@ -57,15 +57,26 @@ struct NamedColour {
 
 /// Assemble the sixteen palette slots from the named colours.
 ///
-/// Named colours fill their declared slots; every other slot repeats index 0
-/// ([`BG`]), the background and unknown-colour fallback. This is the single
-/// place that validates slots and fills placeholders.
+/// Named colours must occupy slots `0..named.len()` in declaration order, so
+/// the first row is slot 0 ([`BG`]) and each following row takes the next slot.
+/// Every other slot is a placeholder filled with index 0 ([`BG`]), the
+/// background and unknown-colour fallback.
+///
+/// Because this function fills the placeholders from the declared slots, their
+/// invariant holds by construction rather than by re-assertion; a declaration
+/// that leaves a gap or reorders slots is rejected by the contiguity assertion.
+/// This is the single place that validates slots and channels and fills
+/// placeholders.
 const fn palette_channels(named: &[NamedColour]) -> [Rgb; 16] {
     let mut channels = [Rgb::new(0, 0, 0); 16];
     let mut occupied = [false; 16];
     let mut i = 0;
     while i < named.len() {
         let slot = named[i].slot;
+        assert!(
+            slot == i,
+            "named palette slots must be contiguous from 0 in declaration order"
+        );
         assert!(slot < 16, "palette slot out of range");
         assert!(named[i].rgb.fits_rgb565(), "RGB565 channel out of range");
         channels[slot] = named[i].rgb;
@@ -167,24 +178,25 @@ define_palette! {
 }
 
 // `Rgb565` has no const accessor to compare colours, so the assertions run on
-// `PALETTE_CHANNELS`, the exact table `PALETTE` is built from.
+// the declared `Rgb` channels, the exact values `PALETTE` is built from.
 const _: () = {
     // Index 0 is the background and the unknown-colour fallback.
     assert!(BG_INDEX == 0);
 
     let named = NAMED_COLOURS;
 
-    // Named indices, and the colours at those indices in the shipped table,
-    // are pairwise distinct. Slot range, channel range and placeholder filling
+    // Named indices and their declared colours are pairwise distinct. Slot
+    // range, contiguous 0-based ordering, channel range and placeholder filling
     // are all enforced once by `palette_channels`.
     let mut i = 0;
     while i < named.len() {
         let mut j = i + 1;
         while j < named.len() {
             assert!(named[i].slot != named[j].slot, "named palette indices must be distinct");
-            let a = PALETTE_CHANNELS[named[i].slot];
-            let b = PALETTE_CHANNELS[named[j].slot];
-            assert!(!a.same(b), "named palette colours must be distinct");
+            assert!(
+                !named[i].rgb.same(named[j].rgb),
+                "named palette colours must be distinct"
+            );
             j += 1;
         }
         i += 1;
