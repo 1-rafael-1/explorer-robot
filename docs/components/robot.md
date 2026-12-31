@@ -79,7 +79,7 @@ tick in the documented lock order: the power accessor first, then
 boot, LiDAR and rangefinder leaves. No lock is held across an await. It maps the
 compiled stamp and the retained link snapshot, drops the Bridge identity when it
 is absent or stale, and reads the link-protocol version from the compiled
-constants (`2.4`).
+constants (`3.0`).
 
 **The `BootInfo` leaf.** `system/state/boot.rs` reads the `POWMAN` reset-cause
 flags once at startup into a compact flag bag (power-on, brown-out, glitch,

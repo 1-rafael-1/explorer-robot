@@ -1328,7 +1328,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "remote-daemon"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "axum",
  "bridge-net",
