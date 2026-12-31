@@ -345,7 +345,7 @@ Then start the daemon and a `/ws` client:
 cd remote
 cargo run -p remote-daemon --
 # Open the printed http://127.0.0.1:8765 URL, or point any WebSocket client at
-# ws://127.0.0.1:8765/ws, send {"type":"hello","protocol":1}, then a 1 Hz heartbeat.
+# ws://127.0.0.1:8765/ws, send {"type":"hello","protocol":2}, then a 1 Hz heartbeat.
 ```
 
 The app's `connection` message and the bench's headless client both report
