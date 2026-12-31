@@ -9,36 +9,30 @@
 //! the palette trips the driver's `debug_assert!` while rendering and would
 //! also break the byte comparison outside debug builds.
 
+mod common;
+
 use core::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use attitude_cal::ATTITUDE_ZERO_FORMAT_VERSION;
-use dmp_cal::{CompassStep, DMP_BIAS_FORMAT_VERSION};
+use dmp_cal::CompassStep;
 use embedded_graphics::{
     Pixel,
     draw_target::DrawTarget,
     geometry::{OriginDimensions, Point, Size},
     pixelcolor::{IntoStorage, Rgb565},
 };
-use link_state::{
-    BridgeFlags, BridgeStatus, ControlOutcome, LinkState, Peer, Presence, Snapshot as LinkSnapshot, Station,
-    StationSsid,
-};
-use motor_cal::RECORD_FORMAT_VERSION;
+use link_state::{ControlOutcome, LinkState, Peer, Presence, Snapshot as LinkSnapshot, StationSsid};
 use st7789_async::{
     IndexedSt7789,
     test_support::{CASET, RAMWR, RASET, address_window, block_on, parse_traffic, recording_pair},
 };
 use touch_ui::{
-    AttitudeCalibrationSnapshot, AttitudeCalibrationState, AttitudeFailure, AttitudeZeroSummary, BasicMotorReadout,
-    BasicMotorSummary, BasicMotorSummaryBuilder, BuildIdentity, CalibrationSummary, Correction, Direction,
-    DirectionCalibrationSummary, DistanceCalibrationResult, DistanceCalibrationSummary, DmpBiasSummary,
-    DmpCalibrationSnapshot, DmpCheckState, DmpHint, FloorState, InfoPage, MotorCalibrationSummary, Procedure,
-    PromptView, ProtectionState, RangeStatusName, RangefinderPairSummary, RangefinderSensorSummary,
-    RangefinderTestReadout, Readout, ResetCause, Screen, SensorReadout, SensorState, StatusView, StepIndex,
-    StraightDriveLegResult, StraightDrivePhase, StraightDriveReadout, StraightDriveSummary, SummaryStatus, SystemInfo,
-    TestLeg, Track, TurnsTestPhase, TurnsTestReadout, TurnsTestStatus, TurnsTestStepResult, TurnsTestSummary, Ui,
-    ValueFlow,
+    AttitudeCalibrationSnapshot, AttitudeCalibrationState, AttitudeFailure, BasicMotorReadout, BasicMotorSummary,
+    BasicMotorSummaryBuilder, Correction, Direction, DistanceCalibrationResult, DmpCalibrationSnapshot, DmpCheckState,
+    DmpHint, FloorState, Procedure, PromptView, ProtectionState, RangeStatusName, RangefinderTestReadout, Readout,
+    Screen, SensorReadout, SensorState, StatusView, StepIndex, StraightDriveLegResult, StraightDrivePhase,
+    StraightDriveReadout, StraightDriveSummary, SummaryStatus, TestLeg, Track, TurnsTestPhase, TurnsTestReadout,
+    TurnsTestStatus, TurnsTestStepResult, TurnsTestSummary, Ui, ValueFlow,
     basic_motor::SUMMARY_POWERS,
     buffer::TextBuf,
     geometry::{FB_H, FB_W},
@@ -164,21 +158,6 @@ fn assert_equivalent(name: &str, ui: &Ui, chunk_size: usize) {
     );
 }
 
-/// Every detail page the System Info tree ships.
-const fn all_info_pages() -> [InfoPage; 9] {
-    [
-        InfoPage::Firmware,
-        InfoPage::Power,
-        InfoPage::MotorCal,
-        InfoPage::MotorCurve,
-        InfoPage::Distance,
-        InfoPage::Dmp,
-        InfoPage::Attitude,
-        InfoPage::Runtime,
-        InfoPage::Sensors,
-    ]
-}
-
 /// Every value-entry flow the UI ships.
 const fn all_value_flows() -> [ValueFlow; 3] {
     [
@@ -194,106 +173,6 @@ const fn value_flow_name(flow: ValueFlow) -> &'static str {
         ValueFlow::DistanceCalibration => "value-distance-calibration",
         ValueFlow::DistanceCalibrationReverse => "value-distance-calibration-reverse",
         ValueFlow::AttemptStraight => "value-attempt-straight",
-    }
-}
-
-/// A full calibration summary for the System Info pages.
-const fn sample_calibration() -> CalibrationSummary {
-    let corrections = [
-        Some(Correction::Factor(1000)),
-        Some(Correction::Factor(970)),
-        Some(Correction::Factor(960)),
-        Some(Correction::Factor(950)),
-    ];
-    CalibrationSummary {
-        motor: MotorCalibrationSummary {
-            record_version: Some(RECORD_FORMAT_VERSION),
-            run_id: Some(7),
-            floor_percent: Some(20),
-            breakaways: [Some(20), Some(30), Some(40), Some(50)],
-            counts: [
-                [Some(400), Some(600), Some(800), Some(1000)],
-                [Some(410), Some(610), Some(810), Some(1010)],
-                [Some(420), Some(620), Some(820), Some(1020)],
-                [Some(430), Some(630), Some(830), Some(1030)],
-            ],
-            corrections: [corrections; 4],
-        },
-        distance: DistanceCalibrationSummary {
-            forward: DirectionCalibrationSummary {
-                counts_per_cm: Some(17.4),
-                counts_per_rev: Some(1740.0),
-                measured: true,
-                speed_trim: Some(17.4 / 17.6),
-            },
-            reverse: DirectionCalibrationSummary {
-                counts_per_cm: Some(17.6),
-                counts_per_rev: Some(1760.0),
-                measured: true,
-                speed_trim: Some(1.0),
-            },
-            record_version: Some(RECORD_FORMAT_VERSION),
-        },
-        dmp: DmpBiasSummary {
-            snapshot_version: Some(DMP_BIAS_FORMAT_VERSION),
-            bias: Some([1, -2, 3, -4, 5, -6, 7, -8, 9]),
-        },
-        attitude_zero: AttitudeZeroSummary {
-            record_version: Some(ATTITUDE_ZERO_FORMAT_VERSION),
-            pitch_deg: Some(2.5),
-            roll_deg: Some(-1.25),
-        },
-    }
-}
-
-/// A full System Info snapshot for the detail-page fixtures.
-const fn sample_system_info() -> SystemInfo {
-    SystemInfo {
-        battery_level: Some(87),
-        battery_voltage: Some(7.4),
-        rail_voltage: Some(8.1),
-        compensation: Some(0.83),
-        sample_age_ms: Some(1234),
-        robot_identity: BuildIdentity {
-            version_major: 1,
-            version_minor: 2,
-            version_patch: 3,
-            commit: Some(*b"a1b2c3d4"),
-            dirty: true,
-            build_unix: 1_731_234_567,
-        },
-        bridge_identity: Some(BuildIdentity {
-            version_major: 4,
-            version_minor: 5,
-            version_patch: 6,
-            commit: Some(*b"deadbeef"),
-            dirty: false,
-            build_unix: 1_731_239_999,
-        }),
-        protocol_major: 2,
-        protocol_minor: 3,
-        motor_calibration: CalibrationStatus::Loaded,
-        distance_calibration: CalibrationStatus::Loaded,
-        dmp_calibration: CalibrationStatus::Loaded,
-        attitude_calibration: CalibrationStatus::Loaded,
-        calibration: sample_calibration(),
-        uptime_ms: 3_723_000,
-        reset_cause: ResetCause::Watchdog,
-        lidar: SensorState::Streaming,
-        rangefinder: Some(RangefinderPairSummary {
-            pair: ProtectionState::Armed,
-            front: RangefinderSensorSummary {
-                state: ProtectionState::Armed,
-                range_mm: Some(123),
-                status: Some(RangeStatusName::Valid),
-            },
-            rear: RangefinderSensorSummary {
-                state: ProtectionState::Degraded,
-                range_mm: Some(812),
-                status: Some(RangeStatusName::SignalFail),
-            },
-        }),
-        imu: Some(SensorState::Streaming),
     }
 }
 
@@ -552,34 +431,13 @@ const fn sample_distance_result() -> DistanceCalibrationResult {
         .with_status(SummaryStatus::Saved)
 }
 
-/// A representative Bridge Status for the Link fixtures.
-const fn sample_bridge_status() -> BridgeStatus {
-    BridgeStatus {
-        rssi_dbm: Some(-57),
-        channel: Some(6),
-        station: Station::Associated,
-        flags: BridgeFlags {
-            provisioned: true,
-            setup_open: false,
-            link_ready: true,
-        },
-        uart_dropped_bytes: 1,
-        dma_stalls: 2,
-        crc_failures: 3,
-        resyncs: 4,
-        wdt_feeds: 5,
-        wdt_withheld: 6,
-        ssid: None,
-    }
-}
-
 /// A live link snapshot carrying `control` and an optional Station Network SSID.
 fn link_snapshot(control: ControlOutcome, ssid: Option<&[u8]>) -> LinkSnapshot {
     let mut state = LinkState::new();
     state.set_presence(Presence::Ready);
     state.set_peer(Peer::PeerLive);
     state.set_control(control);
-    let mut status = sample_bridge_status();
+    let mut status = common::sample_bridge_status();
     status.ssid = ssid.and_then(StationSsid::new);
     state.set_bridge_status(status, 0);
     state.snapshot(0)
@@ -690,15 +548,15 @@ fn list_fixtures() -> Vec<(&'static str, Ui)> {
         ("system-info-calibration", Screen::SystemInfoCalibration),
     ] {
         let mut ui = Ui::new();
-        assert!(ui.set_system_info(sample_system_info()));
+        assert!(ui.set_system_info(common::sample_system_info()));
         assert!(ui.show_screen(screen));
         assert_eq!(ui.screen(), screen);
         fixtures.push((name, ui));
     }
 
-    for page in all_info_pages() {
+    for page in common::all_info_pages() {
         let mut ui = Ui::new();
-        assert!(ui.set_system_info(sample_system_info()));
+        assert!(ui.set_system_info(common::sample_system_info()));
         let screen = Screen::InfoPage(page);
         assert!(ui.show_screen(screen));
         assert_eq!(ui.screen(), screen);
@@ -869,7 +727,7 @@ fn fixtures_cover_every_screen_and_readout_variant() {
     ] {
         assert!(screens.contains(&screen), "missing {screen:?} fixture");
     }
-    for page in all_info_pages() {
+    for page in common::all_info_pages() {
         let screen = Screen::InfoPage(page);
         assert!(screens.contains(&screen), "missing {screen:?} fixture");
     }
