@@ -46,6 +46,8 @@ extern crate std;
 #[cfg(all(feature = "test_mocks", not(target_os = "none")))]
 pub mod test_support;
 
+mod expansion;
+
 use core::convert::Infallible;
 
 use embedded_graphics::{
@@ -642,22 +644,10 @@ where
             .await?;
         self.core.start_ram_write().await?;
 
-        let indexed_per_chunk = chunk.len() / 4;
         let mut offset = 0usize;
         while offset < self.framebuffer.len() {
-            let count = indexed_per_chunk.min(self.framebuffer.len() - offset);
-            {
-                let source = &self.framebuffer[offset..offset + count];
-                for (slot, &packed) in source.iter().enumerate() {
-                    let high = self.palette[usize::from(packed >> 4)];
-                    let low = self.palette[usize::from(packed & 0x0F)];
-                    let base = slot * 4;
-                    chunk[base..base + 2].copy_from_slice(&high.into_storage().to_be_bytes());
-                    chunk[base + 2..base + 4].copy_from_slice(&low.into_storage().to_be_bytes());
-                }
-            }
-            self.core.write_data(&chunk[..count * 4]).await?;
-            offset += count;
+            let wire = expansion::expand_next_chunk(self.palette, self.framebuffer, &mut offset, chunk);
+            self.core.write_data(wire).await?;
         }
         Ok(())
     }
