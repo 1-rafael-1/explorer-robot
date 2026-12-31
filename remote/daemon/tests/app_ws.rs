@@ -22,7 +22,7 @@ async fn a_headless_client_receives_hello_and_a_snapshot_through_the_relay() {
     let mut client = must(connect(server.addr()).await, "connect");
 
     let hello = json_of_type(&mut client, "hello").await;
-    assert_eq!(hello["protocol"], 1);
+    assert_eq!(hello["protocol"], 2);
     assert_eq!(hello["server"]["name"], "explorer-remote");
     assert_eq!(hello["robot"]["model"], serde_json::Value::Null);
     assert_eq!(hello["auth_required"], false);
@@ -42,9 +42,9 @@ async fn a_headless_client_receives_hello_and_a_snapshot_through_the_relay() {
     send_json(&mut client, &a_client_hello()).await;
 }
 
-/// A client `hello` whose protocol is not 1 closes with 4426.
+/// An old app page's protocol-1 `hello` closes with 4426.
 #[tokio::test]
-async fn a_protocol_mismatch_closes_4426() {
+async fn an_old_protocol_1_client_closes_4426() {
     let server = must(
         TestServer::start(relay_with_power(1, 5, 12_000), FakeGate::empty()).await,
         "server",
@@ -52,7 +52,7 @@ async fn a_protocol_mismatch_closes_4426() {
     let mut client = must(connect(server.addr()).await, "connect");
     let _hello = json_of_type(&mut client, "hello").await;
 
-    send_json(&mut client, &json!({"type": "hello", "protocol": 2})).await;
+    send_json(&mut client, &json!({"type": "hello", "protocol": 1})).await;
     assert_eq!(close_code(&mut client).await, 4426);
 }
 

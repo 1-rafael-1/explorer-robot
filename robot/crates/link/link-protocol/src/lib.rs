@@ -7,7 +7,7 @@
 //! valid for the firmware.
 //!
 //! The crate version mirrors the wire version: changing [`PROTOCOL_MAJOR`] or [`PROTOCOL_MINOR`]
-//! changes the crate's major or minor version, and every consumer states a `version = "2"`
+//! changes the crate's major or minor version, and every consumer states a `version = "3"`
 //! requirement so a major bump cannot pass unnoticed (ADR-0040).
 
 #![no_std]
@@ -63,7 +63,7 @@ pub use reliability::{
 pub use sim::{FakeRemote, Faults, Wire};
 
 /// The wire major version carried in every frame header.
-pub const PROTOCOL_MAJOR: u8 = 2;
+pub const PROTOCOL_MAJOR: u8 = 3;
 
 /// The wire minor version exchanged in the session handshake.
-pub const PROTOCOL_MINOR: u8 = 4;
+pub const PROTOCOL_MINOR: u8 = 0;

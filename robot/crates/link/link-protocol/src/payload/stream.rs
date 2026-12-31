@@ -6,12 +6,14 @@
 //! | `0x0002` | `MOTION` | `left i8`, `right i8` | 2 |
 //! | `0x0003` | `ACTIVITY` | `procedure_id u16`, `stage u8`, `percent u8`, `detail_len u8`, detail | 37 |
 //! | `0x0004` | `PERCEPTION` | `flags u8` | 1 |
-//! | `0x0005` | `LIDAR_CLOUD` | `slots [u16; 360]` | 720 |
+//! | `0x0005` | `LIDAR_CLOUD` | `slots [u16; 360]` mm, `0xFFFF` = no return | 720 |
 //! | `0x0006` | `CALIBRATION` | `motor u8`, `imu u8`, `mag u8`, `distance u8` | 4 |
 //! | `0x0014` | `LOG` | `dropped u16`, zero or more `len u16` + defmt frame | 1024 |
 //!
 //! The sum of the maximum payloads is 1791 bytes, which is the staging budget the robot's
 //! latest-wins slots are sized against (ADR-0030, ADR-0070).
+
+use core::num::NonZeroU16;
 
 use crate::{
     codec::{PayloadCodec, read_u16_le, truncate_utf8, write_u16_le},
@@ -28,8 +30,41 @@ pub const VOLTAGE_UNKNOWN_MV: u16 = 0xFFFF;
 /// The number of angular slots in a `LIDAR_CLOUD` payload.
 pub const LIDAR_SLOTS: usize = 360;
 
-/// The `LIDAR_CLOUD` slot sentinel meaning "no return".
-pub const LIDAR_NO_RETURN: u16 = 0xFFFF;
+/// A `LIDAR_CLOUD` slot's distance in whole millimetres.
+///
+/// Stored as `mm + 1` in a `NonZeroU16`, so an `Option<LidarRange>` is two bytes
+/// while `0 mm` remains a valid return and `None` is the no-return state. The
+/// wire's `0xFFFF` sentinel lives only in the [`LidarCloud`] codec; it never
+/// enters this type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LidarRange(NonZeroU16);
+
+impl LidarRange {
+    /// The largest representable distance, in millimetres.
+    pub const MAX_MM: u16 = 65_534;
+
+    /// Builds a range from a distance in whole millimetres, saturating at
+    /// [`LidarRange::MAX_MM`].
+    #[must_use]
+    pub const fn from_mm(mm: u16) -> Self {
+        let stored = mm.saturating_add(1);
+        match NonZeroU16::new(stored) {
+            Some(stored) => Self(stored),
+            // `stored` is at least 1, so this arm is unreachable; it avoids
+            // `unwrap`/`expect` in `no_std`.
+            None => Self(NonZeroU16::MIN),
+        }
+    }
+
+    /// The distance in whole millimetres.
+    #[must_use]
+    pub const fn mm(self) -> u16 {
+        self.0.get() - 1
+    }
+}
+
+/// The wire slot sentinel meaning "no return"; only the codec maps it.
+const WIRE_NO_RETURN: u16 = 0xFFFF;
 
 /// A `POWER` sample: battery level and pack voltage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,21 +320,19 @@ impl<'a> PayloadCodec<'a> for Perception {
     }
 }
 
-/// A `LIDAR_CLOUD` sample: the 360-slot range grid in whole centimetres.
+/// A `LIDAR_CLOUD` sample: the 360-slot range grid in whole millimetres.
 ///
-/// Slot 0 is dead ahead and the slots run clockwise. A slot equal to [`LIDAR_NO_RETURN`] has no
-/// return.
+/// Slot 0 is dead ahead and the slots run clockwise. `None` is no return;
+/// `Some(LidarRange)` covers `0..=65,534 mm`, including 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LidarCloud {
-    /// The range grid; `u16::MAX` means no return.
-    pub slots: [u16; LIDAR_SLOTS],
+    /// The range grid in whole millimetres; `None` means no return.
+    pub slots: [Option<LidarRange>; LIDAR_SLOTS],
 }
 
 impl LidarCloud {
     /// The encoded payload length in bytes.
     pub const ENCODED_LEN: usize = LIDAR_SLOTS * 2;
-    /// The slot sentinel meaning "no return".
-    pub const NO_RETURN: u16 = LIDAR_NO_RETURN;
 }
 
 impl<'a> PayloadCodec<'a> for LidarCloud {
@@ -307,9 +340,14 @@ impl<'a> PayloadCodec<'a> for LidarCloud {
         if bytes.len() != Self::ENCODED_LEN {
             return Err(CodecError::Length);
         }
-        let mut slots = [0u16; LIDAR_SLOTS];
+        let mut slots = [None; LIDAR_SLOTS];
         for (slot, chunk) in slots.iter_mut().zip(bytes.as_chunks::<2>().0) {
-            *slot = u16::from_le_bytes(*chunk);
+            let wire = u16::from_le_bytes(*chunk);
+            *slot = if wire == WIRE_NO_RETURN {
+                None
+            } else {
+                Some(LidarRange::from_mm(wire))
+            };
         }
         Ok(Self { slots })
     }
@@ -319,7 +357,8 @@ impl<'a> PayloadCodec<'a> for LidarCloud {
             return Err(EncodeError::BufferTooSmall);
         }
         for (chunk, slot) in out.as_chunks_mut::<2>().0.iter_mut().zip(self.slots.iter()) {
-            *chunk = slot.to_le_bytes();
+            let wire = (*slot).map_or(WIRE_NO_RETURN, LidarRange::mm);
+            *chunk = wire.to_le_bytes();
         }
         Ok(Self::ENCODED_LEN)
     }

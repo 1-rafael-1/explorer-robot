@@ -177,3 +177,8 @@ is 0, so a robot with no Log Capture request adds no traffic and the budget abov
 when requested at 10 Hz × 1 KiB it adds up to ~10.2 KB/s, taking the worst case to ~22% of
 921600. The Bridge needs no change: its ring coalesces the new id latest-wins and its wildcard
 `THROTTLE` pauses and resumes `LOG` like every other stream.
+
+**Amendment (2026-12-31, ADR-0071).** `LIDAR_CLOUD` changes from centimetres to millimetres
+(same id, same 720-byte payload, same `0xFFFF` sentinel, same rates). The robot's staging
+total (1,791 B), the 2 KiB staging budget, the 1 KiB/s `MAP` budget and all UART/ring sizing
+are unchanged.

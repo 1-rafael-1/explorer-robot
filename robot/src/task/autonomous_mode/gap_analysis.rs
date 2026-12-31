@@ -4,16 +4,16 @@
 //! returns the best gap to drive through within the forward cone.
 //!
 //! Operates on a [`lidar_cloud::Cloud`] — 360 one-degree slots of an optional
-//! distance in cm, slot 0 dead ahead and increasing slots clockwise on the glass
-//! (ADR-0012). Uses widest-gap selection within the forward cone (±60°).
+//! distance in millimetres, slot 0 dead ahead and increasing slots clockwise on
+//! the glass (ADR-0012). Uses widest-gap selection within the forward cone (±60°).
 
 use lidar_cloud::{Cloud, is_clear};
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
-/// Distance threshold (cm). Points closer than this are obstacles;
+/// Distance threshold (mm). Points closer than this are obstacles;
 /// points farther are "clear".
-const OBSTACLE_THRESHOLD_CM: f32 = 40.0;
+const OBSTACLE_THRESHOLD_MM: u16 = 400;
 
 /// Half-angle of the forward cone (± degrees from heading 0°).
 const FORWARD_CONE_HALF_DEG: f32 = 60.0;
@@ -26,6 +26,9 @@ const DEFAULT_LEG_DISTANCE_CM: f32 = 40.0;
 
 /// Safety margin subtracted from constriction depth (cm).
 const SAFETY_MARGIN_CM: f32 = 10.0;
+
+/// Millimetres in one centimetre.
+const MM_PER_CM: f32 = 10.0;
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -49,8 +52,8 @@ struct Gap {
     start_deg: u16,
     /// End angle in degrees (inclusive, 0–359).
     end_deg: u16,
-    /// Minimum distance reading within the gap (cm).
-    min_distance_cm: f32,
+    /// Minimum distance reading within the gap (mm).
+    min_distance_mm: Option<u16>,
 }
 
 impl Gap {
@@ -103,23 +106,22 @@ pub fn analyze_gaps(cloud: &Cloud, remaining_target_cm: f32) -> Option<GapDecisi
     // so a blind spot can never extend a gap. The obstacle test in
     // `lidar-cloud` gives the opposite answer to the same input, on purpose.
     let mut gaps: heapless::Vec<Gap, 64> = heapless::Vec::new();
-    let slots = cloud.slots();
 
     let mut i: usize = 0;
     while i < 360 {
-        if !is_clear(slots[i], OBSTACLE_THRESHOLD_CM) {
+        if !is_clear(cloud.distance_mm(i), OBSTACLE_THRESHOLD_MM) {
             i += 1;
             continue;
         }
 
         #[allow(clippy::cast_possible_truncation)]
         let start = i as u16;
-        let mut min_distance = f32::MAX;
+        let mut min_distance_mm: Option<u16> = None;
 
         // Walk the clear run.
-        while i < 360 && is_clear(slots[i], OBSTACLE_THRESHOLD_CM) {
-            if let Some(d) = slots[i] {
-                min_distance = min_distance.min(d);
+        while i < 360 && is_clear(cloud.distance_mm(i), OBSTACLE_THRESHOLD_MM) {
+            if let Some(distance_mm) = cloud.distance_mm(i) {
+                min_distance_mm = Some(min_distance_mm.map_or(distance_mm, |min| min.min(distance_mm)));
             }
             i += 1;
         }
@@ -130,11 +132,7 @@ pub fn analyze_gaps(cloud: &Cloud, remaining_target_cm: f32) -> Option<GapDecisi
         let _ = gaps.push(Gap {
             start_deg: start,
             end_deg: end,
-            min_distance_cm: if (min_distance - f32::MAX).abs() < f32::EPSILON {
-                f32::MAX
-            } else {
-                min_distance
-            },
+            min_distance_mm,
         });
     }
 
@@ -147,7 +145,10 @@ pub fn analyze_gaps(cloud: &Cloud, remaining_target_cm: f32) -> Option<GapDecisi
             // Remove last, extend first to wrap around.
             if let Some(last) = gaps.pop() {
                 gaps[0].start_deg = last.start_deg;
-                gaps[0].min_distance_cm = gaps[0].min_distance_cm.min(last.min_distance_cm);
+                gaps[0].min_distance_mm = match (gaps[0].min_distance_mm, last.min_distance_mm) {
+                    (Some(first), Some(last)) => Some(first.min(last)),
+                    (first, last) => first.or(last),
+                };
             }
         }
     }
@@ -196,13 +197,16 @@ pub fn analyze_gaps(cloud: &Cloud, remaining_target_cm: f32) -> Option<GapDecisi
         (360.0 - center, true) // Turn CW (right)
     };
 
-    // Cap drive distance at the constriction depth minus a safety margin.
-    let available = if (gap.min_distance_cm - f32::MAX).abs() < f32::EPSILON {
-        DEFAULT_LEG_DISTANCE_CM
-    } else {
-        (gap.min_distance_cm - SAFETY_MARGIN_CM).max(0.0)
-    };
-    let drive_distance_cm = available.min(DEFAULT_LEG_DISTANCE_CM).min(remaining_target_cm).max(0.0);
+    // Cap drive distance at the constriction depth minus a safety margin. The
+    // decision and the drive API stay in centimetres; the cloud's millimetres
+    // become centimetres at this one seam.
+    let available_cm = gap.min_distance_mm.map_or(DEFAULT_LEG_DISTANCE_CM, |distance_mm| {
+        (f32::from(distance_mm) / MM_PER_CM - SAFETY_MARGIN_CM).max(0.0)
+    });
+    let drive_distance_cm = available_cm
+        .min(DEFAULT_LEG_DISTANCE_CM)
+        .min(remaining_target_cm)
+        .max(0.0);
 
     Some(GapDecision {
         gap_center_deg: center,

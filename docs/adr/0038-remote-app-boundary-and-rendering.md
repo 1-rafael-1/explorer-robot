@@ -52,11 +52,12 @@ own that, and click-to-drive always validates against the live scan.
 
 *The JSON boundary.*
 
-One WebSocket, text frames, one JSON object per frame. The schema is additive and versioned: unknown
-message types, stream names, event names and extra fields are ignored; no field is removed or
-repurposed. The app dedupes streams by `(name, seq)`, where `seq` is the daemon's monotonic
-per-stream sequence (ADR-0039), and events by `(boot_id, seq)`. The app never parses the binary
-wire.
+One WebSocket, text frames, one JSON object per frame. The schema is additive by default and
+versioned: unknown message types, stream names, event names and extra fields are ignored. A
+breaking field change replaces the field and bumps the protocol version (`hello.protocol`); no
+historic alias or dual field is kept (ADR-0071). The app dedupes streams by `(name, seq)`,
+where `seq` is the daemon's monotonic per-stream sequence (ADR-0039), and events by
+`(boot_id, seq)`. The app never parses the binary wire.
 
 Message envelope: every message has a string `type`. The named messages are:
 
@@ -73,7 +74,8 @@ Message envelope: every message has a string `type`. The named messages are:
 | `auth` | app -> daemon | LAN app-WebSocket gate; the pairing code, sent before any other message when `hello.auth_required` |
 | `heartbeat` | app -> daemon | app liveness (ticket 15's app-frozen rule) |
 
-*Units and conventions.* Distances are integer centimetres; angles are degrees, counter-clockwise
+*Units and conventions.* Distances are integer centimetres apart from the `lidar` stream's
+`ranges_mm`, which is integer millimetres (ADR-0071); angles are degrees, counter-clockwise
 positive, with shortest deltas in `[-180, 180]`; `x` is forward, `y` is left and yaw is CCW (the
 World Frame). Track speeds are `-100..100`; voltages are millivolts; an unknown value is `null`,
 never a sentinel. `ts` is the daemon's receive time in epoch milliseconds; the app derives age, so
@@ -90,7 +92,7 @@ flips the sign.** The app never sees the wire convention: a positive `angle_deg`
 | `motion` | `{left, right}` |
 | `activity` | `{id, stage, percent, detail}`; `stage` is running / complete / failed |
 | `perception` | `{obstacle, floor_drop, floor_drop_front, floor_drop_rear}`; the per-sensor fields are `null` when the robot reports only the aggregate (ADR-0051) |
-| `lidar` | `{ranges_cm, first_deg, step_deg, clockwise}`; 360 entries, `null` = no return, slot 0 ahead and clockwise |
+| `lidar` | `{ranges_mm, first_deg, step_deg, clockwise}`; 360 entries, integer millimetres, `null` = no return, slot 0 ahead and clockwise |
 | `calibration` | `{motor, imu, mag, distance}`; loaded / missing / unknown |
 | `pose` (reserved) | `{x_cm, y_cm, yaw_deg, confidence}`; absent in v1 |
 
@@ -272,3 +274,11 @@ The *Click-to-drive* policy above is superseded by
 are withdrawn; the app commits to a Target Point, the live scan is display-only, and the robot's
 drive protection owns motion safety. Stop is context-sensitive. The JSON boundary, the world-frame
 renderer, the two-tap preview, the two-claim sequence and the no-map rule still stand.
+
+**Amendment (2026-12-31, ADR-0071).** `lidar.ranges_cm` is replaced by `lidar.ranges_mm`
+(integer millimetres, `null` = no return) and `hello.protocol` bumps from 1 to 2. This
+amends the additive-only rule above: additive by default, but a breaking field change
+replaces the field and bumps the protocol version, with no historic alias. The app's scan
+data path carries millimetres; its world geometry stays in centimetres with fractional-cm
+conversion at the geometry seam, and the touch UI adapter converts to its neutral cm
+radar.

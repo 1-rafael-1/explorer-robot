@@ -36,6 +36,13 @@ fn must_ok<T, E: std::fmt::Debug>(result: Result<T, E>, what: &str) -> T {
     }
 }
 
+/// The Beacon's Link major follows `link-protocol`'s `PROTOCOL_MAJOR` (3.0.0).
+#[test]
+fn the_beacon_major_tracks_the_link_protocol_major() {
+    assert_eq!(beacon::LINK_MAJOR, link_protocol::PROTOCOL_MAJOR);
+    assert_eq!(beacon::LINK_MAJOR, 3);
+}
+
 /// The datagram pins ADR-0037's layout: magic, major, device id, name, port, flags.
 #[test]
 fn the_beacon_pins_the_adr_wire_layout() {

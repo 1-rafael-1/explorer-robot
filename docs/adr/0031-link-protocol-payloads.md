@@ -63,7 +63,7 @@ pending snapshot; a newer sample replaces it.
 | `0x0002` | `MOTION` | `left i8`, `right i8` | 10 Hz moving, 1 Hz idle |
 | `0x0003` | `ACTIVITY` | `procedure_id u16`, `stage u8`, `percent u8` (`0xFF` none), `detail_len u8`, `detail` UTF-8 ≤32 B | on change + 1 Hz |
 | `0x0004` | `PERCEPTION` | `flags u8` — bit 0 obstacle, bit 1 floor drop (either sensor), bit 2 front floor drop, bit 3 rear floor drop; bits 4–7 reserved (ADR-0051) | 10 Hz |
-| `0x0005` | `LIDAR_CLOUD` | `slots [u16; 360]` cm, `0xFFFF` = no return | 10 Hz |
+| `0x0005` | `LIDAR_CLOUD` | `slots [u16; 360]` mm, `0xFFFF` = no return (valid 0..=65,534, including 0) | 10 Hz |
 | `0x0006` | `CALIBRATION` | `motor u8`, `imu u8`, `mag u8`, `distance u8` — 0 unknown, 1 loaded, 2 missing; the retired `imu` and `mag` bytes both carry the DMP calibration status (ADR-0045) | on change + 5 s |
 | `0x0010` | `POSE` | reserved | 20 Hz once odometry lands |
 | `0x0011` | `POSE_TRAIL` | reserved | — |
@@ -72,10 +72,16 @@ pending snapshot; a newer sample replaces it.
 | `0x0014` | `LOG` | `dropped u16` little-endian, zero or more (`len u16`, `len` opaque defmt frame bytes); payload ≤1024 B (ADR-0070) | baseline 0; 10 Hz when a Log Capture requests it |
 
 `ACTIVITY` encodes `procedure_id` 0 = idle, 1 = boot, `2..` = a startable Procedure; `stage`
-0 = running, 1 = complete, 2 = failed. `LIDAR_CLOUD` is the crate's 360-slot grid quantised to
-whole centimetres, slot 0 dead ahead and clockwise; the cloud's `u64` sequence is not sent
-because the stream `seq` already exposes coalescing. `0x0007–0x000F` stay free for future core
+0 = running, 1 = complete, 2 = failed. `LIDAR_CLOUD` is the crate's 360-slot grid in whole
+millimetres, slot 0 dead ahead and clockwise; the cloud's `u64` sequence is not sent because
+the stream `seq` already exposes coalescing. `0x0007–0x000F` stay free for future core
 streams.
+
+**Amendment (2026-12-31, ADR-0071).** `LIDAR_CLOUD` payload semantics change from whole
+centimetres to whole millimetres; the id, 720-byte layout and `0xFFFF` no-return sentinel are
+unchanged. The major moves to 3 (`link-protocol` 3.0.0, `PROTOCOL_MAJOR = 3`,
+`PROTOCOL_MINOR = 0`). Valid wire distances are 0..=65,534 mm, including 0; `0xFFFF` is
+no return. No new stream id, staging-budget change or compatibility shim.
 
 *Events (robot → PC, reliable, rare).* All are ACKed, live in the 8-entry ring from ADR-0030,
 and carry the firmware's operator-facing reason where one exists (UTF-8, ≤32 B).

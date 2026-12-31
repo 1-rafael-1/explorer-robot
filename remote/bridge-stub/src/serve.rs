@@ -27,8 +27,8 @@ use link_protocol::{
         command::{AckPayload, CatalogueEntry, GetCatalogue, StatusSnapshot, encode_catalogue_page},
         event::EVENT_PAYLOAD_MAX,
         stream::{
-            Activity, ActivityStage, Calibration, CalibrationStatus, LIDAR_SLOTS, LidarCloud, Log, Motion, Perception,
-            Power, encode_log_batch,
+            Activity, ActivityStage, Calibration, CalibrationStatus, LIDAR_SLOTS, LidarCloud, LidarRange, Log, Motion,
+            Perception, Power, encode_log_batch,
         },
     },
 };
@@ -586,9 +586,13 @@ fn sample_for(stream: Stream, seq: u16) -> StreamSample<'static> {
             detail: "",
         }),
         Stream::Perception => StreamSample::Perception(Perception::from_bits(u8::try_from(seq % 4).unwrap_or(0))),
-        Stream::LidarCloud => StreamSample::LidarCloud(LidarCloud {
-            slots: [LidarCloud::NO_RETURN; LIDAR_SLOTS],
-        }),
+        Stream::LidarCloud => {
+            // Slot 0 is a real 0 mm return; the rest are no-return slots, so the
+            // wire carries both 0 and the 0xFFFF sentinel.
+            let mut slots = [None; LIDAR_SLOTS];
+            slots[0] = Some(LidarRange::from_mm(0));
+            StreamSample::LidarCloud(LidarCloud { slots })
+        }
         Stream::Calibration => StreamSample::Calibration(Calibration {
             motor: CalibrationStatus::Loaded,
             imu: CalibrationStatus::Loaded,

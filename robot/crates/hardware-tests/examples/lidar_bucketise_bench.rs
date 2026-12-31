@@ -225,13 +225,10 @@ fn diff_reductions(before: &Reduction<SLOTS>, after: &Reduction<SLOTS>) -> RawDi
     diff
 }
 
-/// Count the Cloud slots whose distance (or no-return) differs, comparing by
-/// bit pattern so equal `f32` values are compared exactly.
+/// Count the Cloud slots whose millimetre distance (or no-return) differs.
 fn count_slot_mismatches(old: &Cloud, new: &Cloud) -> u32 {
-    old.slots()
-        .iter()
-        .zip(new.slots().iter())
-        .filter(|(old, new)| (**old).map(f32::to_bits) != (**new).map(f32::to_bits))
+    (0..SLOTS)
+        .filter(|&slot| old.distance_mm(slot) != new.distance_mm(slot))
         .count() as u32
 }
 

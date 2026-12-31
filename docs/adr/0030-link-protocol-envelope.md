@@ -203,3 +203,9 @@ envelope skeleton, classes and major unchanged. `LinkCore`'s latest-wins stream 
 2 KiB, lifting the robot's protocol buffers from roughly 3.6 KB to roughly 4.6 KB (ADR-0033).
 `LOG` has a zero baseline rate, so a robot without a Log Capture request keeps its existing
 traffic; when requested at 10 Hz × 1 KiB it adds up to ~10.2 KB/s on the link.
+
+**Amendment (2026-12-31, ADR-0071).** `LIDAR_CLOUD` (`0x0005`) changes payload semantics from
+whole centimetres to whole millimetres. This is a payload-semantics change, so the major moves
+to 3: `link-protocol` `2.4.0 → 3.0.0`, `PROTOCOL_MAJOR = 3`, `PROTOCOL_MINOR = 0`. The frozen
+12-byte envelope skeleton, classes and delivery rules are unchanged; old builds are
+incompatible and all components are reflashed together.

@@ -1,17 +1,19 @@
 //! The App Boundary's JSON schema (ADR-0038, ADR-0039).
 //!
-//! One WebSocket, text frames, one JSON object per frame. The schema is additive and versioned:
-//! unknown message types, stream names, event names and extra fields are ignored, no field is
-//! removed or repurposed, and the version lives in `hello.protocol`, never in the path. Distances
-//! are integer centimetres, angles are degrees counter-clockwise positive, an unknown value is
-//! `null` never a sentinel, and `ts` is the daemon's receive time in epoch milliseconds.
+//! One WebSocket, text frames, one JSON object per frame. The schema is additive by default and
+//! versioned: unknown message types, stream names, event names and extra fields are ignored, and
+//! the version lives in `hello.protocol`, never in the path. A breaking field change replaces the
+//! field and bumps `hello.protocol`, with no historic alias (ADR-0071). Distances are integer
+//! centimetres apart from the `lidar` stream's `ranges_mm`, which is integer millimetres; angles
+//! are degrees counter-clockwise positive, an unknown value is `null` never a sentinel, and `ts`
+//! is the daemon's receive time in epoch milliseconds.
 //!
 //! The relay and the app adapter speak these types; the app itself never sees the binary wire.
 
 use serde::{Deserialize, Serialize};
 
 /// The App Boundary protocol version (ADR-0038).
-pub const PROTOCOL: u8 = 1;
+pub const PROTOCOL: u8 = 2;
 
 /// The stable service name in the server's `hello`; it names no process (ADR-0039).
 pub const SERVICE_NAME: &str = "explorer-remote";
@@ -347,8 +349,8 @@ pub enum StreamValue {
     },
     /// `lidar`: the 360-slot range grid, slot 0 ahead and clockwise.
     Lidar {
-        /// The ranges in centimetres; `null` is no return.
-        ranges_cm: Vec<Option<u16>>,
+        /// The ranges in integer millimetres; `null` is no return.
+        ranges_mm: Vec<Option<u16>>,
         /// The first slot's angle; v1 is always `0`.
         first_deg: u8,
         /// The angular step between slots; v1 is always `1`.

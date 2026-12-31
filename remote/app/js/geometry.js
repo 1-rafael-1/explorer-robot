@@ -1,8 +1,11 @@
 // Pure world-frame geometry: bearings, distances, the camera transform and the
 // robot footprint. No DOM, no clock, so the headless suite can test it directly.
 //
-// Conventions (ADR-0038): distances are centimetres, +x is forward, +y is left,
-// yaw is counter-clockwise positive. A LiDAR slot `i` is `i` degrees clockwise
+// Conventions (ADR-0038, ADR-0071): world distances are centimetres, +x is
+// forward, +y is left, yaw is counter-clockwise positive. The `lidar` stream's
+// `ranges_mm` are whole millimetres, converted to fractional centimetres once
+// at the `buildScan` seam so the world maths and thresholds stay centimetres
+// without quantising 1 mm detail. A LiDAR slot `i` is `i` degrees clockwise
 // from the heading (slot 0 ahead); `first_deg`, `step_deg` and `clockwise` are
 // honoured even though v1 always sends 0/1/true.
 
@@ -169,7 +172,7 @@ export function poseAt(poses, ts) {
 }
 
 /**
- * Projects one slot and range into the World Frame.
+ * Projects one slot and fractional-centimetre range into the World Frame.
  *
  * The one place the slot convention becomes a world point, shared by the scan
  * and the Occlusion Shadow contour so the two cannot drift apart.
@@ -201,9 +204,13 @@ function scanPoint(pose, firstDeg, stepDeg, clockwise, slot, range) {
  * greater of `OCCLUSION_EDGE_MIN_CM` and `OCCLUSION_EDGE_RATIO` of the nearer
  * return. The chord between those returns is not a measured surface, so the
  * renderer dots it and never draws it as a solid return.
+ *
+ * `value.ranges_mm` is integer millimetres with `null` for No Return; it is
+ * converted to fractional centimetres here, at the geometry seam, so every
+ * point and threshold below is in centimetres with 1 mm precision preserved.
  */
 export function buildScan(pose, value) {
-  const ranges = value?.ranges_cm ?? [];
+  const ranges = (value?.ranges_mm ?? []).map((range) => (range == null ? null : range / 10));
   const count = ranges.length;
   if (count === 0) return { points: [], seen: [], edges: [], notches: [] };
 

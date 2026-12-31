@@ -19,10 +19,12 @@
 //!
 //! # Unit and sign conversion
 //!
-//! The wire's distances are already centimetres. Angles are the one place the sign flips: the
-//! wire's `ROTATE_BY` and `ROTATE_COMPLETED` are clockwise, while the App Boundary is
-//! counter-clockwise positive, so every degree value is negated once at this boundary (ADR-0038,
-//! ADR-0039). Unknown wire values become `null`, never a sentinel.
+//! The wire's `LIDAR_CLOUD` distances are whole millimetres and the App Boundary publishes them
+//! unchanged as `ranges_mm` (ADR-0071); the wire codec already maps the `0xFFFF` sentinel to
+//! `None`, which becomes JSON `null`. Angles are the sign flip: the wire's `ROTATE_BY` and
+//! `ROTATE_COMPLETED` are clockwise, while the App Boundary is counter-clockwise positive, so
+//! every degree value is negated once at this boundary (ADR-0038, ADR-0039). Unknown wire values
+//! become `null`, never a sentinel.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -501,12 +503,15 @@ impl Relay {
     }
 
     /// Records a `LIDAR_CLOUD` sample and returns its daemon-sequenced stream entry.
+    ///
+    /// The wire codec maps `0xFFFF` to `None`, so `None` becomes JSON `null` and every
+    /// `0..=65,534` millimetre value, including 0, passes through unchanged as `ranges_mm` (ADR-0071).
     pub fn on_lidar(&mut self, lidar: &LidarCloud, now_ms: u64) -> StreamEntry {
         let value = StreamValue::Lidar {
-            ranges_cm: lidar
+            ranges_mm: lidar
                 .slots
                 .iter()
-                .map(|slot| unknown_sentinel(*slot, LidarCloud::NO_RETURN))
+                .map(|slot| slot.as_ref().map(|range| range.mm()))
                 .collect(),
             first_deg: 0,
             step_deg: 1,

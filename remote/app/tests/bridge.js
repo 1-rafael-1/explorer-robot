@@ -34,7 +34,7 @@ function bridgeMessage(overrides = {}) {
 function snapshot(overrides = {}) {
   return {
     type: 'snapshot',
-    protocol: 1,
+    protocol: 2,
     boot_id: null,
     ts: NOW,
     streams: [],
@@ -70,7 +70,7 @@ test('a robot Boot Id change clears robot state but keeps the bridge status', ()
   let state = apply(initialState(), snapshot({ boot_id: 1, bridge: bridgeMessage() }));
   state = apply(state, {
     type: 'snapshot',
-    protocol: 1,
+    protocol: 2,
     boot_id: 1,
     ts: NOW + 10,
     streams: [{ name: 'pose', seq: 1, ts: NOW + 10, v: { x_cm: 10, y_cm: 20, yaw_deg: 0 } }],

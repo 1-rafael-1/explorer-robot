@@ -9,8 +9,8 @@ use link_protocol::{
     decode_stream, encode_stream,
     ids::{ProcedureId, Stream},
     payload::stream::{
-        Activity, ActivityStage, Calibration, CalibrationStatus, LOG_RECORD_MAX, LidarCloud, Log, Motion, Perception,
-        Power, encode_log_batch,
+        Activity, ActivityStage, Calibration, CalibrationStatus, LOG_RECORD_MAX, LidarCloud, LidarRange, Log, Motion,
+        Perception, Power, encode_log_batch,
     },
 };
 
@@ -197,13 +197,19 @@ fn perception_round_trips_and_masks_reserved_bits() {
     assert!(decoded.contains(Perception::FLOOR_DROP_REAR), "rear floor drop is set");
 }
 
-/// `LIDAR_CLOUD` round-trips all 360 slots, including the no-return sentinel.
+/// `LIDAR_CLOUD` round-trips all 360 slots in millimetres, with 0 and 65,534 valid and
+/// `None` mapped to the wire's `0xFFFF` no-return sentinel.
 #[test]
 fn lidar_cloud_round_trips_360_slots() {
-    let mut slots = [7u16; 360];
-    slots[0] = 0;
-    slots[179] = 0xFFFF;
-    slots[359] = 12_345;
+    let mut slots = [None; 360];
+    for (slot, out) in slots.iter_mut().enumerate() {
+        let mm = u16::try_from(slot * 181).unwrap_or(0);
+        *out = Some(LidarRange::from_mm(mm));
+    }
+    slots[0] = Some(LidarRange::from_mm(0));
+    slots[1] = Some(LidarRange::from_mm(LidarRange::MAX_MM));
+    slots[179] = None;
+    slots[359] = Some(LidarRange::from_mm(12_345));
     let cloud = LidarCloud { slots };
     assert_round_trip(&StreamSample::LidarCloud(cloud));
 
@@ -212,11 +218,44 @@ fn lidar_cloud_round_trips_360_slots() {
         return;
     };
     assert_eq!(written, 720, "the cloud payload is 720 bytes");
+    assert_eq!(&buffer[0..2], &[0x00, 0x00], "0 mm is a valid return");
+    assert_eq!(&buffer[2..4], &[0xFE, 0xFF], "65,534 mm is little-endian");
     assert_eq!(
         &buffer[179 * 2..179 * 2 + 2],
         &[0xFF, 0xFF],
         "no return must be little-endian 0xFFFF"
     );
+    assert_eq!(
+        &buffer[359 * 2..359 * 2 + 2],
+        &12_345u16.to_le_bytes(),
+        "a millimetre range is written little-endian"
+    );
+}
+
+/// Decoding maps the wire's `0xFFFF` to no return and 0 to a valid 0 mm return.
+#[test]
+fn lidar_cloud_decode_maps_sentinel_and_zero() {
+    let mut bytes = [0u8; LidarCloud::ENCODED_LEN];
+    for chunk in bytes.as_chunks_mut::<2>().0 {
+        *chunk = [0xFF, 0xFF];
+    }
+    bytes[0..2].copy_from_slice(&0u16.to_le_bytes());
+    bytes[2..4].copy_from_slice(&65_534u16.to_le_bytes());
+    bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
+
+    let Ok(cloud) = LidarCloud::decode(&bytes) else {
+        return;
+    };
+    assert_eq!(cloud.slots[0], Some(LidarRange::from_mm(0)));
+    assert_eq!(cloud.slots[0].map(LidarRange::mm), Some(0), "0 mm is a valid return");
+    assert_eq!(
+        cloud.slots[1].map(LidarRange::mm),
+        Some(65_534),
+        "65,534 mm is the maximum valid return"
+    );
+    assert_eq!(cloud.slots[2], Some(LidarRange::from_mm(1)));
+    assert_eq!(cloud.slots[3], None, "0xFFFF is no return");
+    assert_eq!(cloud.slots[359], None, "0xFFFF is no return");
 }
 
 /// `CALIBRATION` maps all three statuses and rejects an unassigned byte.
@@ -402,7 +441,7 @@ fn encoding_enforces_the_output_buffer() {
     );
 
     let mut short_cloud = [0u8; LidarCloud::ENCODED_LEN - 1];
-    let cloud = LidarCloud { slots: [0; 360] };
+    let cloud = LidarCloud { slots: [None; 360] };
     assert_eq!(
         cloud.encode_into(&mut short_cloud),
         Err(EncodeError::BufferTooSmall),

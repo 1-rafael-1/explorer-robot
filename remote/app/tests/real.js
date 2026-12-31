@@ -98,7 +98,7 @@ test('the Relay discovers the Bridge, opens the Session and sends the snapshot',
     'the Relay to open the Session',
   );
   assertEqual(state.link, 'open', 'the app socket is open');
-  assertEqual(state.protocol, 1, 'the hello carries the App Boundary version');
+  assertEqual(state.protocol, 2, 'the hello carries the App Boundary version');
   assertEqual(state.server?.name, 'explorer-remote', 'the hello names the Relay');
   assertEqual(state.connection.robot, 'Explorer-STUB', 'the Relay names the discovered robot');
   assertEqual(state.bootId, 1, 'the Bridge Stub reports Boot Id 1');

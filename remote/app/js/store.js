@@ -237,14 +237,14 @@ export function perceptionView(state) {
   };
 }
 
-/** Returns the latest LiDAR sample, or an all-unknown view when it is absent. */
+/** Returns the latest LiDAR sample in millimetres, or an all-unknown view when absent. */
 export function lidarView(state) {
   const entry = state.streams.lidar;
   if (!entry?.v) {
     return {
       present: false,
       ts: null,
-      ranges_cm: null,
+      ranges_mm: null,
       first_deg: null,
       step_deg: null,
       clockwise: null,
@@ -253,7 +253,7 @@ export function lidarView(state) {
   return {
     present: true,
     ts: entry.ts ?? null,
-    ranges_cm: entry.v.ranges_cm ?? null,
+    ranges_mm: entry.v.ranges_mm ?? null,
     first_deg: entry.v.first_deg ?? null,
     step_deg: entry.v.step_deg ?? null,
     clockwise: entry.v.clockwise ?? null,

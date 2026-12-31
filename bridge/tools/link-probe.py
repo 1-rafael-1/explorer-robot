@@ -35,9 +35,9 @@ Bridge's status line, where ``tcp_rx``, ``uart_tx``, ``uart_rx`` and ``good`` mu
 
 The frame envelope is ADR-0030: magic ``0xA5 0x5A``, a twelve-byte header and the
 ``CRC-16/CCITT-FALSE`` of header bytes 0..10 plus the payload. The probe speaks the current
-envelope, major 2 (``PROTOCOL_MAJOR``): a major-1 ``HELLO`` is answered ``VERSION_MISMATCH`` and
-leaves the robot streaming only its baseline. The probe deliberately does not acknowledge events;
-the daemon does that, and the ticket-04 probe only observes.
+envelope, major 3 (``PROTOCOL_MAJOR``): an old-major ``HELLO`` is answered ``VERSION_MISMATCH``
+and leaves the robot streaming only its baseline. The probe deliberately does not acknowledge
+events; the daemon does that, and the ticket-04 probe only observes.
 """
 
 from __future__ import annotations
@@ -57,8 +57,8 @@ HEADER_LEN: Final = 12
 
 # The envelope the probe speaks. A major mismatch is answered ``VERSION_MISMATCH`` and leaves
 # the robot streaming only its baseline, so this must track ``link-protocol``'s constants.
-PROTOCOL_MAJOR: Final = 2
-PROTOCOL_MINOR: Final = 3
+PROTOCOL_MAJOR: Final = 3
+PROTOCOL_MINOR: Final = 0
 
 CLASS_STREAM: Final = 0
 CLASS_COMMAND: Final = 1

@@ -1,7 +1,8 @@
-//! The unit and sign conversion table (ADR-0039).
+//! The unit and sign conversion table (ADR-0039, ADR-0071).
 //!
-//! Distances stay centimetres, angles flip from the wire's clockwise convention to the App
-//! Boundary's counter-clockwise convention, and every unknown sentinel becomes `null`.
+//! `LiDAR` ranges pass through the App Boundary in millimetres; the other distances stay
+//! centimetres. Angles flip from the wire's clockwise convention to the App Boundary's
+//! counter-clockwise convention, and every unknown sentinel becomes `null`.
 
 mod support;
 
@@ -173,18 +174,21 @@ fn perception_bits_become_booleans() {
     );
 }
 
-/// A `LIDAR_CLOUD` keeps 360 slots, maps `0xFFFF` to `null` and reports clockwise geometry.
+/// A `LIDAR_CLOUD` keeps 360 slots, maps no return to `null`, keeps 0 as a return, and
+/// preserves every millimetre value with the clockwise geometry.
 #[test]
 fn lidar_geometry_and_nulls() {
     let mut relay = Relay::new();
     let entry = relay.on_lidar(&lidar(), 10);
-    let mut expected = vec![Some(100); 360];
+    let mut expected = vec![Some(1_000); 360];
     expected[0] = None;
-    expected[1] = Some(42);
+    expected[1] = Some(420);
+    expected[2] = Some(0);
+    expected[3] = Some(65_534);
     assert_eq!(
         entry.v,
         StreamValue::Lidar {
-            ranges_cm: expected,
+            ranges_mm: expected,
             first_deg: 0,
             step_deg: 1,
             clockwise: true,

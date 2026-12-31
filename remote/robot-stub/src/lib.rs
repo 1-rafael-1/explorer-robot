@@ -29,7 +29,10 @@ use link_protocol::{
     payload::{
         control::BridgeControlReply,
         event::{DriveDistanceCompleted, RotateCompleted},
-        stream::{Activity, ActivityStage, Calibration, CalibrationStatus, LidarCloud, Motion, Perception, Power},
+        stream::{
+            Activity, ActivityStage, Calibration, CalibrationStatus, LIDAR_SLOTS, LidarCloud, LidarRange, Motion,
+            Perception, Power,
+        },
     },
 };
 pub use transport::{Duplex, Transport, duplex};
@@ -719,13 +722,17 @@ fn calibration_at(tick: u32, offset: u32) -> CalibrationStatus {
     CalibrationStatus::ALL[usize::from(u8::try_from((tick + offset) % 3).unwrap_or(0))]
 }
 
-/// Builds the 360-slot range grid, varying with `tick` so the worst-case sample is always due.
+/// Builds the 360-slot millimetre range grid, varying with `tick` so the worst-case sample is
+/// always due. Slot 0 is a real 0 mm return and the last slot is a no-return slot, so both the
+/// 0 mm value and the `0xFFFF` wire sentinel are exercised.
 fn cloud(tick: u32) -> LidarCloud {
-    let mut slots = [LidarCloud::NO_RETURN; 360];
+    let mut slots = [None; LIDAR_SLOTS];
     let drift = usize::try_from(tick % 100).unwrap_or(0);
     for (index, slot) in slots.iter_mut().enumerate() {
-        let value = 200 + (index + drift) % 100;
-        *slot = u16::try_from(value).unwrap_or(LidarCloud::NO_RETURN);
+        let value = 1_000 + (index + drift) % 1_000;
+        *slot = Some(LidarRange::from_mm(u16::try_from(value).unwrap_or(0)));
     }
+    slots[0] = Some(LidarRange::from_mm(0));
+    slots[LIDAR_SLOTS - 1] = None;
     LidarCloud { slots }
 }

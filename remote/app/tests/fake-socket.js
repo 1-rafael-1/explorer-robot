@@ -80,7 +80,7 @@ export function createMemoryStorage(initial = null) {
 }
 
 /** Builds a server `hello` frame. */
-export function hello({ authRequired = false, protocol = 1 } = {}) {
+export function hello({ authRequired = false, protocol = 2 } = {}) {
   return {
     type: 'hello',
     protocol,
@@ -92,5 +92,5 @@ export function hello({ authRequired = false, protocol = 1 } = {}) {
 
 /** The client `hello` frame. */
 export function clientHello() {
-  return { type: 'hello', protocol: 1 };
+  return { type: 'hello', protocol: 2 };
 }

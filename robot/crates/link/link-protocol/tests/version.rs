@@ -18,10 +18,10 @@ fn crate_minor_mirrors_the_wire_minor() {
     );
 }
 
-/// The additive `LOG` stream (`0x0014`) moves the crate to 2.4.0 (ADR-0070).
+/// The millimetre `LIDAR_CLOUD` payload moves the crate to 3.0.0 (ADR-0071).
 #[test]
-fn crate_version_is_two_four_zero() {
-    assert_eq!(env!("CARGO_PKG_VERSION"), "2.4.0");
-    assert_eq!(link_protocol::PROTOCOL_MAJOR, 2);
-    assert_eq!(link_protocol::PROTOCOL_MINOR, 4);
+fn crate_version_is_three_zero_zero() {
+    assert_eq!(env!("CARGO_PKG_VERSION"), "3.0.0");
+    assert_eq!(link_protocol::PROTOCOL_MAJOR, 3);
+    assert_eq!(link_protocol::PROTOCOL_MINOR, 0);
 }
