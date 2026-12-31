@@ -18,133 +18,176 @@ use embedded_graphics::{
     pixelcolor::Rgb565,
 };
 
-/// Index of [`BG`] in [`PALETTE`].
-pub const BG_INDEX: usize = 0;
+/// Raw RGB565 channel values for a palette colour.
+type Rgb = (u8, u8, u8);
 
-/// Index of [`BUTTON_BG`] in [`PALETTE`].
-pub const BUTTON_BG_INDEX: usize = 1;
+/// Assemble the sixteen palette slots from the named colours.
+///
+/// Named colours fill their declared slots; every other slot repeats index 0
+/// ([`BG`]), the background and unknown-colour fallback.
+const fn palette_channels(named: &[(usize, Rgb)]) -> [Rgb; 16] {
+    let mut channels = [(0, 0, 0); 16];
+    let mut occupied = [false; 16];
+    let mut i = 0;
+    while i < named.len() {
+        let slot = named[i].0;
+        assert!(slot < 16, "palette slot out of range");
+        channels[slot] = named[i].1;
+        occupied[slot] = true;
+        i += 1;
+    }
 
-/// Index of [`BUTTON_BORDER`] in [`PALETTE`].
-pub const BUTTON_BORDER_INDEX: usize = 2;
-
-/// Index of [`TEXT`] in [`PALETTE`].
-pub const TEXT_INDEX: usize = 3;
-
-/// Index of [`MUTED`] in [`PALETTE`].
-pub const MUTED_INDEX: usize = 4;
-
-/// Index of [`ACCENT`] in [`PALETTE`].
-pub const ACCENT_INDEX: usize = 5;
-
-/// Index of [`RADAR_RING`] in [`PALETTE`].
-pub const RADAR_RING_INDEX: usize = 6;
-
-/// Index of [`RADAR_RETURN`] in [`PALETTE`].
-pub const RADAR_RETURN_INDEX: usize = 7;
-
-/// The RGB channels of the eight named colours, in palette order.
-const NAMED_RGB: [(u8, u8, u8); 8] = [
-    (2, 4, 6),
-    (8, 12, 16),
-    (18, 24, 30),
-    (30, 60, 30),
-    (14, 28, 14),
-    (3, 40, 31),
-    (31, 63, 31),
-    (21, 63, 6),
-];
-
-/// Build a palette colour from its RGB channels.
-const fn rgb((r, g, b): (u8, u8, u8)) -> Rgb565 {
-    Rgb565::new(r, g, b)
+    let bg = channels[0];
+    let mut slot = 0;
+    while slot < 16 {
+        if !occupied[slot] {
+            channels[slot] = bg;
+        }
+        slot += 1;
+    }
+    channels
 }
 
-/// Background colour stored at index 0 and repeated in the placeholder slots.
-const BG_COLOR: Rgb565 = rgb(NAMED_RGB[BG_INDEX]);
-
-/// The sixteen-entry panel palette.
-///
-/// Indices 0–7 hold the UI's named colours in the order above; indices 8–15
-/// are placeholders reserved for future colours, initialised to [`BG`].
-///
-/// The Display stores these as 4-bit palette indices, so the table is limited
-/// to 16 colours. See the module documentation for the 8-bit indexed and
-/// RGB565 fallbacks.
-pub const PALETTE: [Rgb565; 16] = [
-    BG_COLOR,
-    rgb(NAMED_RGB[BUTTON_BG_INDEX]),
-    rgb(NAMED_RGB[BUTTON_BORDER_INDEX]),
-    rgb(NAMED_RGB[TEXT_INDEX]),
-    rgb(NAMED_RGB[MUTED_INDEX]),
-    rgb(NAMED_RGB[ACCENT_INDEX]),
-    rgb(NAMED_RGB[RADAR_RING_INDEX]),
-    rgb(NAMED_RGB[RADAR_RETURN_INDEX]),
-    BG_COLOR,
-    BG_COLOR,
-    BG_COLOR,
-    BG_COLOR,
-    BG_COLOR,
-    BG_COLOR,
-    BG_COLOR,
-    BG_COLOR,
-];
-
-/// The indices of the eight named colours, in palette order.
-const NAMED_INDICES: [usize; 8] = [
-    BG_INDEX,
-    BUTTON_BG_INDEX,
-    BUTTON_BORDER_INDEX,
-    TEXT_INDEX,
-    MUTED_INDEX,
-    ACCENT_INDEX,
-    RADAR_RING_INDEX,
-    RADAR_RETURN_INDEX,
-];
-
-const _: () = {
+/// Convert palette channels into RGB565 colours.
+const fn palette_colours(channels: [Rgb; 16]) -> [Rgb565; 16] {
+    let mut palette = [Rgb565::new(0, 0, 0); 16];
     let mut i = 0;
-    while i < NAMED_INDICES.len() {
-        assert!(NAMED_INDICES[i] < PALETTE.len());
+    while i < 16 {
+        let (r, g, b) = channels[i];
+        palette[i] = Rgb565::new(r, g, b);
+        i += 1;
+    }
+    palette
+}
 
+/// Define the Palette from one list of named colours.
+///
+/// Each entry declares the colour constant, its index constant, the palette
+/// slot it occupies, and its RGB565 channels. The named constants, their
+/// indices, the palette table and the placeholder slots all derive from this
+/// list.
+macro_rules! define_palette {
+    (
+        $(
+            $(#[$doc:meta])*
+            $color:ident : $index:ident = $slot:literal => ($r:expr, $g:expr, $b:expr);
+        )*
+    ) => {
+        $(
+            #[doc = concat!("Index of [`", stringify!($color), "`] in [`PALETTE`].")]
+            pub const $index: usize = $slot;
+
+            $(#[$doc])*
+            pub const $color: Rgb565 = PALETTE[$index];
+        )*
+
+        /// The named colours with their palette slots and channels.
+        const NAMED_COLOURS: &[(usize, Rgb)] = &[
+            $( ($index, ($r, $g, $b)) ),*
+        ];
+
+        /// The channels of every palette slot, with placeholders filled from
+        /// index 0.
+        const PALETTE_CHANNELS: [Rgb; 16] = palette_channels(NAMED_COLOURS);
+
+        /// The sixteen-entry panel palette.
+        ///
+        /// Named colours occupy their declared slots; the remaining slots are
+        /// placeholders reserved for future colours, initialised to index 0
+        /// ([`BG`]), the background and unknown-colour fallback.
+        ///
+        /// The Display stores these as 4-bit palette indices, so the table is
+        /// limited to 16 colours. See the module documentation for the 8-bit
+        /// indexed and RGB565 fallbacks.
+        pub const PALETTE: [Rgb565; 16] = palette_colours(PALETTE_CHANNELS);
+    };
+}
+
+define_palette! {
+    /// Screen background: a near-black blue-grey.
+    BG: BG_INDEX = 0 => (2, 4, 6);
+
+    /// Unpressed button fill: a dark slate that reads as a raised surface.
+    BUTTON_BG: BUTTON_BG_INDEX = 1 => (8, 12, 16);
+
+    /// Button outline: a subtle step up from [`BUTTON_BG`].
+    BUTTON_BORDER: BUTTON_BORDER_INDEX = 2 => (18, 24, 30);
+
+    /// Primary text (titles and labels): near-white.
+    TEXT: TEXT_INDEX = 3 => (30, 60, 30);
+
+    /// Muted chrome (the header divider and the scroll track): a mid grey,
+    /// dimmer than [`TEXT`].
+    MUTED: MUTED_INDEX = 4 => (14, 28, 14);
+
+    /// Accent used for the pressed/selected state: a saturated teal.
+    ACCENT: ACCENT_INDEX = 5 => (3, 40, 31);
+
+    /// Radar range-ring and crosshair colour.
+    RADAR_RING: RADAR_RING_INDEX = 6 => (31, 63, 31);
+
+    /// Radar mark colour for a valid return.
+    RADAR_RETURN: RADAR_RETURN_INDEX = 7 => (21, 63, 6);
+}
+
+// `Rgb565` has no const accessor to compare colours, so the assertions run on
+// `PALETTE_CHANNELS`, the exact table `PALETTE` is built from.
+const _: () = {
+    // Index 0 is the background and the unknown-colour fallback.
+    assert!(BG_INDEX == 0);
+
+    let named = NAMED_COLOURS;
+
+    // Every named slot is in range and its channels fit RGB565, so distinct
+    // channel triples are distinct colours.
+    let mut i = 0;
+    while i < named.len() {
+        assert!(named[i].0 < PALETTE_CHANNELS.len(), "palette slot out of range");
+        let (r, g, b) = named[i].1;
+        assert!(r <= 31 && g <= 63 && b <= 31, "RGB565 channel out of range");
+        i += 1;
+    }
+
+    // Named indices, and the colours at those indices in the shipped table,
+    // are pairwise distinct.
+    i = 0;
+    while i < named.len() {
         let mut j = i + 1;
-        while j < NAMED_INDICES.len() {
-            assert!(NAMED_INDICES[i] != NAMED_INDICES[j]);
+        while j < named.len() {
+            assert!(named[i].0 != named[j].0, "named palette indices must be distinct");
+            let a = PALETTE_CHANNELS[named[i].0];
+            let b = PALETTE_CHANNELS[named[j].0];
             assert!(
-                NAMED_RGB[i].0 != NAMED_RGB[j].0
-                    || NAMED_RGB[i].1 != NAMED_RGB[j].1
-                    || NAMED_RGB[i].2 != NAMED_RGB[j].2
+                a.0 != b.0 || a.1 != b.1 || a.2 != b.2,
+                "named palette colours must be distinct"
             );
             j += 1;
         }
-
         i += 1;
     }
+
+    // Every unnamed slot is a placeholder set to BG (index 0).
+    let bg = PALETTE_CHANNELS[BG_INDEX];
+    let mut slot = 0;
+    while slot < PALETTE_CHANNELS.len() {
+        let mut is_named = false;
+        let mut i = 0;
+        while i < named.len() {
+            if named[i].0 == slot {
+                is_named = true;
+            }
+            i += 1;
+        }
+        if !is_named {
+            let c = PALETTE_CHANNELS[slot];
+            assert!(
+                c.0 == bg.0 && c.1 == bg.1 && c.2 == bg.2,
+                "placeholder palette slots must repeat BG"
+            );
+        }
+        slot += 1;
+    }
 };
-
-/// Screen background: a near-black blue-grey.
-pub const BG: Rgb565 = PALETTE[BG_INDEX];
-
-/// Unpressed button fill: a dark slate that reads as a raised surface.
-pub const BUTTON_BG: Rgb565 = PALETTE[BUTTON_BG_INDEX];
-
-/// Button outline: a subtle step up from [`BUTTON_BG`].
-pub const BUTTON_BORDER: Rgb565 = PALETTE[BUTTON_BORDER_INDEX];
-
-/// Primary text (titles and labels): near-white.
-pub const TEXT: Rgb565 = PALETTE[TEXT_INDEX];
-
-/// Muted chrome (the header divider and the scroll track): a mid grey, dimmer
-/// than [`TEXT`].
-pub const MUTED: Rgb565 = PALETTE[MUTED_INDEX];
-
-/// Accent used for the pressed/selected state: a saturated teal.
-pub const ACCENT: Rgb565 = PALETTE[ACCENT_INDEX];
-
-/// Radar range-ring and crosshair colour.
-pub const RADAR_RING: Rgb565 = PALETTE[RADAR_RING_INDEX];
-
-/// Radar mark colour for a valid return.
-pub const RADAR_RETURN: Rgb565 = PALETTE[RADAR_RETURN_INDEX];
 
 /// Bold font used for the header title.
 pub const TITLE_FONT: &MonoFont<'static> = &FONT_9X15_BOLD;

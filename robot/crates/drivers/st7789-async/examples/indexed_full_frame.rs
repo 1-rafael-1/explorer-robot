@@ -69,12 +69,15 @@ static FB: ConstStaticCell<Fb> = ConstStaticCell::new([0; FB_W * FB_H / 2]);
 /// Statically-allocated RGB565 expansion chunk.
 static CHUNK: ConstStaticCell<[u8; CHUNK_BYTES]> = ConstStaticCell::new([0; CHUNK_BYTES]);
 
+/// Background colour (index 0) and the placeholder for unused slots.
+const BG: Rgb565 = Rgb565::new(2, 4, 6);
+
 /// Sixteen-entry RGB565 palette.
 ///
 /// Entries 0–7 are the UI colours; entries 8–15 are background placeholders.
 /// Index 0 is the background and the fallback for colours not in the table.
 static PALETTE: [Rgb565; 16] = [
-    Rgb565::new(2, 4, 6),
+    BG,
     Rgb565::new(8, 12, 16),
     Rgb565::new(18, 24, 30),
     Rgb565::new(30, 60, 30),
@@ -82,14 +85,14 @@ static PALETTE: [Rgb565; 16] = [
     Rgb565::new(3, 40, 31),
     Rgb565::new(31, 63, 31),
     Rgb565::new(21, 63, 6),
-    Rgb565::new(2, 4, 6),
-    Rgb565::new(2, 4, 6),
-    Rgb565::new(2, 4, 6),
-    Rgb565::new(2, 4, 6),
-    Rgb565::new(2, 4, 6),
-    Rgb565::new(2, 4, 6),
-    Rgb565::new(2, 4, 6),
-    Rgb565::new(2, 4, 6),
+    BG,
+    BG,
+    BG,
+    BG,
+    BG,
+    BG,
+    BG,
+    BG,
 ];
 
 #[embassy_executor::main]
