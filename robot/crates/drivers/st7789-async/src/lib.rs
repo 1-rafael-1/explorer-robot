@@ -488,8 +488,7 @@ where
         self.core
             .set_address_window(0, 0, self.width - 1, self.height - 1)
             .await?;
-        self.core.start_ram_write().await?;
-        self.core.spi.write(self.framebuffer).await.map_err(Error::Spi)
+        self.core.write_pixels(self.framebuffer).await
     }
 
     /// Consume the driver and return the SPI bus and data/command pin.
@@ -647,7 +646,7 @@ where
                     chunk[base + 2..base + 4].copy_from_slice(&low.into_storage().to_be_bytes());
                 }
             }
-            self.core.spi.write(&chunk[..count * 4]).await.map_err(Error::Spi)?;
+            self.core.write_data(&chunk[..count * 4]).await?;
             offset += count;
         }
         Ok(())
@@ -663,16 +662,19 @@ where
 }
 
 impl<SPI, DC> IndexedSt7789<'_, SPI, DC> {
-    /// Look up a colour in the palette, returning its index and whether it was
-    /// found. Unknown colours map to index 0.
-    fn palette_index(&self, color: Rgb565) -> (u8, bool) {
+    /// Look up a colour in the palette.
+    fn palette_index(&self, color: Rgb565) -> Option<u8> {
         let storage = color.into_storage();
-        for index in 0u8..16 {
-            if self.palette[usize::from(index)].into_storage() == storage {
-                return (index, true);
-            }
-        }
-        (0, false)
+        (0u8..16).find(|&index| self.palette[usize::from(index)].into_storage() == storage)
+    }
+
+    /// Trip `debug_assert!` after an unknown colour has drawn palette index 0.
+    fn assert_known(color: Rgb565, index: Option<u8>) {
+        debug_assert!(
+            index.is_some(),
+            "colour {:#06x} is not in the palette; drawing palette index 0",
+            color.into_storage()
+        );
     }
 
     /// Write one packed pixel, clipping out-of-bounds points.
@@ -683,18 +685,15 @@ impl<SPI, DC> IndexedSt7789<'_, SPI, DC> {
             return;
         }
 
-        let (index, known) = self.palette_index(color);
+        let found = self.palette_index(color);
+        let index = found.unwrap_or(0);
         let byte = y * (usize::from(self.width) / 2) + x / 2;
         if x.is_multiple_of(2) {
             self.framebuffer[byte] = (self.framebuffer[byte] & 0x0F) | (index << 4);
         } else {
             self.framebuffer[byte] = (self.framebuffer[byte] & 0xF0) | index;
         }
-        debug_assert!(
-            known,
-            "colour {:#06x} is not in the palette; drawing palette index 0",
-            color.into_storage()
-        );
+        Self::assert_known(color, found);
     }
 }
 
@@ -763,7 +762,8 @@ impl<SPI, DC> DrawTarget for IndexedSt7789<'_, SPI, DC> {
             return Ok(());
         };
 
-        let (index, known) = self.palette_index(color);
+        let found = self.palette_index(color);
+        let index = found.unwrap_or(0);
         let row_bytes = usize::from(self.width) / 2;
         let packed = (index << 4) | index;
         for row in y0..y0 + span_height {
@@ -787,11 +787,7 @@ impl<SPI, DC> DrawTarget for IndexedSt7789<'_, SPI, DC> {
                 self.framebuffer[byte] = (self.framebuffer[byte] & 0x0F) | (index << 4);
             }
         }
-        debug_assert!(
-            known,
-            "colour {:#06x} is not in the palette; drawing palette index 0",
-            color.into_storage()
-        );
+        Self::assert_known(color, found);
         Ok(())
     }
 }

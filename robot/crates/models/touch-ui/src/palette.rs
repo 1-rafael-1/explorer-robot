@@ -3,6 +3,12 @@
 //! Every colour and font lives here so the look can be restyled on glass
 //! without touching layout or interaction code. Colours are built with the
 //! panel's RGB subpixel order.
+//!
+//! The 4-bit indexed **Display** can show at most 16 colours at once: no
+//! gradients, alpha, antialiasing, or arbitrary per-pixel colours. If the UI
+//! later needs more than 16 colours, the fallback is an 8-bit indexed
+//! framebuffer (256 colours, 76,800 B, saving 75 KiB) or an RGB565 framebuffer
+//! (153,600 B); see ADR-0072.
 
 use embedded_graphics::{
     mono_font::{
@@ -60,6 +66,10 @@ const BG_COLOR: Rgb565 = rgb(NAMED_RGB[BG_INDEX]);
 ///
 /// Indices 0–7 hold the UI's named colours in the order above; indices 8–15
 /// are placeholders reserved for future colours, initialised to [`BG`].
+///
+/// The Display stores these as 4-bit palette indices, so the table is limited
+/// to 16 colours. See the module documentation for the 8-bit indexed and
+/// RGB565 fallbacks.
 pub const PALETTE: [Rgb565; 16] = [
     BG_COLOR,
     rgb(NAMED_RGB[BUTTON_BG_INDEX]),
