@@ -13,7 +13,7 @@ use embedded_graphics::{
 };
 use touch_ui::{
     ArcDriveLegResult, ArcDriveMarker, ArcDrivePhase, ArcDriveReadout, ArcDriveStatus, ArcDriveStep, ArcDriveSummary,
-    ArcDriveTurnResult, Procedure, Readout, StatusView, Ui,
+    ArcDriveTravelDirection, ArcDriveTurnResult, ArcDriveTurnSide, Procedure, Readout, StatusView, Ui,
     arc_drive::{
         COUNTDOWN_MS, LEG_ARC_LENGTH_CM, LEG_COUNT, LIVE_ROWS, PAUSE_COUNT, PAUSE_MS, PAUSE_SECONDS, RADIUS_CM,
         REPORT_ROWS, SPEED, TURN_ANGLE_DEG,
@@ -155,13 +155,52 @@ fn arc_drive_sequence_encodes_legs_turn_signs_and_marker_placements() {
         assert_eq!(step.progress_percent(), progress);
     }
 
+    let expected_motion = [
+        (1, ArcDriveTravelDirection::Forward, ArcDriveTurnSide::Left),
+        (2, ArcDriveTravelDirection::Forward, ArcDriveTurnSide::Left),
+        (3, ArcDriveTravelDirection::Reverse, ArcDriveTurnSide::Left),
+        (4, ArcDriveTravelDirection::Reverse, ArcDriveTurnSide::Left),
+        (5, ArcDriveTravelDirection::Forward, ArcDriveTurnSide::Right),
+        (6, ArcDriveTravelDirection::Forward, ArcDriveTurnSide::Right),
+        (7, ArcDriveTravelDirection::Reverse, ArcDriveTurnSide::Right),
+        (8, ArcDriveTravelDirection::Reverse, ArcDriveTurnSide::Right),
+    ];
+    for (leg, travel, side) in expected_motion {
+        let step = ArcDriveStep::Leg { leg };
+        assert_eq!(step.travel_direction(), Some(travel));
+        assert_eq!(step.turn_side(), Some(side));
+    }
+
     let turn = ArcDriveStep::Turn;
     assert_eq!(turn.tag(), "TRN");
     assert_eq!(turn.label(), "Turn 180");
+    assert_eq!(turn.travel_direction(), None);
+    assert_eq!(turn.turn_side(), None);
     assert_eq!(turn.commanded_delta_deg(), Some(180.0));
     assert_eq!(turn.marker_after(), Some(ArcDriveMarker::RightStart));
     assert_eq!(turn.sequence_index(), Some(5));
     assert_eq!(turn.progress_percent(), 55);
+
+    let sequence = ArcDriveStep::SEQUENCE;
+    assert_eq!(
+        sequence,
+        [
+            ArcDriveStep::Leg { leg: 1 },
+            ArcDriveStep::Leg { leg: 2 },
+            ArcDriveStep::Leg { leg: 3 },
+            ArcDriveStep::Leg { leg: 4 },
+            ArcDriveStep::Turn,
+            ArcDriveStep::Leg { leg: 5 },
+            ArcDriveStep::Leg { leg: 6 },
+            ArcDriveStep::Leg { leg: 7 },
+            ArcDriveStep::Leg { leg: 8 },
+        ]
+    );
+    for (index, step) in sequence.into_iter().enumerate() {
+        assert_eq!(step.sequence_index(), Some(u8::try_from(index + 1).unwrap()));
+    }
+    assert_eq!(ArcDriveStep::Leg { leg: 0 }.travel_direction(), None);
+    assert_eq!(ArcDriveStep::Leg { leg: 9 }.turn_side(), None);
 
     // Two east and two north pauses for the left block, two west and two north
     // for the right block, the shared north point, the right block's own start

@@ -134,7 +134,34 @@ impl ArcDriveMarker {
     }
 }
 
+/// The travel direction of an Arc Drive leg.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArcDriveTravelDirection {
+    /// The robot drives forward along the arc.
+    Forward,
+    /// The robot drives in reverse along the arc.
+    Reverse,
+}
+
+/// The inner-track side of an Arc Drive leg.
+///
+/// As in the drive vocabulary, the side names the inner track in both travel
+/// directions: left means the left track travels the shorter arc.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArcDriveTurnSide {
+    /// The left track is the inner (shorter) track.
+    Left,
+    /// The right track is the inner (shorter) track.
+    Right,
+}
+
 /// One action in the Arc Drive sequence.
+///
+/// A leg owns its full neutral descriptor: travel direction, inner-track Turn
+/// Side, commanded yaw delta, marker placement and action index. The firmware
+/// maps those neutral values onto its drive vocabulary and loops
+/// [`ArcDriveStep::SEQUENCE`]; this model keeps the ordered sequence and the
+/// Result Report rows in step with the same table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArcDriveStep {
     /// Arc leg `leg`, numbered 1 through 8 in run order.
@@ -148,6 +175,20 @@ pub enum ArcDriveStep {
 }
 
 impl ArcDriveStep {
+    /// The nine actions of one run in order: the four left-block legs, the
+    /// in-place 180° turn, then the four right-block legs.
+    pub const SEQUENCE: [Self; 9] = [
+        Self::Leg { leg: 1 },
+        Self::Leg { leg: 2 },
+        Self::Leg { leg: 3 },
+        Self::Leg { leg: 4 },
+        Self::Turn,
+        Self::Leg { leg: 5 },
+        Self::Leg { leg: 6 },
+        Self::Leg { leg: 7 },
+        Self::Leg { leg: 8 },
+    ];
+
     /// The compact per-leg tag used in the Result Report and logs.
     #[must_use]
     pub const fn tag(self) -> &'static str {
@@ -176,6 +217,28 @@ impl ArcDriveStep {
             Self::Leg { leg: 7 | 8 } => "Reverse right",
             Self::Leg { .. } => "Arc leg",
             Self::Turn => "Turn 180",
+        }
+    }
+
+    /// The travel direction of a leg, or `None` for the turn or an
+    /// out-of-range leg.
+    #[must_use]
+    pub const fn travel_direction(self) -> Option<ArcDriveTravelDirection> {
+        match self {
+            Self::Leg { leg: 1 | 2 | 5 | 6 } => Some(ArcDriveTravelDirection::Forward),
+            Self::Leg { leg: 3 | 4 | 7 | 8 } => Some(ArcDriveTravelDirection::Reverse),
+            Self::Leg { .. } | Self::Turn => None,
+        }
+    }
+
+    /// The inner-track Turn Side of a leg, or `None` for the turn or an
+    /// out-of-range leg.
+    #[must_use]
+    pub const fn turn_side(self) -> Option<ArcDriveTurnSide> {
+        match self {
+            Self::Leg { leg: 1..=4 } => Some(ArcDriveTurnSide::Left),
+            Self::Leg { leg: 5..=8 } => Some(ArcDriveTurnSide::Right),
+            Self::Leg { .. } | Self::Turn => None,
         }
     }
 

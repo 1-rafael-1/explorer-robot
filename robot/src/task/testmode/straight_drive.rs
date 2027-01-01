@@ -27,16 +27,16 @@
 
 use defmt::{error, info, warn};
 use embassy_executor::Spawner;
-use touch_ui::{StraightDriveLegResult, StraightDrivePhase, StraightDriveReadout, StraightDriveSummary};
+use touch_ui::{Readout, StraightDriveLegResult, StraightDrivePhase, StraightDriveReadout, StraightDriveSummary};
 
-use super::{step_summary, submit};
+use super::{
+    drive_test::{self, DriveTestLog, DriveTestOutcome},
+    step_summary, submit,
+};
 use crate::{
     system::{
         event::{Events, raise_event},
-        state::{
-            calibration,
-            drive_test_readout::{self, DriveTestReadout, DriveTestSummary},
-        },
+        state::{calibration, drive_test_readout},
     },
     task::{
         drive::{
@@ -58,15 +58,8 @@ const LEG_SPEED: u8 = 80;
 /// Countdown before the first leg, in milliseconds.
 const COUNTDOWN_MS: u64 = 5_000;
 
-/// How the Straight Drive run ended.
-enum StraightDriveOutcome {
-    /// Both legs ran and the final coast was sent.
-    Complete(StraightDriveSummary),
-    /// The operator stopped during the countdown, a leg or the final coast.
-    Stopped,
-    /// A leg failed with the reason to show the operator.
-    Failed(&'static str),
-}
+/// How the Straight Drive run or one of its legs ended.
+type StraightDriveOutcome = DriveTestOutcome<StraightDriveSummary>;
 
 /// Spawn the straight drive test task via the controller.
 ///
@@ -94,28 +87,16 @@ async fn straight_drive_test_task(claim: Claim) {
     // A new run never shows the previous run's numbers.
     drive_test_readout::clear().await;
 
-    match run_straight_drive_test(&claim).await {
-        StraightDriveOutcome::Complete(summary) => {
-            // Publish the summary before completing so the finished view has its
-            // report on the very first draw. The readout leaf survives for the
-            // held Result Report and is cleared when the next run starts.
-            drive_test_readout::publish_summary(DriveTestSummary::StraightDrive(summary)).await;
-            log_outcome(&summary);
-            claim.complete("Straight drive complete").await;
-        }
-        StraightDriveOutcome::Stopped => {
-            // An operator Stop ends the run with no Result Report, so nothing of
-            // this run may linger on the panel.
-            drive_test_readout::clear().await;
-            info!("straight: outcome=stopped");
-            claim.finish().await;
-        }
-        StraightDriveOutcome::Failed(reason) => {
-            drive_test_readout::clear().await;
-            info!("straight: outcome=failed reason={=str}", reason);
-            claim.fail(reason).await;
-        }
-    }
+    let outcome = run_straight_drive_test(&claim).await;
+    drive_test::finish(
+        &claim,
+        outcome,
+        DriveTestLog::Straight,
+        Readout::StraightDriveSummary,
+        log_outcome,
+        "Straight drive complete",
+    )
+    .await;
 }
 
 /// Run Straight Drive, returning its outcome.
@@ -192,8 +173,13 @@ async fn run_leg(
 /// Publish a phase to Activity, the live readout leaf and the optional telemetry
 /// log.
 async fn enter_phase(claim: &Claim, phase: StraightDrivePhase) {
-    claim.phase(phase.label(), Some(phase.progress_percent())).await;
-    drive_test_readout::publish_live(DriveTestReadout::StraightDrive(StraightDriveReadout::with_phase(phase))).await;
+    drive_test::publish_phase(
+        claim,
+        phase.label(),
+        phase.progress_percent(),
+        Readout::StraightDrive(StraightDriveReadout::with_phase(phase)),
+    )
+    .await;
     #[cfg(feature = "telemetry_logs")]
     info!(
         "straight: phase={=str} percent={=u8}",

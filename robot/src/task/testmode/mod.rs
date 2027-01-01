@@ -27,6 +27,7 @@ use crate::task::{
 
 pub mod arc_drive;
 pub mod basic_motor;
+mod drive_test;
 pub mod imu_6axis;
 pub mod imu_9axis;
 pub mod rangefinder_test;

@@ -10,8 +10,8 @@
 //! model's arithmetic.
 
 use drive_core::{
-    BodyMotion, BodyMotionSample, DirectionalDistanceScale, DistanceScale, DriveDirection, DriveDistanceKind, Intent,
-    IntentAction, IntentParams, Observation,
+    BodyMotion, BodyMotionSample, DirectionalDistanceScale, DistanceScale, DriveDirection, DriveDistanceKind,
+    DriveTuning, Intent, IntentAction, IntentParams, Observation,
 };
 
 /// Every scenario starts at this instant.
@@ -69,7 +69,10 @@ fn a_static_level_pose_is_still() {
     let motion = motion(&obs);
     assert_close(motion.accel_residual_g, 0.0);
     assert_close(motion.gyro_rate_dps, 0.0);
-    assert!(motion.is_still(), "a level resting body is still: {motion:?}");
+    assert!(
+        motion.is_still_with_tuning(DriveTuning::DEFAULT),
+        "a level resting body is still: {motion:?}"
+    );
 }
 
 #[test]
@@ -90,7 +93,10 @@ fn a_static_tilted_pose_is_still() {
 
     let motion = motion(&obs);
     assert_close(motion.accel_residual_g, 0.0);
-    assert!(motion.is_still(), "a tilted resting body is still: {motion:?}");
+    assert!(
+        motion.is_still_with_tuning(DriveTuning::DEFAULT),
+        "a tilted resting body is still: {motion:?}"
+    );
 }
 
 // ── Moving samples ───────────────────────────────────────────────────────────
@@ -105,7 +111,10 @@ fn a_translating_body_is_moving() {
 
     let motion = motion(&obs);
     assert_close(motion.accel_residual_g, 0.2);
-    assert!(!motion.is_still(), "an accelerating body is moving: {motion:?}");
+    assert!(
+        !motion.is_still_with_tuning(DriveTuning::DEFAULT),
+        "an accelerating body is moving: {motion:?}"
+    );
 }
 
 #[test]
@@ -119,7 +128,10 @@ fn a_rotating_body_is_moving() {
     let motion = motion(&obs);
     assert_close(motion.accel_residual_g, 0.0);
     assert_close(motion.gyro_rate_dps, 10.0);
-    assert!(!motion.is_still(), "a rotating body is moving: {motion:?}");
+    assert!(
+        !motion.is_still_with_tuning(DriveTuning::DEFAULT),
+        "a rotating body is moving: {motion:?}"
+    );
 }
 
 // ── Stale and missing samples ────────────────────────────────────────────────

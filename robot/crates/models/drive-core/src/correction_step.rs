@@ -11,11 +11,13 @@
 //! It is pure and allocation-free: every decision comes from the owner's
 //! observation and the supplied probe values.
 
+use drive_geometry::angle::normalize_angle_deg;
+
 use crate::{
-    DriveDirection, IntentAction, RotationDirection, StepOutcome,
+    DriveDirection, DriveFault, IntentAction, Observation, RotationDirection, StepOutcome,
     tuning::{
-        DriveTuning, MAX_ITERATIONS, MAX_RESPONSE_GAIN, MIN_RESPONSE_GAIN, RESPONSE_GAIN_ALPHA, REST_TIMEOUT_MS,
-        STALL_WINDOW_MS, STEP_SPEED_RETRY_STEP, STEP_TIMEOUT_MS,
+        DriveTuning, MAX_ITERATIONS, MAX_RESPONSE_GAIN, MIN_RESPONSE_GAIN, POLL_INTERVAL_MS, RESPONSE_GAIN_ALPHA,
+        REST_POLL_MS, REST_TIMEOUT_MS, REST_WINDOW_MS, STALL_WINDOW_MS, STEP_SPEED_RETRY_STEP, STEP_TIMEOUT_MS,
     },
 };
 
@@ -59,6 +61,46 @@ pub enum Phase {
     },
     /// `Finished` has been emitted.
     Finished,
+}
+
+/// One rest-poll input from a landing's axis adapter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RestSample {
+    /// A fresh position sample that may restart or advance the rest window.
+    Position {
+        /// Current axis position (degrees or revolutions).
+        position: f32,
+        /// Sample timestamp in milliseconds.
+        timestamp_ms: u64,
+    },
+    /// A fresh sample already confirmed still; it only advances the window.
+    Still {
+        /// Sample timestamp in milliseconds.
+        timestamp_ms: u64,
+    },
+    /// No fresh sample this poll; leave the rest window anchor untouched.
+    Unobserved,
+    /// A moving or missing sample; clear the rest window anchor.
+    Reset,
+}
+
+/// What one Correction Step poll observed on the adapter's axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepObservation {
+    /// Whether a fresh sample arrived that can advance the overshoot and
+    /// Predicted Rest checks.
+    pub fresh: bool,
+    /// Whether this poll saw motion onset.
+    pub motion_onset: bool,
+}
+
+/// The anchor of the current Braked Rest window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RestAnchor {
+    /// Position at the anchor, when the window compares axis movement.
+    position: Option<f32>,
+    /// Timestamp of the anchor sample in milliseconds.
+    timestamp_ms: u64,
 }
 
 /// The brake-time position and rate of a stop that is waiting for rest.
@@ -136,6 +178,8 @@ pub struct CorrectionStepState {
     pub stalled: bool,
     /// Current or latest Correction Step outcome/detail.
     pub step_outcome: Option<StepOutcome>,
+    /// Anchor of the current Braked Rest window, owned by the shared driver.
+    rest_anchor: Option<RestAnchor>,
 }
 
 impl CorrectionStepState {
@@ -166,6 +210,7 @@ impl CorrectionStepState {
             retry: 0,
             stalled: false,
             step_outcome: None,
+            rest_anchor: None,
         }
     }
 
@@ -389,6 +434,367 @@ impl CorrectionStepState {
             self.step_outcome = Some(StepOutcome::Unconverged);
         }
         self.phase = Phase::Finished;
+    }
+}
+
+// ── Shared driver ─────────────────────────────────────────────────────────────
+
+/// The narrow seam a landing exposes to the shared Correction Step driver.
+///
+/// Each landing owns its axis — heading or travel progress — and its telemetry,
+/// but the rest window, iteration entry, overshoot and Predicted Rest ends, stall
+/// window, retry ladder, effort adaptation and terminal mapping all run here.
+/// Implementations supply observed samples, current position and rate, rest and
+/// step criteria, emitted step speeds and terminal recording.
+pub trait StepFrame {
+    /// The shared Correction Step state owned by this landing.
+    fn steps(&self) -> &CorrectionStepState;
+
+    /// Mutable access to the shared Correction Step state.
+    fn steps_mut(&mut self) -> &mut CorrectionStepState;
+
+    /// The resolved drive tuning for the calibrated paths.
+    fn tuning(&self) -> DriveTuning;
+
+    /// Absolute deadline of the owning phase.
+    fn overall_deadline_ms(&self) -> u64;
+
+    /// Fault reported when the owning phase's overall deadline passes.
+    fn overall_timeout_fault(&self) -> DriveFault;
+
+    /// Fault reported when a Braked Rest check times out.
+    fn rest_timeout_fault(&self) -> DriveFault;
+
+    /// Optional per-call pre-phase hook (encoder absorption and timeout for the
+    /// travel landing). Returning an action short-circuits the call.
+    fn pre_phase(&mut self, obs: &Observation) -> Option<IntentAction> {
+        let _ = obs;
+        None
+    }
+
+    /// Absorb any observation the overall-timeout path consumes while a step is
+    /// running.
+    fn on_overall_timeout(&mut self, obs: &Observation) {
+        let _ = obs;
+    }
+
+    /// Consume this rest poll from the landing's axis seam.
+    fn rest_sample(&mut self, obs: &Observation) -> RestSample;
+
+    /// Observe the confirmed Braked Rest and reset the landing's motion state.
+    fn confirm_rest(&mut self);
+
+    /// Record the latest Step Response measurement for landing telemetry.
+    fn on_step_response(&mut self, measurement: Option<StepResponseMeasurement>);
+
+    /// Smallest predicted step delta trusted for a Step Response observation.
+    fn min_predicted_step_delta(&self) -> f32;
+
+    /// Whether a non-finite Step Response ratio is rejected instead of adapted.
+    fn reject_non_finite_ratio(&self) -> bool;
+
+    /// Current axis position (degrees or revolutions).
+    fn position(&self) -> f32;
+
+    /// Current filtered axis rate, if available.
+    fn rate(&self) -> Option<f32>;
+
+    /// Position the robot would rest at if it braked now.
+    fn predicted_rest(&self) -> f32;
+
+    /// Signed remaining error at `position`.
+    fn remaining_at_position(&self, position: f32) -> f32;
+
+    /// Signed remaining error at the current position.
+    fn remaining(&self) -> f32;
+
+    /// Sign of the current remaining error, reading zero as negative.
+    fn error_sign(&self) -> i8;
+
+    /// Whether the current remaining error is inside the target tolerance.
+    fn converged(&self) -> bool;
+
+    /// Whether the landing completes at the current resting position.
+    fn completed_at_rest(&self) -> bool;
+
+    /// Whether the current remaining error is inside the optional fallback.
+    fn within_fallback(&self) -> bool;
+
+    /// Predicted remaining error used by the running step's stop check.
+    fn predicted_remaining_for_step(&self) -> f32;
+
+    /// Observe this step poll from the landing's axis seam.
+    fn observe_step(&mut self, obs: &Observation) -> StepObservation;
+
+    /// Absorb any observation the step-timeout path consumes before braking.
+    fn on_step_timeout(&mut self, obs: &Observation);
+
+    /// Landing hook before a Correction Step command is emitted.
+    fn on_begin_step(&mut self, sign: i8);
+
+    /// Landing hook when a step ends and the brake/rest check begins.
+    fn on_begin_stop(&mut self);
+
+    /// Track speeds for one Correction Step at `effort` and error `sign`.
+    fn step_speeds(&self, effort: u8, sign: i8) -> (i8, i8);
+
+    /// Record the landing's terminal result.
+    fn set_terminal(&mut self, fault: Option<DriveFault>, now_ms: u64);
+
+    /// Enter the next Correction Step and return its guard-bypassing action.
+    fn begin_step_action(&mut self, now_ms: u64, sign: i8) -> IntentAction {
+        self.on_begin_step(sign);
+        let effort = self.steps().effort;
+        let speeds = self.step_speeds(effort, sign);
+        self.steps_mut().begin_step(now_ms, sign, speeds)
+    }
+
+    /// Begin the braked rest check after a step ends at `now_ms`.
+    fn begin_stop(&mut self, now_ms: u64, sign: i8, outcome: StepOutcome, motion_onset: bool) {
+        self.on_begin_stop();
+        self.steps_mut().rest_anchor = None;
+        let position = self.position();
+        let rate = self.rate();
+        let expected_delta = if motion_onset {
+            let predicted_remaining = self.remaining_at_position(self.predicted_rest());
+            self.steps().expected_step_delta(sign, predicted_remaining)
+        } else {
+            0.0
+        };
+        let tuning = self.tuning();
+        self.steps_mut().begin_stop(
+            now_ms,
+            sign,
+            outcome,
+            motion_onset,
+            position,
+            rate,
+            expected_delta,
+            &tuning,
+        );
+    }
+}
+
+/// Advance a landing's shared Correction Step state machine by one action.
+///
+/// Pure: every time and sample comes from `obs`. Decision-only phases (rest
+/// expiry, iteration entry) resolve inside this call, so every return is exactly
+/// one action for the adapter.
+pub fn advance<F: StepFrame>(frame: &mut F, obs: &Observation) -> IntentAction {
+    if matches!(frame.steps().phase, Phase::Finished) {
+        return IntentAction::Finished;
+    }
+    if obs.now_ms > frame.overall_deadline_ms() {
+        let in_step = matches!(frame.steps().phase, Phase::Step { .. });
+        if in_step {
+            frame.on_overall_timeout(obs);
+            frame.steps_mut().pending_step = None;
+        }
+        frame.steps_mut().fail();
+        let fault = frame.overall_timeout_fault();
+        frame.set_terminal(Some(fault), obs.now_ms);
+        return if in_step {
+            IntentAction::BrakeAll
+        } else {
+            IntentAction::Finished
+        };
+    }
+    if let Some(action) = frame.pre_phase(obs) {
+        return action;
+    }
+
+    loop {
+        match frame.steps().phase {
+            Phase::Rest { deadline_ms, purpose } => {
+                if let Some(action) = rest_action(frame, obs, deadline_ms, purpose) {
+                    return action;
+                }
+            }
+            Phase::IterationEntry => {
+                if frame.completed_at_rest() {
+                    frame.steps_mut().complete();
+                    frame.set_terminal(None, obs.now_ms);
+                    return IntentAction::Finished;
+                }
+
+                frame.steps_mut().enter_iteration();
+                let sign = frame.error_sign();
+                let remaining = frame.remaining();
+                frame.steps_mut().set_step_target(remaining, sign);
+                return frame.begin_step_action(obs.now_ms, sign);
+            }
+            Phase::Step {
+                deadline_ms,
+                stall_deadline_ms,
+                sign,
+                motion_onset,
+            } => return step_action(frame, obs, deadline_ms, stall_deadline_ms, sign, motion_onset),
+            Phase::Finished => return IntentAction::Finished,
+        }
+    }
+}
+
+/// Advance the braked rest check, returning the action or `None` when rest is
+/// confirmed and the purpose continues as an iteration entry.
+fn rest_action<F: StepFrame>(
+    frame: &mut F,
+    obs: &Observation,
+    deadline_ms: u64,
+    purpose: RestPurpose,
+) -> Option<IntentAction> {
+    let mut confirmed = false;
+    match frame.rest_sample(obs) {
+        RestSample::Position { position, timestamp_ms } => match frame.steps().rest_anchor {
+            Some(anchor) => {
+                let anchor_position = anchor.position.unwrap_or(position);
+                if normalize_angle_deg(position - anchor_position).abs() > frame.tuning().rest_delta_deg {
+                    frame.steps_mut().rest_anchor = Some(RestAnchor {
+                        position: Some(position),
+                        timestamp_ms,
+                    });
+                } else if timestamp_ms.saturating_sub(anchor.timestamp_ms) >= REST_WINDOW_MS {
+                    frame.steps_mut().rest_anchor = Some(RestAnchor {
+                        position: Some(position),
+                        timestamp_ms,
+                    });
+                    confirmed = true;
+                }
+            }
+            None => {
+                frame.steps_mut().rest_anchor = Some(RestAnchor {
+                    position: Some(position),
+                    timestamp_ms,
+                });
+            }
+        },
+        RestSample::Still { timestamp_ms } => match frame.steps().rest_anchor {
+            Some(anchor) => {
+                if timestamp_ms.saturating_sub(anchor.timestamp_ms) >= REST_WINDOW_MS {
+                    frame.steps_mut().rest_anchor = Some(RestAnchor {
+                        position: None,
+                        timestamp_ms,
+                    });
+                    confirmed = true;
+                }
+            }
+            None => {
+                frame.steps_mut().rest_anchor = Some(RestAnchor {
+                    position: None,
+                    timestamp_ms,
+                });
+            }
+        },
+        RestSample::Reset => frame.steps_mut().rest_anchor = None,
+        RestSample::Unobserved => {}
+    }
+
+    if confirmed {
+        frame.confirm_rest();
+        let post_remaining = frame.remaining_at_position(frame.position());
+        let min_predicted_step_delta = frame.min_predicted_step_delta();
+        let reject_non_finite_ratio = frame.reject_non_finite_ratio();
+        let tuning = frame.tuning();
+        let measurement = frame.steps_mut().measure_step_response(
+            post_remaining,
+            min_predicted_step_delta,
+            reject_non_finite_ratio,
+            &tuning,
+        );
+        frame.on_step_response(measurement);
+        let converged = frame.converged();
+        let completed_at_rest = frame.completed_at_rest();
+        let within_fallback = frame.within_fallback();
+        let remaining = frame.remaining();
+        let error_sign = frame.error_sign();
+        let confirmation = frame.steps_mut().confirm_rest(
+            purpose,
+            converged,
+            completed_at_rest,
+            within_fallback,
+            remaining,
+            error_sign,
+            &tuning,
+        );
+        return match confirmation {
+            RestConfirmation::Complete => {
+                frame.set_terminal(None, obs.now_ms);
+                Some(IntentAction::Finished)
+            }
+            RestConfirmation::Exhausted => {
+                frame.set_terminal(Some(DriveFault::CorrectionExhausted), obs.now_ms);
+                Some(IntentAction::Finished)
+            }
+            RestConfirmation::IterationEntry => None,
+            RestConfirmation::RetryStep { sign } => Some(frame.begin_step_action(obs.now_ms, sign)),
+        };
+    }
+
+    if obs.now_ms >= deadline_ms {
+        frame.steps_mut().fail();
+        let fault = frame.rest_timeout_fault();
+        frame.set_terminal(Some(fault), obs.now_ms);
+        return Some(IntentAction::Finished);
+    }
+
+    let next_deadline = obs.now_ms.saturating_add(REST_POLL_MS).min(deadline_ms);
+    Some(IntentAction::WaitUntil {
+        deadline_ms: next_deadline,
+    })
+}
+
+/// Advance one running Correction Step poll and return the next action.
+#[allow(clippy::too_many_arguments)]
+fn step_action<F: StepFrame>(
+    frame: &mut F,
+    obs: &Observation,
+    deadline_ms: u64,
+    stall_deadline_ms: u64,
+    sign: i8,
+    motion_onset: bool,
+) -> IntentAction {
+    let now_ms = obs.now_ms;
+    if now_ms > deadline_ms {
+        frame.on_step_timeout(obs);
+        frame.begin_stop(now_ms, sign, StepOutcome::Timeout, motion_onset);
+        return IntentAction::BrakeAll;
+    }
+
+    let observation = frame.observe_step(obs);
+    let mut motion_onset = motion_onset;
+    if observation.motion_onset {
+        motion_onset = true;
+        frame.steps_mut().stalled = false;
+    }
+
+    if observation.fresh {
+        if frame.error_sign() != sign {
+            frame.begin_stop(now_ms, sign, StepOutcome::Overshoot, motion_onset);
+            return IntentAction::BrakeAll;
+        }
+
+        if motion_onset {
+            let predicted_remaining = frame.predicted_remaining_for_step();
+            if frame.steps().step_target_reached(predicted_remaining, sign) {
+                frame.begin_stop(now_ms, sign, StepOutcome::PredictedRestReached, motion_onset);
+                return IntentAction::BrakeAll;
+            }
+        }
+    }
+
+    if !motion_onset && now_ms >= stall_deadline_ms {
+        frame.begin_stop(now_ms, sign, StepOutcome::Stalled, motion_onset);
+        frame.steps_mut().stalled = true;
+        return IntentAction::BrakeAll;
+    }
+
+    frame.steps_mut().phase = Phase::Step {
+        deadline_ms,
+        stall_deadline_ms,
+        sign,
+        motion_onset,
+    };
+    IntentAction::WaitUntil {
+        deadline_ms: now_ms.saturating_add(POLL_INTERVAL_MS),
     }
 }
 

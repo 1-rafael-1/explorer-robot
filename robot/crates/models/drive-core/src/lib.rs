@@ -37,6 +37,7 @@ mod correction_step;
 mod distance;
 pub mod drive_tuning;
 mod idle;
+mod rate_filter;
 mod rotation;
 pub mod standby;
 mod travel;

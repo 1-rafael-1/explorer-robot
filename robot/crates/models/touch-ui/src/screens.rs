@@ -20,7 +20,7 @@ use crate::{
     buffer::TextBuf,
     distance_cal::DistanceCalibrationResult,
     drive_tuning::DriveTuningResult,
-    imu::ImuReadout,
+    imu::{ImuReadout, ImuReadoutKind},
     info_page::{InfoPage, InfoSection},
     rangefinder::RangefinderTestReadout,
     straight_drive::{StraightDriveReadout, StraightDriveSummary},
@@ -761,6 +761,118 @@ pub enum Readout {
     DistanceCalibration(DistanceCalibrationResult),
     /// A completed Drive Tuning Calibration's held Result Report.
     DriveTuning(DriveTuningResult),
+}
+
+impl Readout {
+    /// The Procedure whose screen this readout shapes.
+    ///
+    /// The Basic Motor Test and the Motor Calibration share the Basic Motor
+    /// summary, and both direction-keyed Distance Calibrations share the Distance
+    /// Calibration Result Report; [`Readout::belongs_to`] is the full membership
+    /// test.
+    #[must_use]
+    pub const fn procedure(self) -> Procedure {
+        match self {
+            Self::Imu(readout) => match readout.kind {
+                ImuReadoutKind::SixAxis => Procedure::Imu6Axis,
+                ImuReadoutKind::NineAxis => Procedure::Imu9Axis,
+            },
+            Self::Rangefinder(_) => Procedure::RangefinderTest,
+            Self::BasicMotor(_) | Self::BasicMotorSummary(_) => Procedure::BasicMotor,
+            Self::StraightDrive(_) | Self::StraightDriveSummary(_) => Procedure::StraightDrive,
+            Self::TurnsTest(_) | Self::TurnsTestSummary(_) => Procedure::Turns,
+            Self::ArcDrive(_) | Self::ArcDriveSummary(_) => Procedure::ArcDrive,
+            Self::DistanceCalibration(_) => Procedure::DistanceCalibration,
+            Self::DriveTuning(_) => Procedure::DriveTuning,
+        }
+    }
+
+    /// Whether this readout is a finished Result Report summary rather than live
+    /// telemetry.
+    #[must_use]
+    pub const fn is_summary(self) -> bool {
+        matches!(
+            self,
+            Self::BasicMotorSummary(_)
+                | Self::StraightDriveSummary(_)
+                | Self::TurnsTestSummary(_)
+                | Self::ArcDriveSummary(_)
+                | Self::DistanceCalibration(_)
+                | Self::DriveTuning(_)
+        )
+    }
+
+    /// Whether this readout may be shown for `procedure`.
+    ///
+    /// Every variant maps to one Procedure except the two shared summaries:
+    /// [`Readout::BasicMotorSummary`] serves the Basic Motor Test and the Motor
+    /// Calibration, and [`Readout::DistanceCalibration`] serves both distance
+    /// calibration directions.
+    #[must_use]
+    pub const fn belongs_to(self, procedure: Procedure) -> bool {
+        match (self, procedure) {
+            (Self::Imu(readout), Procedure::Imu6Axis) => matches!(readout.kind, ImuReadoutKind::SixAxis),
+            (Self::Imu(readout), Procedure::Imu9Axis) => matches!(readout.kind, ImuReadoutKind::NineAxis),
+            (Self::Rangefinder(_), Procedure::RangefinderTest)
+            | (Self::BasicMotor(_), Procedure::BasicMotor)
+            | (Self::BasicMotorSummary(_), Procedure::BasicMotor | Procedure::MotorCalibration)
+            | (Self::StraightDrive(_) | Self::StraightDriveSummary(_), Procedure::StraightDrive)
+            | (Self::TurnsTest(_) | Self::TurnsTestSummary(_), Procedure::Turns)
+            | (Self::ArcDrive(_) | Self::ArcDriveSummary(_), Procedure::ArcDrive)
+            | (Self::DistanceCalibration(_), Procedure::DistanceCalibration | Procedure::DistanceCalibrationReverse)
+            | (Self::DriveTuning(_), Procedure::DriveTuning) => true,
+            _ => false,
+        }
+    }
+
+    /// The placeholder live readout a Procedure shows before its producer
+    /// publishes telemetry, or `None` when the Procedure shows no such readout.
+    ///
+    /// The Rangefinder Test's placeholder carries the firmware's Floor-Drop
+    /// threshold, so its adapter supplies that waiting readout itself.
+    #[must_use]
+    pub const fn waiting(procedure: Procedure) -> Option<Self> {
+        match procedure {
+            Procedure::Imu6Axis => Some(Self::Imu(ImuReadout::waiting(ImuReadoutKind::SixAxis))),
+            Procedure::Imu9Axis => Some(Self::Imu(ImuReadout::waiting(ImuReadoutKind::NineAxis))),
+            Procedure::BasicMotor => Some(Self::BasicMotor(BasicMotorReadout::waiting())),
+            Procedure::StraightDrive => Some(Self::StraightDrive(StraightDriveReadout::waiting())),
+            Procedure::Turns => Some(Self::TurnsTest(TurnsTestReadout::waiting())),
+            Procedure::ArcDrive => Some(Self::ArcDrive(ArcDriveReadout::waiting())),
+            Procedure::MotorCalibration
+            | Procedure::DmpCompassCalibration
+            | Procedure::Attitude
+            | Procedure::DistanceCalibration
+            | Procedure::DistanceCalibrationReverse
+            | Procedure::DriveTuning
+            | Procedure::CoastAndAvoid
+            | Procedure::AttemptStraight
+            | Procedure::RangefinderTest => None,
+        }
+    }
+
+    /// The empty Result Report a Procedure shows while its held summary is
+    /// absent, or `None` when the Procedure has no such fallback.
+    #[must_use]
+    pub const fn empty_summary(procedure: Procedure) -> Option<Self> {
+        match procedure {
+            Procedure::BasicMotor => Some(Self::BasicMotorSummary(BasicMotorSummary::empty())),
+            Procedure::StraightDrive => Some(Self::StraightDriveSummary(StraightDriveSummary::empty())),
+            Procedure::Turns => Some(Self::TurnsTestSummary(TurnsTestSummary::empty())),
+            Procedure::ArcDrive => Some(Self::ArcDriveSummary(ArcDriveSummary::empty())),
+            Procedure::MotorCalibration
+            | Procedure::DmpCompassCalibration
+            | Procedure::Attitude
+            | Procedure::DistanceCalibration
+            | Procedure::DistanceCalibrationReverse
+            | Procedure::DriveTuning
+            | Procedure::CoastAndAvoid
+            | Procedure::AttemptStraight
+            | Procedure::Imu6Axis
+            | Procedure::Imu9Axis
+            | Procedure::RangefinderTest => None,
+        }
+    }
 }
 
 /// The neutral content of a running/status screen.

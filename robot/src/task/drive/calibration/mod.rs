@@ -50,14 +50,11 @@ pub mod motor;
 use defmt::{error, warn};
 use embassy_executor::Spawner;
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
-use touch_ui::{Procedure, SummaryStatus};
+use touch_ui::{Procedure, Readout, SummaryStatus};
 
 use self::distance::{DistanceDecision, DriveOutcome};
 use crate::{
-    system::state::{
-        calibration,
-        drive_test_readout::{self, DriveTestSummary},
-    },
+    system::state::{calibration, drive_test_readout},
     task::{
         drive::DriveDirection,
         procedure::Claim,
@@ -274,14 +271,14 @@ async fn distance_calibration_task(claim: Claim, direction: DriveDirection) {
             let result = distance::result_summary(direction, &outcome);
             match outcome.status {
                 SummaryStatus::Saved => {
-                    drive_test_readout::publish_summary(DriveTestSummary::DistanceCalibration(result)).await;
+                    drive_test_readout::publish_summary(Readout::DistanceCalibration(result)).await;
                     claim.complete("Calibration saved").await;
                 }
                 SummaryStatus::NotSaved(reason) | SummaryStatus::Unconfirmed(reason) => {
                     // The measurement was rejected or the write was not confirmed:
                     // restore the previous direction scale, hold the Result Report
                     // and fail with the reason the operator needs to see.
-                    drive_test_readout::publish_summary(DriveTestSummary::DistanceCalibration(result)).await;
+                    drive_test_readout::publish_summary(Readout::DistanceCalibration(result)).await;
                     distance::abort().await;
                     claim.fail(reason).await;
                 }

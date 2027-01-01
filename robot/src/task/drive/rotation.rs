@@ -5,7 +5,7 @@
 //! adapter half: it starts and stops the rotation IMU (and, with `telemetry_logs`,
 //! encoder sampling), drains the IMU feedback channel and reads the latest
 //! encoder sample, builds an [`Observation`], executes the model's
-//! [`IntentAction`]s, keeps the drive interrupt selected around every
+//! [`drive_core::IntentAction`]s, keeps the drive interrupt selected around every
 //! `WaitUntil`, and maps the model's terminal outcome onto the drive task's
 //! completion.
 //!
@@ -18,8 +18,7 @@
 //! `defmt`.
 
 use drive_core::{
-    DriveFault, EncoderSample, Intent, IntentAction, IntentParams, Observation, RotationDirection, RotationMotion,
-    YawSample,
+    DriveFault, EncoderSample, Intent, IntentParams, Observation, RotationDirection, RotationMotion, Step, YawSample,
 };
 use embassy_time::Instant;
 
@@ -27,7 +26,7 @@ use crate::{
     system::state::{calibration, motion},
     task::{
         drive::{
-            adapter::{self, ActionGuard, IntentPoll, MAX_ACTIONS_PER_OBSERVATION},
+            adapter::{self, IntentPoll, MAX_ACTIONS_PER_OBSERVATION, ModelRunLabels, ObservationSource, StepTrace},
             clear_imu_measurements,
             sensors::{
                 control as lifecycle,
@@ -103,24 +102,69 @@ pub(super) async fn init(
 pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) -> IntentPoll {
     // The intent's start action must not consume a sample that arrives before the
     // first control tick; the host contract starts with an empty observation.
-    let mut observation = Observation {
+    let initial_observation = Observation {
         now_ms: Instant::now().as_millis(),
         encoder: None,
         yaw: None,
         body_motion: None,
     };
-    let mut guard = ActionGuard::new();
-    #[cfg(feature = "telemetry_logs")]
-    let mut first_sample_logged = false;
-    #[cfg(feature = "telemetry_logs")]
-    let mut last_trace_logged_ms: Option<u64> = None;
+    let mut observation_source = RotationObservation { started_at_ms };
+    let mut trace = RotationTrace::new();
+    adapter::run_model(
+        model,
+        DriveCalibrationPath::Trimmed,
+        initial_observation,
+        &mut observation_source,
+        &mut trace,
+        ModelRunLabels {
+            outcome_missing: DriveFault::RotationTimeout.label(),
+            action_loop: ACTION_LOOP_LABEL,
+        },
+    )
+    .await
+}
 
-    loop {
-        let step = model.step(&observation);
+/// Observations from the rotation IMU, encoder and adapter clock.
+struct RotationObservation {
+    /// The turn's start timestamp, so the IMU drain ignores stale samples.
+    started_at_ms: u64,
+}
 
+impl ObservationSource for RotationObservation {
+    async fn observe(&mut self) -> Observation {
+        build_observation(self.started_at_ms).await
+    }
+}
+
+/// The rotation adapter's decision-trace logger.
+struct RotationTrace {
+    /// Whether the one-time `rotate_exact` start line has been logged.
+    #[cfg(feature = "telemetry_logs")]
+    first_sample_logged: bool,
+    /// Adapter-clock time of the last logged decision trace, for throttling.
+    #[cfg(feature = "telemetry_logs")]
+    last_trace_logged_ms: Option<u64>,
+}
+
+impl RotationTrace {
+    /// A trace logger with no first sample or logged interval yet.
+    const fn new() -> Self {
+        Self {
+            #[cfg(feature = "telemetry_logs")]
+            first_sample_logged: false,
+            #[cfg(feature = "telemetry_logs")]
+            last_trace_logged_ms: None,
+        }
+    }
+}
+
+impl StepTrace for RotationTrace {
+    fn trace(&mut self, step: &Step, observation: &Observation) {
         #[cfg(feature = "telemetry_logs")]
-        if !first_sample_logged && let Some(target_yaw) = step.trace.and_then(|trace| trace.target_yaw_deg) {
-            first_sample_logged = true;
+        if !self.first_sample_logged
+            && let Some(target_yaw) = step.trace.and_then(|trace| trace.target_yaw_deg)
+        {
+            self.first_sample_logged = true;
             defmt::info!(
                 "rotate_exact start: yaw={=?} target_yaw={=f32}°",
                 observation.yaw.map(|sample| sample.yaw_deg),
@@ -132,12 +176,13 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
         if let Some(trace) = step.trace {
             let is_command = matches!(
                 step.action,
-                IntentAction::SetTracks { .. } | IntentAction::CorrectionStep { .. }
+                drive_core::IntentAction::SetTracks { .. } | drive_core::IntentAction::CorrectionStep { .. }
             );
-            let interval_due = last_trace_logged_ms
+            let interval_due = self
+                .last_trace_logged_ms
                 .is_none_or(|last| observation.now_ms.saturating_sub(last) >= TRACE_LOG_INTERVAL_MS);
             if is_command || interval_due {
-                last_trace_logged_ms = Some(observation.now_ms);
+                self.last_trace_logged_ms = Some(observation.now_ms);
                 defmt::info!(
                     "rotate_exact trace: yaw={=?} target={=?} remaining={=f32} left_revs={=f32} right_revs={=f32} l={=?} r={=?} deadline={=?} rate={=?} predicted_rest={=?} handoff={=str} step={=?} outcome={=str} rest_delta={=?} step_target={=?} effort={=?} retry={=?} stalled={=?}",
                     trace.yaw_deg,
@@ -161,29 +206,15 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
                 );
             }
         }
+        #[cfg(not(feature = "telemetry_logs"))]
+        let _ = (step, observation);
+    }
 
-        match step.action {
-            IntentAction::WaitUntil { deadline_ms } => {
-                guard.reset();
-                match adapter::wait_until(deadline_ms).await {
-                    Some(kind) => return IntentPoll::Interrupt(kind),
-                    None => observation = build_observation(started_at_ms).await,
-                }
-            }
-            IntentAction::Finished => {
-                return IntentPoll::Step(adapter::terminal(model, DriveFault::RotationTimeout.label()));
-            }
-            action => {
-                adapter::execute_non_blocking(action, DriveCalibrationPath::Trimmed).await;
-                if !guard.record() {
-                    defmt::error!(
-                        "rotate_exact: more than {} non-blocking actions per observation",
-                        MAX_ACTIONS_PER_OBSERVATION
-                    );
-                    return IntentPoll::Step(adapter::adapter_failure(model, ACTION_LOOP_LABEL));
-                }
-            }
-        }
+    fn action_loop_exceeded(&mut self) {
+        defmt::error!(
+            "rotate_exact: more than {} non-blocking actions per observation",
+            MAX_ACTIONS_PER_OBSERVATION
+        );
     }
 }
 

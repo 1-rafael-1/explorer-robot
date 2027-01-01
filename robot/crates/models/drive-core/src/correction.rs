@@ -79,12 +79,12 @@
 use drive_geometry::angle::normalize_angle_deg;
 
 use crate::{
-    DriveFault, IntentAction, Observation, RotationDirection, StepOutcome, YawRateEstimator, YawSample,
-    correction_step::{CorrectionStepState, Phase, RestConfirmation, RestPurpose, rotation_step_speeds},
-    tuning::{
-        DriveTuning, FINE_EARLY_STOP_STEP_FRACTION, FINE_STEP_RATE_FILTER_TAU_MS, MIN_PREDICTED_STEP_DELTA_DEG,
-        POLL_INTERVAL_MS, REST_POLL_MS, REST_WINDOW_MS,
+    DriveFault, IntentAction, Observation, RotationDirection, YawRateEstimator, YawSample,
+    correction_step::{
+        CorrectionStepState, RestSample, StepFrame, StepObservation, StepResponseMeasurement, advance,
+        rotation_step_speeds,
     },
+    tuning::{DriveTuning, FINE_EARLY_STOP_STEP_FRACTION, FINE_STEP_RATE_FILTER_TAU_MS, MIN_PREDICTED_STEP_DELTA_DEG},
     yaw_rate::{StopModel, rate_toward_target},
 };
 
@@ -300,8 +300,6 @@ pub struct Correction {
     deadline_fault: DriveFault,
     /// Fine-landing policy: fallback tolerance and short-step stopping mode.
     policy: FineLandingPolicy,
-    /// Yaw and sample time that anchored the current braked-rest window.
-    rest_anchor: Option<(f32, u64)>,
     /// The terminal result, present once the correction has finished.
     terminal: Option<CorrectionTerminal>,
     /// Shared Correction Step state and phase machine.
@@ -355,7 +353,6 @@ impl Correction {
             deadline_ms,
             deadline_fault,
             policy,
-            rest_anchor: None,
             terminal: None,
             steps: CorrectionStepState::new(yaw_deg, estimator.rate_deg_per_ms(), now_ms, tuning),
             estimator,
@@ -371,87 +368,7 @@ impl Correction {
     /// (rest expiry, iteration entry) are resolved inside this call, so every
     /// return is exactly one action for the adapter.
     pub fn step(&mut self, obs: &Observation) -> IntentAction {
-        loop {
-            if !matches!(self.steps.phase, Phase::Finished) && obs.now_ms > self.deadline_ms {
-                return self.fail_overall_timeout(obs);
-            }
-
-            match self.steps.phase {
-                Phase::Rest { deadline_ms, purpose } => {
-                    if let Some(action) = self.rest_action(obs, deadline_ms, purpose) {
-                        return action;
-                    }
-                }
-                Phase::IterationEntry => {
-                    if self.finished_at_rest() {
-                        self.complete(obs.now_ms);
-                        return IntentAction::Finished;
-                    }
-
-                    self.steps.enter_iteration();
-                    let sign = self.heading.error_sign();
-                    let remaining = self.heading.remaining();
-                    self.steps.set_step_target(remaining, sign);
-                    return self.begin_step(obs.now_ms, sign);
-                }
-                Phase::Step {
-                    deadline_ms,
-                    stall_deadline_ms,
-                    sign,
-                    motion_onset,
-                } => {
-                    if obs.now_ms > deadline_ms {
-                        // Consume any sample already in this observation so the
-                        // rest window starts from samples after the brake.
-                        self.absorb(obs);
-                        self.begin_stop(obs.now_ms, sign, StepOutcome::Timeout, motion_onset);
-                        return IntentAction::BrakeAll;
-                    }
-
-                    let mut motion_onset = motion_onset;
-                    if self.absorb(obs).is_some() {
-                        let rate = self.estimator.rate_deg_per_ms();
-                        let onset = rate.is_some_and(|rate| rate.abs() >= self.tuning.motion_onset_rate_deg_per_ms);
-                        if onset {
-                            motion_onset = true;
-                            self.steps.stalled = false;
-                        }
-                        self.steps.phase = Phase::Step {
-                            deadline_ms,
-                            stall_deadline_ms,
-                            sign,
-                            motion_onset,
-                        };
-
-                        if self.heading.error_sign() != sign {
-                            self.begin_stop(obs.now_ms, sign, StepOutcome::Overshoot, motion_onset);
-                            return IntentAction::BrakeAll;
-                        }
-
-                        if motion_onset {
-                            let rate_toward =
-                                rate.map_or(0.0, |rate| rate_toward_target(rate, self.heading.direction()));
-                            let predicted_remaining =
-                                self.remaining_deg() - rate_toward * self.stop_model.stop_time_ms();
-                            if self.steps.step_target_reached(predicted_remaining, sign) {
-                                self.begin_stop(obs.now_ms, sign, StepOutcome::PredictedRestReached, motion_onset);
-                                return IntentAction::BrakeAll;
-                            }
-                        }
-                    }
-
-                    if !motion_onset && obs.now_ms >= stall_deadline_ms {
-                        self.begin_stop(obs.now_ms, sign, StepOutcome::Stalled, motion_onset);
-                        self.steps.stalled = true;
-                        return IntentAction::BrakeAll;
-                    }
-
-                    let deadline_ms = obs.now_ms.saturating_add(POLL_INTERVAL_MS);
-                    return IntentAction::WaitUntil { deadline_ms };
-                }
-                Phase::Finished => return IntentAction::Finished,
-            }
-        }
+        advance(self, obs)
     }
 
     /// The newest yaw the correction has seen, in degrees.
@@ -481,7 +398,7 @@ impl Correction {
     #[must_use]
     pub fn predicted_rest_yaw_deg(&self) -> f32 {
         self.stop_model
-            .predicted_rest_yaw(self.last_yaw(), self.estimator.rate_deg_per_ms())
+            .predicted_rest_position(self.last_yaw(), self.estimator.rate_deg_per_ms())
     }
 
     /// Zero-based index of the current or latest Correction Step.
@@ -494,7 +411,7 @@ impl Correction {
     /// The current or latest Correction Step outcome/detail.
     #[cfg(feature = "trace")]
     #[must_use]
-    pub const fn step_outcome(&self) -> Option<StepOutcome> {
+    pub const fn step_outcome(&self) -> Option<crate::StepOutcome> {
         self.steps.step_outcome
     }
 
@@ -553,131 +470,6 @@ impl Correction {
         }
     }
 
-    /// Advance the braked rest check, returning the adapter action or `None`
-    /// when rest is confirmed and the purpose continues inside this call.
-    fn rest_action(&mut self, obs: &Observation, deadline_ms: u64, purpose: RestPurpose) -> Option<IntentAction> {
-        if let Some(sample) = self.absorb(obs) {
-            match self.rest_anchor {
-                Some((anchor_yaw, anchor_ms)) => {
-                    if normalize_angle_deg(sample.yaw_deg - anchor_yaw).abs() > self.tuning.rest_delta_deg {
-                        self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
-                    } else if sample.timestamp_ms.saturating_sub(anchor_ms) >= REST_WINDOW_MS {
-                        self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
-                        self.confirm_rest(sample.yaw_deg);
-                        self.measure_step_response(sample.yaw_deg);
-                        let converged = self.converged();
-                        let finished_at_rest = self.finished_at_rest();
-                        let within_fallback = self.within_fallback();
-                        let remaining = self.heading.remaining();
-                        let error_sign = self.heading.error_sign();
-                        let tuning = self.tuning;
-                        let confirmation = self.steps.confirm_rest(
-                            purpose,
-                            converged,
-                            finished_at_rest,
-                            within_fallback,
-                            remaining,
-                            error_sign,
-                            &tuning,
-                        );
-                        match confirmation {
-                            RestConfirmation::Complete => {
-                                self.set_terminal(None, obs.now_ms);
-                                return Some(IntentAction::Finished);
-                            }
-                            RestConfirmation::Exhausted => {
-                                self.set_terminal(Some(DriveFault::CorrectionExhausted), obs.now_ms);
-                                return Some(IntentAction::Finished);
-                            }
-                            RestConfirmation::IterationEntry => return None,
-                            RestConfirmation::RetryStep { sign } => return Some(self.begin_step(obs.now_ms, sign)),
-                        }
-                    }
-                }
-                None => {
-                    self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
-                }
-            }
-        }
-
-        if obs.now_ms >= deadline_ms {
-            self.fail(DriveFault::CorrectionTimeout, obs.now_ms);
-            return Some(IntentAction::Finished);
-        }
-
-        let next_deadline = obs.now_ms.saturating_add(REST_POLL_MS).min(deadline_ms);
-        Some(IntentAction::WaitUntil {
-            deadline_ms: next_deadline,
-        })
-    }
-
-    /// Observe the stop that just reached rest and reset the estimator's motion
-    /// state for the next step.
-    fn confirm_rest(&mut self, rest_yaw: f32) {
-        let min_rate = if self.policy.responsive_short_steps {
-            self.tuning.fine_stop_observe_rate_deg_per_ms
-        } else {
-            self.tuning.min_stop_observe_rate_deg_per_ms
-        };
-        if let Some(stop) = self.steps.pending_stop.take() {
-            self.stop_model
-                .observe_stop_with_min_rate(stop.position, stop.rate_per_ms, rest_yaw, min_rate);
-        }
-        self.estimator.reset_motion();
-    }
-
-    /// Measure the rest delta of the step that just reached Braked Rest and blend
-    /// its response ratio into the adaptive step gain.
-    fn measure_step_response(&mut self, rest_yaw: f32) {
-        let post_remaining = self.heading.remaining_at(rest_yaw);
-        let tuning = self.tuning;
-        if let Some(measured) =
-            self.steps
-                .measure_step_response(post_remaining, MIN_PREDICTED_STEP_DELTA_DEG, false, &tuning)
-        {
-            self.last_rest_delta_deg = Some(measured.rest_delta);
-        }
-    }
-
-    /// Enter the next Correction Step and return its guard-bypassing action.
-    fn begin_step(&mut self, now_ms: u64, sign: i8) -> IntentAction {
-        let speeds = self.step_speeds(sign);
-        self.steps.begin_step(now_ms, sign, speeds)
-    }
-
-    /// Begin the braked rest check after a step ends at `now_ms`.
-    fn begin_stop(&mut self, now_ms: u64, sign: i8, outcome: StepOutcome, motion_onset: bool) {
-        let rate = self.estimator.rate_deg_per_ms();
-        let yaw = self.heading.last_yaw();
-        let expected_delta = if motion_onset {
-            let predicted_rest = self.stop_model.predicted_rest_yaw(yaw, rate);
-            let predicted_remaining = self.heading.remaining_at(predicted_rest);
-            self.steps.expected_step_delta(sign, predicted_remaining)
-        } else {
-            0.0
-        };
-        self.rest_anchor = None;
-        let tuning = self.tuning;
-        self.steps
-            .begin_stop(now_ms, sign, outcome, motion_onset, yaw, rate, expected_delta, &tuning);
-    }
-
-    /// Fail the correction when the owning phase's overall deadline has passed.
-    ///
-    /// A running Correction Step brakes before finishing; any other phase is
-    /// already braked or between actions and finishes directly.
-    fn fail_overall_timeout(&mut self, obs: &Observation) -> IntentAction {
-        if matches!(self.steps.phase, Phase::Step { .. }) {
-            self.absorb(obs);
-            self.steps.pending_step = None;
-            self.fail(self.deadline_fault, obs.now_ms);
-            IntentAction::BrakeAll
-        } else {
-            self.fail(self.deadline_fault, obs.now_ms);
-            IntentAction::Finished
-        }
-    }
-
     /// Whether the remaining error is inside the handoff's tolerance.
     fn converged(&self) -> bool {
         self.remaining_deg().abs() <= self.heading.tolerance_deg()
@@ -710,31 +502,6 @@ impl Correction {
         self.remaining_deg().abs() <= last_delta.abs() * FINE_EARLY_STOP_STEP_FRACTION
     }
 
-    /// The track speeds for one Correction Step at the current effort.
-    ///
-    /// A positive error keeps the commanded direction; a non-positive one
-    /// reverses it.
-    fn step_speeds(&self, sign: i8) -> (i8, i8) {
-        rotation_step_speeds(self.steps.effort, sign, self.heading.direction())
-    }
-
-    /// Record a successful convergence that needs no further motor command.
-    const fn complete(&mut self, now_ms: u64) {
-        self.steps.complete();
-        self.set_terminal(None, now_ms);
-    }
-
-    /// Record a terminal correction failure at `now_ms`.
-    fn fail(&mut self, fault: DriveFault, now_ms: u64) {
-        self.steps.fail();
-        self.set_terminal(Some(fault), now_ms);
-    }
-
-    /// Write the correction-inclusive terminal result at `now_ms`.
-    const fn set_terminal(&mut self, fault: Option<DriveFault>, now_ms: u64) {
-        self.terminal = Some(self.terminal_result(fault, now_ms));
-    }
-
     /// The correction-inclusive terminal result at `now_ms`.
     const fn terminal_result(&self, fault: Option<DriveFault>, now_ms: u64) -> CorrectionTerminal {
         CorrectionTerminal {
@@ -743,5 +510,147 @@ impl Correction {
             angle_error_deg: -self.heading.remaining(),
             duration_ms: now_ms.saturating_sub(self.started_at_ms),
         }
+    }
+}
+
+impl StepFrame for Correction {
+    fn steps(&self) -> &CorrectionStepState {
+        &self.steps
+    }
+
+    fn steps_mut(&mut self) -> &mut CorrectionStepState {
+        &mut self.steps
+    }
+
+    fn tuning(&self) -> DriveTuning {
+        self.tuning
+    }
+
+    fn overall_deadline_ms(&self) -> u64 {
+        self.deadline_ms
+    }
+
+    fn overall_timeout_fault(&self) -> DriveFault {
+        self.deadline_fault
+    }
+
+    fn rest_timeout_fault(&self) -> DriveFault {
+        DriveFault::CorrectionTimeout
+    }
+
+    fn on_overall_timeout(&mut self, obs: &Observation) {
+        self.absorb(obs);
+    }
+
+    fn rest_sample(&mut self, obs: &Observation) -> RestSample {
+        self.absorb(obs)
+            .map_or(RestSample::Unobserved, |sample| RestSample::Position {
+                position: sample.yaw_deg,
+                timestamp_ms: sample.timestamp_ms,
+            })
+    }
+
+    fn confirm_rest(&mut self) {
+        let rest_yaw = self.heading.last_yaw();
+        let min_rate = if self.policy.responsive_short_steps {
+            self.tuning.fine_stop_observe_rate_deg_per_ms
+        } else {
+            self.tuning.min_stop_observe_rate_deg_per_ms
+        };
+        if let Some(stop) = self.steps.pending_stop.take() {
+            self.stop_model
+                .observe_stop_with_min_rate(stop.position, stop.rate_per_ms, rest_yaw, min_rate);
+        }
+        self.estimator.reset_motion();
+    }
+
+    fn on_step_response(&mut self, measurement: Option<StepResponseMeasurement>) {
+        if let Some(measured) = measurement {
+            self.last_rest_delta_deg = Some(measured.rest_delta);
+        }
+    }
+
+    fn min_predicted_step_delta(&self) -> f32 {
+        MIN_PREDICTED_STEP_DELTA_DEG
+    }
+
+    fn reject_non_finite_ratio(&self) -> bool {
+        false
+    }
+
+    fn position(&self) -> f32 {
+        self.heading.last_yaw()
+    }
+
+    fn rate(&self) -> Option<f32> {
+        self.estimator.rate_deg_per_ms()
+    }
+
+    fn predicted_rest(&self) -> f32 {
+        self.stop_model.predicted_rest_position(self.position(), self.rate())
+    }
+
+    fn remaining_at_position(&self, position: f32) -> f32 {
+        self.heading.remaining_at(position)
+    }
+
+    fn remaining(&self) -> f32 {
+        self.heading.remaining()
+    }
+
+    fn error_sign(&self) -> i8 {
+        self.heading.error_sign()
+    }
+
+    fn converged(&self) -> bool {
+        Self::converged(self)
+    }
+
+    fn completed_at_rest(&self) -> bool {
+        self.finished_at_rest()
+    }
+
+    fn within_fallback(&self) -> bool {
+        Self::within_fallback(self)
+    }
+
+    fn predicted_remaining_for_step(&self) -> f32 {
+        let rate_toward = self
+            .rate()
+            .map_or(0.0, |rate| rate_toward_target(rate, self.heading.direction()));
+        self.remaining_deg() - rate_toward * self.stop_model.stop_time_ms()
+    }
+
+    fn observe_step(&mut self, obs: &Observation) -> StepObservation {
+        if self.absorb(obs).is_some() {
+            let onset = self
+                .rate()
+                .is_some_and(|rate| rate.abs() >= self.tuning.motion_onset_rate_deg_per_ms);
+            StepObservation {
+                fresh: true,
+                motion_onset: onset,
+            }
+        } else {
+            StepObservation {
+                fresh: false,
+                motion_onset: false,
+            }
+        }
+    }
+
+    fn on_step_timeout(&mut self, obs: &Observation) {
+        self.absorb(obs);
+    }
+
+    fn on_begin_step(&mut self, _sign: i8) {}
+
+    fn on_begin_stop(&mut self) {}
+
+    fn step_speeds(&self, effort: u8, sign: i8) -> (i8, i8) {
+        rotation_step_speeds(effort, sign, self.heading.direction())
+    }
+
+    fn set_terminal(&mut self, fault: Option<DriveFault>, now_ms: u64) {
+        self.terminal = Some(self.terminal_result(fault, now_ms));
     }
 }

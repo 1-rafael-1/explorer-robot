@@ -12,13 +12,13 @@
 //! `WaitUntil`, and maps the model's terminal outcome onto the drive task's
 //! completion and `fault.label()`.
 
-use drive_core::{EncoderSample, Intent, IntentAction, IntentParams, Observation};
+use drive_core::{EncoderSample, Intent, IntentParams, Observation, Step};
 use embassy_time::Instant;
 
 use crate::{
     system::state::calibration,
     task::drive::{
-        adapter::{self, ActionGuard, IntentPoll},
+        adapter::{self, IntentPoll, ModelRunLabels, ObservationSource, StepTrace},
         sensors::{control as lifecycle, data as feedback},
         state::ActiveIntent,
         types::DriveCalibrationPath,
@@ -92,31 +92,44 @@ pub(super) async fn run_idle_poll(model: &mut Intent) -> IntentPoll {
 /// `watch_encoder` is true for brake/coast, whose model reads settle deltas, and
 /// false for idle, which starts and reads no sensors outside `telemetry_logs`.
 async fn run_model_poll(model: &mut Intent, watch_encoder: bool, label: &'static str) -> IntentPoll {
-    let mut observation = build_observation(watch_encoder).await;
-    let mut guard = ActionGuard::new();
+    let initial_observation = build_observation(watch_encoder).await;
+    let mut observation_source = SettleObservation { watch_encoder };
+    let mut trace = SettleTrace { label };
+    adapter::run_model(
+        model,
+        DriveCalibrationPath::Trimmed,
+        initial_observation,
+        &mut observation_source,
+        &mut trace,
+        ModelRunLabels {
+            outcome_missing: OUTCOME_MISSING_LABEL,
+            action_loop: ACTION_LOOP_LABEL,
+        },
+    )
+    .await
+}
 
-    loop {
-        log_settle_encoder(&observation, label);
-        let step = model.step(&observation);
+/// Observations from the adapter clock and, for brake/coast, the encoder.
+struct SettleObservation {
+    /// Whether the intent reads settle encoder deltas.
+    watch_encoder: bool,
+}
 
-        match step.action {
-            IntentAction::WaitUntil { deadline_ms } => {
-                guard.reset();
-                match adapter::wait_until(deadline_ms).await {
-                    Some(kind) => return IntentPoll::Interrupt(kind),
-                    None => observation = build_observation(watch_encoder).await,
-                }
-            }
-            IntentAction::Finished => {
-                return IntentPoll::Step(adapter::terminal(model, OUTCOME_MISSING_LABEL));
-            }
-            action => {
-                adapter::execute_non_blocking(action, DriveCalibrationPath::Trimmed).await;
-                if !guard.record() {
-                    return IntentPoll::Step(adapter::adapter_failure(model, ACTION_LOOP_LABEL));
-                }
-            }
-        }
+impl ObservationSource for SettleObservation {
+    async fn observe(&mut self) -> Observation {
+        build_observation(self.watch_encoder).await
+    }
+}
+
+/// The settle adapter's raw encoder trace logger.
+struct SettleTrace {
+    /// The trace phase label (`brake_coast` or `idle`).
+    label: &'static str,
+}
+
+impl StepTrace for SettleTrace {
+    fn trace(&mut self, _step: &Step, observation: &Observation) {
+        log_settle_encoder(observation, self.label);
     }
 }
 

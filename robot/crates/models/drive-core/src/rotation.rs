@@ -197,7 +197,7 @@ impl RotationState {
             correction_started_at_ms: None,
             last_error_sign: 0,
             started_at_ms,
-            estimator: YawRateEstimator::new_with_tuning(tuning),
+            estimator: YawRateEstimator::new(),
             stop_model: StopModel::new_with_tuning(tuning),
             tuning,
             phase: Phase::Start,
@@ -598,7 +598,7 @@ impl RotationState {
                     let predicted = self
                         .frame
                         .last_yaw()
-                        .map(|yaw| self.stop_model.predicted_rest_yaw(yaw, rate));
+                        .map(|yaw| self.stop_model.predicted_rest_position(yaw, rate));
                     (
                         rate,
                         predicted,

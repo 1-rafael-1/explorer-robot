@@ -16,7 +16,8 @@ use drive_geometry::angle::normalize_angle_deg;
 
 use crate::{
     RotationDirection, YawSample,
-    tuning::{DriveTuning, MAX_SAMPLE_GAP_MS, RATE_FILTER_TAU_MS, STOP_OBSERVE_ALPHA},
+    rate_filter::RateFilter,
+    tuning::{DriveTuning, RATE_FILTER_TAU_MS, STOP_OBSERVE_ALPHA},
 };
 
 // ── Filtered yaw-rate estimator ──────────────────────────────────────────────
@@ -25,20 +26,15 @@ use crate::{
 ///
 /// Angles may wrap across the ±180° seam; the sample delta is normalised before
 /// differencing. Duplicate or older timestamps are ignored, non-finite yaw is
-/// ignored, and a gap longer than [`MAX_SAMPLE_GAP_MS`] resets the baseline and
-/// clears the rate. The first valid difference seeds the filter directly; after
-/// [`Self::reset_motion`] the first fresh difference after rest also seeds the
-/// filter directly so motion onset is not delayed by filter memory.
+/// ignored, and a gap longer than [`crate::tuning::MAX_SAMPLE_GAP_MS`] resets
+/// the baseline and clears the rate. The first valid difference seeds the
+/// filter directly; after [`Self::reset_motion`] the first fresh difference
+/// after rest also seeds the filter directly so motion onset is not delayed by
+/// filter memory.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct YawRateEstimator {
-    /// Last accepted sample as `(yaw_deg, timestamp_ms)`.
-    last_sample: Option<(f32, u64)>,
-    /// Filtered yaw rate in degrees per millisecond, if a difference exists.
-    filtered_rate: Option<f32>,
-    /// Time constant of the exponential filter (milliseconds).
-    filter_tau_ms: f32,
-    /// Whether the next valid difference should seed the filter directly.
-    restart_filter: bool,
+    /// Shared exponential rate filter configured for wrapped yaw samples.
+    filter: RateFilter,
 }
 
 impl YawRateEstimator {
@@ -46,22 +42,8 @@ impl YawRateEstimator {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            last_sample: None,
-            filtered_rate: None,
-            filter_tau_ms: RATE_FILTER_TAU_MS,
-            restart_filter: false,
+            filter: RateFilter::new(RATE_FILTER_TAU_MS, true),
         }
-    }
-
-    /// Create an estimator with no samples for a resolved drive tuning.
-    ///
-    /// Rate-filter time constants are fixed design policy today, so the tuning
-    /// is accepted for constructor parity and the estimator reads no field of
-    /// it yet; calibrated filter parameters can join without changing callers.
-    #[must_use]
-    #[allow(clippy::needless_pass_by_value)]
-    pub const fn new_with_tuning(_tuning: DriveTuning) -> Self {
-        Self::new()
     }
 
     /// Create an estimator with a different filter time constant (milliseconds).
@@ -71,9 +53,10 @@ impl YawRateEstimator {
     /// [`RATE_FILTER_TAU_MS`]. The time constant only affects future samples, so
     /// a rate already seeded from the owning phase is preserved.
     #[must_use]
-    pub(crate) const fn with_filter_tau_ms(mut self, filter_tau_ms: f32) -> Self {
-        self.filter_tau_ms = filter_tau_ms;
-        self
+    pub(crate) const fn with_filter_tau_ms(self, filter_tau_ms: f32) -> Self {
+        Self {
+            filter: self.filter.with_filter_tau_ms(filter_tau_ms),
+        }
     }
 
     /// Feed one timestamped yaw sample.
@@ -81,46 +64,19 @@ impl YawRateEstimator {
     /// Stale or duplicate timestamps, non-finite yaw values and a zero time
     /// difference leave the estimator unchanged.
     pub fn update(&mut self, sample: YawSample) {
-        if !sample.yaw_deg.is_finite() {
-            return;
-        }
-        let Some((last_yaw, last_ms)) = self.last_sample else {
-            self.last_sample = Some((sample.yaw_deg, sample.timestamp_ms));
-            return;
-        };
-        if sample.timestamp_ms <= last_ms {
-            return;
-        }
-        let dt = sample.timestamp_ms - last_ms;
-        self.last_sample = Some((sample.yaw_deg, sample.timestamp_ms));
-        if dt > MAX_SAMPLE_GAP_MS {
-            self.filtered_rate = None;
-            self.restart_filter = false;
-            return;
-        }
-
-        let delta = normalize_angle_deg(sample.yaw_deg - last_yaw);
-        #[allow(clippy::cast_precision_loss)]
-        let dt_f = dt as f32;
-        let raw_rate = delta / dt_f;
-        let alpha = dt_f / (self.filter_tau_ms + dt_f);
-        self.filtered_rate = Some(match self.filtered_rate {
-            Some(previous) if !self.restart_filter => previous + alpha * (raw_rate - previous),
-            _ => raw_rate,
-        });
-        self.restart_filter = false;
+        self.filter.update(sample.yaw_deg, sample.timestamp_ms);
     }
 
     /// The filtered yaw rate in degrees per millisecond, if available.
     #[must_use]
     pub const fn rate_deg_per_ms(&self) -> Option<f32> {
-        self.filtered_rate
+        self.filter.rate()
     }
 
     /// The last accepted yaw angle, if a sample has been seen.
     #[must_use]
     pub const fn last_yaw(&self) -> Option<f32> {
-        match self.last_sample {
+        match self.filter.last_sample() {
             Some((yaw, _)) => Some(yaw),
             None => None,
         }
@@ -129,7 +85,7 @@ impl YawRateEstimator {
     /// The last accepted sample timestamp, if a sample has been seen.
     #[must_use]
     pub const fn last_timestamp_ms(&self) -> Option<u64> {
-        match self.last_sample {
+        match self.filter.last_sample() {
             Some((_, timestamp_ms)) => Some(timestamp_ms),
             None => None,
         }
@@ -141,8 +97,7 @@ impl YawRateEstimator {
     /// filter directly, so a Correction Step detects motion onset without
     /// carrying the previous step's filter memory.
     pub const fn reset_motion(&mut self) {
-        self.filtered_rate = Some(0.0);
-        self.restart_filter = true;
+        self.filter.reset_motion();
     }
 }
 
@@ -162,12 +117,8 @@ impl Default for YawRateEstimator {
 /// travel Correction Step detects its own motion onset.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PositionRateEstimator {
-    /// Last accepted sample as `(position_revs, timestamp_ms)`.
-    last_sample: Option<(f32, u64)>,
-    /// Filtered rate in revolutions per millisecond, if a difference exists.
-    filtered_rate: Option<f32>,
-    /// Whether the next valid difference seeds the filter directly.
-    restart_filter: bool,
+    /// Shared exponential rate filter configured for unwrapped positions.
+    filter: RateFilter,
 }
 
 impl PositionRateEstimator {
@@ -175,62 +126,23 @@ impl PositionRateEstimator {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            last_sample: None,
-            filtered_rate: None,
-            restart_filter: false,
+            filter: RateFilter::new(RATE_FILTER_TAU_MS, false),
         }
-    }
-
-    /// Create an estimator with no samples for a resolved drive tuning.
-    ///
-    /// Rate-filter time constants are fixed design policy today, so the tuning
-    /// is accepted for constructor parity and the estimator reads no field of
-    /// it yet; calibrated filter parameters can join without changing callers.
-    #[must_use]
-    #[allow(clippy::needless_pass_by_value)]
-    pub const fn new_with_tuning(_tuning: DriveTuning) -> Self {
-        Self::new()
     }
 
     /// Feed one position sample in revolutions.
     pub fn update(&mut self, position_revs: f32, timestamp_ms: u64) {
-        if !position_revs.is_finite() {
-            return;
-        }
-        let Some((last_position, last_ms)) = self.last_sample else {
-            self.last_sample = Some((position_revs, timestamp_ms));
-            return;
-        };
-        if timestamp_ms <= last_ms {
-            return;
-        }
-        let dt = timestamp_ms - last_ms;
-        self.last_sample = Some((position_revs, timestamp_ms));
-        if dt > MAX_SAMPLE_GAP_MS {
-            self.filtered_rate = None;
-            self.restart_filter = false;
-            return;
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let dt_f = dt as f32;
-        let raw_rate = (position_revs - last_position) / dt_f;
-        let alpha = dt_f / (RATE_FILTER_TAU_MS + dt_f);
-        self.filtered_rate = Some(match self.filtered_rate {
-            Some(previous) if !self.restart_filter => previous + alpha * (raw_rate - previous),
-            _ => raw_rate,
-        });
-        self.restart_filter = false;
+        self.filter.update(position_revs, timestamp_ms);
     }
 
     /// The filtered rate in revolutions per millisecond, if available.
     pub const fn rate_per_ms(&self) -> Option<f32> {
-        self.filtered_rate
+        self.filter.rate()
     }
 
     /// Mark the robot as confirmed at rest.
     pub const fn reset_motion(&mut self) {
-        self.filtered_rate = Some(0.0);
-        self.restart_filter = true;
+        self.filter.reset_motion();
     }
 }
 
@@ -291,19 +203,11 @@ impl StopModel {
         self.stop_time_ms
     }
 
-    /// The heading the robot is predicted to rest at if it brakes now.
+    /// The position the robot is predicted to rest at if it brakes now.
     ///
-    /// `yaw_deg` is the current absolute yaw; `rate_deg_per_ms` is the filtered
-    /// absolute yaw rate, or `None` for no motion.
-    #[must_use]
-    pub fn predicted_rest_yaw(&self, yaw_deg: f32, rate_deg_per_ms: Option<f32>) -> f32 {
-        self.predicted_rest_position(yaw_deg, rate_deg_per_ms)
-    }
-
-    /// The linear position the robot is predicted to rest at if it brakes now.
-    ///
-    /// `position` and `rate_per_ms` share one position unit (sprocket
-    /// revolutions for the travel landing); `None` means no motion.
+    /// `position` and `rate_per_ms` share one position unit (degrees for a
+    /// heading landing, sprocket revolutions for the travel landing); `None`
+    /// means no motion.
     #[must_use]
     pub fn predicted_rest_position(&self, position: f32, rate_per_ms: Option<f32>) -> f32 {
         position + rate_per_ms.unwrap_or(0.0) * self.stop_time_ms

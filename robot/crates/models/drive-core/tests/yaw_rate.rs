@@ -161,14 +161,14 @@ fn rate_toward_target_projects_the_turn_direction() {
 fn stop_model_predicts_rest_and_blends_observed_stops() {
     let mut model = StopModel::new();
     assert_close(model.stop_time_ms(), 80.0);
-    assert_close(model.predicted_rest_yaw(0.0, Some(0.1)), 8.0);
-    assert_close(model.predicted_rest_yaw(5.0, None), 5.0);
+    assert_close(model.predicted_rest_position(0.0, Some(0.1)), 8.0);
+    assert_close(model.predicted_rest_position(5.0, None), 5.0);
 
     // A stop from yaw 0 at 0.1°/ms resting at 9° observed 90 ms; blended with
     // the 80 ms default that is 85 ms.
     model.observe_stop(0.0, Some(0.1), 9.0);
     assert_close(model.stop_time_ms(), 85.0);
-    assert_close(model.predicted_rest_yaw(0.0, Some(0.1)), 8.5);
+    assert_close(model.predicted_rest_position(0.0, Some(0.1)), 8.5);
 
     // A reverse stop is the same positive effective stopping time.
     model.observe_stop(0.0, Some(-0.1), -9.0);

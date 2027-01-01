@@ -18,7 +18,7 @@ use attitude_cal::AttitudeZero;
 use dmp_cal::DmpBiasSnapshot;
 use drive_core::{
     DriveTuning,
-    drive_tuning::{DRIVE_TUNING_RECORD_VERSION, DriveTuningRecord, DriveTuningSource, resolve_drive_tuning},
+    drive_tuning::{DRIVE_TUNING_RECORD_VERSION, DriveTuningRecord, DriveTuningSource, ResolvedDriveTuning},
 };
 use motor_cal::{
     Direction, DirectionSpeedTrim, MotorCalibrationRecord, POWER_STEPS, RECORD_FORMAT_VERSION,
@@ -281,23 +281,23 @@ impl CalibrationSummary {
         self
     }
 
-    /// Replace the Drive Tuning part from `record` and the loaded Motor
-    /// Calibration identity and floor, preserving the other four parts.
+    /// Replace the Drive Tuning part from `record` and the already-resolved
+    /// applied tuning, preserving the other four parts.
     ///
-    /// The applied tuning is resolved through the model's
-    /// [`resolve_drive_tuning`], so an absent or stale record carries the
-    /// compiled-default fallback (with the loaded motor floor's step ladder)
-    /// and the page can show that it did not come from a record. Passing
-    /// `None` for `record` clears the record identity but still publishes the
-    /// resolved defaults.
+    /// The firmware resolves the record once against the loaded Motor
+    /// Calibration identity and floor and passes the result here, so this leaf
+    /// is a display model over one resolved value. An absent or stale record
+    /// carries the compiled-default fallback (with the loaded motor floor's
+    /// step ladder) and the page can show that it did not come from a record.
+    /// Passing `None` for `record` clears the record identity but still
+    /// publishes the resolved defaults.
     #[must_use]
     pub const fn with_drive_tuning(
         mut self,
         record: Option<&DriveTuningRecord>,
-        loaded_motor_run_id: Option<u32>,
-        loaded_motor_floor_percent: Option<u8>,
+        resolved: ResolvedDriveTuning,
     ) -> Self {
-        self.drive_tuning = drive_tuning_summary(record, loaded_motor_run_id, loaded_motor_floor_percent);
+        self.drive_tuning = drive_tuning_summary(record, resolved);
         self
     }
 }
@@ -368,14 +368,8 @@ fn attitude_zero_summary(zero: &AttitudeZero) -> AttitudeZeroSummary {
     }
 }
 
-/// Build the Drive Tuning part from an optional record and the loaded motor
-/// calibration identity and floor.
-const fn drive_tuning_summary(
-    record: Option<&DriveTuningRecord>,
-    loaded_motor_run_id: Option<u32>,
-    loaded_motor_floor_percent: Option<u8>,
-) -> DriveTuningSummary {
-    let resolved = resolve_drive_tuning(record, loaded_motor_run_id, loaded_motor_floor_percent);
+/// Build the Drive Tuning part from an optional record and one resolved tuning.
+const fn drive_tuning_summary(record: Option<&DriveTuningRecord>, resolved: ResolvedDriveTuning) -> DriveTuningSummary {
     #[allow(clippy::option_if_let_else)]
     match record {
         Some(record) => DriveTuningSummary {

@@ -3,7 +3,10 @@
 
 use drive_core::{
     DriveTuning,
-    drive_tuning::{DRIVE_TUNING_RECORD_VERSION, DriveTuningRecord, DriveTuningSource, StillTuning},
+    drive_tuning::{
+        DRIVE_TUNING_RECORD_VERSION, DriveTuningRecord, DriveTuningSource, ResolvedDriveTuning, StillTuning,
+        resolve_drive_tuning,
+    },
 };
 use embedded_graphics::{pixelcolor::Rgb565, prelude::*};
 use touch_ui::{
@@ -68,6 +71,11 @@ fn record() -> DriveTuningRecord {
         Ok(record) => record,
         Err(error) => panic!("the default tuning must be a valid record: {error:?}"),
     }
+}
+
+/// Resolve the sample record against a loaded motor run id and floor.
+fn resolved(record: Option<&DriveTuningRecord>, motor_run_id: u32, motor_floor: u8) -> ResolvedDriveTuning {
+    resolve_drive_tuning(record, Some(motor_run_id), Some(motor_floor))
 }
 
 /// The Drive Tuning Procedure is a hands-on, panel-only calibration opening the
@@ -179,7 +187,7 @@ fn drive_tuning_result_shows_only_derived_phases() {
 #[test]
 fn calibration_summary_maps_drive_tuning_and_its_source() {
     let record = record();
-    let applied = CalibrationSummary::empty().with_drive_tuning(Some(&record), Some(7), Some(20));
+    let applied = CalibrationSummary::empty().with_drive_tuning(Some(&record), resolved(Some(&record), 7, 20));
     assert_eq!(applied.drive_tuning.record_version, Some(DRIVE_TUNING_RECORD_VERSION));
     assert_eq!(applied.drive_tuning.run_id, Some(11));
     assert_eq!(applied.drive_tuning.source_motor_run_id, Some(7));
@@ -190,7 +198,7 @@ fn calibration_summary_maps_drive_tuning_and_its_source() {
         Some(DriveTuning::DEFAULT.with_motor_floor(Some(20)))
     );
 
-    let stale = CalibrationSummary::empty().with_drive_tuning(Some(&record), Some(9), Some(20));
+    let stale = CalibrationSummary::empty().with_drive_tuning(Some(&record), resolved(Some(&record), 9, 20));
     assert_eq!(
         stale.drive_tuning.source,
         Some(DriveTuningSource::StaleMotorCalibration)
@@ -202,7 +210,7 @@ fn calibration_summary_maps_drive_tuning_and_its_source() {
         "a stale record falls back to the compiled defaults with the loaded floor"
     );
 
-    let missing = CalibrationSummary::empty().with_drive_tuning(None, Some(7), Some(20));
+    let missing = CalibrationSummary::empty().with_drive_tuning(None, resolved(None, 7, 20));
     assert_eq!(missing.drive_tuning.record_version, None);
     assert_eq!(missing.drive_tuning.run_id, None);
     assert_eq!(missing.drive_tuning.source, Some(DriveTuningSource::Defaults));
@@ -217,14 +225,14 @@ fn calibration_summary_maps_drive_tuning_and_its_source() {
 fn a_drive_tuning_update_preserves_the_other_calibration_parts() {
     let applied = common::sample_calibration();
     let record = record();
-    let updated = applied.with_drive_tuning(None, Some(7), Some(20));
+    let updated = applied.with_drive_tuning(None, resolved(None, 7, 20));
     assert_eq!(updated.motor, applied.motor);
     assert_eq!(updated.distance, applied.distance);
     assert_eq!(updated.dmp, applied.dmp);
     assert_eq!(updated.attitude_zero, applied.attitude_zero);
     assert_eq!(updated.drive_tuning.source, Some(DriveTuningSource::Defaults));
 
-    let restored = applied.with_drive_tuning(Some(&record), Some(7), Some(20));
+    let restored = applied.with_drive_tuning(Some(&record), resolved(Some(&record), 7, 20));
     assert_eq!(restored.motor, applied.motor);
     assert_eq!(restored.dmp, applied.dmp);
     assert_eq!(restored.drive_tuning.source, Some(DriveTuningSource::Record));
@@ -274,7 +282,7 @@ fn drive_tuning_page_shows_missing_and_stale_states() {
     let record = record();
     let mut stale = common::sample_system_info();
     stale.drive_tuning_calibration = CalibrationStatus::Missing;
-    stale.calibration = CalibrationSummary::empty().with_drive_tuning(Some(&record), Some(9), Some(20));
+    stale.calibration = CalibrationSummary::empty().with_drive_tuning(Some(&record), resolved(Some(&record), 9, 20));
     let rows = info_rows(InfoPage::DriveTuning, &stale);
     assert_eq!(rows[0], ("Status".to_owned(), "Missing".to_owned()));
     assert_eq!(rows[1], ("Applied".to_owned(), "Stale motor".to_owned()));
@@ -283,7 +291,7 @@ fn drive_tuning_page_shows_missing_and_stale_states() {
 
     let mut missing = common::sample_system_info();
     missing.drive_tuning_calibration = CalibrationStatus::Missing;
-    missing.calibration = CalibrationSummary::empty().with_drive_tuning(None, Some(7), Some(20));
+    missing.calibration = CalibrationSummary::empty().with_drive_tuning(None, resolved(None, 7, 20));
     let rows = info_rows(InfoPage::DriveTuning, &missing);
     assert_eq!(rows[0], ("Status".to_owned(), "Missing".to_owned()));
     assert_eq!(rows[1], ("Applied".to_owned(), "Defaults".to_owned()));

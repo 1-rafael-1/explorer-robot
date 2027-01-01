@@ -56,18 +56,18 @@ use defmt::{error, info, warn};
 use embassy_executor::Spawner;
 use touch_ui::{
     ArcDriveLegResult, ArcDrivePhase, ArcDriveReadout, ArcDriveStatus, ArcDriveStep, ArcDriveSummary,
-    ArcDriveTurnResult,
+    ArcDriveTravelDirection, ArcDriveTurnResult, ArcDriveTurnSide, Readout,
     arc_drive::{COUNTDOWN_MS, LEG_ARC_LENGTH_CM, PAUSE_SECONDS, RADIUS_CM, SPEED, TURN_ANGLE_DEG},
 };
 
-use super::{step_summary, submit};
+use super::{
+    drive_test::{self, DriveTestLog, DriveTestOutcome},
+    step_summary, submit,
+};
 use crate::{
     system::{
         event::{Events, raise_event},
-        state::{
-            calibration,
-            drive_test_readout::{self, DriveTestReadout, DriveTestSummary},
-        },
+        state::{calibration, drive_test_readout},
     },
     task::{
         drive::{
@@ -83,15 +83,8 @@ use crate::{
 /// How long each pause countdown tick lasts, in milliseconds.
 const PAUSE_TICK_MS: u64 = 1_000;
 
-/// How the Arc Drive run ended.
-enum ArcDriveOutcome {
-    /// All eight legs, the 180° turn and every pause ran.
-    Complete(ArcDriveSummary),
-    /// The operator stopped during the countdown, a leg, the turn or a pause.
-    Stopped,
-    /// A leg or the turn failed with the reason to show the operator.
-    Failed(&'static str),
-}
+/// How the Arc Drive run or one of its actions ended.
+type ArcDriveOutcome = DriveTestOutcome<ArcDriveSummary>;
 
 /// Why one action or pause stopped before the run completed.
 enum RunError {
@@ -101,7 +94,7 @@ enum RunError {
     Failed(&'static str),
 }
 
-impl From<RunError> for ArcDriveOutcome {
+impl From<RunError> for DriveTestOutcome<ArcDriveSummary> {
     fn from(error: RunError) -> Self {
         match error {
             RunError::Stopped => Self::Stopped,
@@ -136,28 +129,16 @@ async fn arc_drive_test_task(claim: Claim) {
     // A new run never shows the previous run's numbers.
     drive_test_readout::clear().await;
 
-    match run_arc_drive_test(&claim).await {
-        ArcDriveOutcome::Complete(summary) => {
-            // Publish the summary before completing so the finished view has its
-            // report on the very first draw. The readout leaf survives for the
-            // held Result Report and is cleared when the next run starts.
-            drive_test_readout::publish_summary(DriveTestSummary::ArcDrive(summary)).await;
-            log_outcome(&summary);
-            claim.complete("Arc drive complete").await;
-        }
-        ArcDriveOutcome::Stopped => {
-            // An operator Stop ends the run with no Result Report, so nothing of
-            // this run may linger on the panel.
-            drive_test_readout::clear().await;
-            info!("arc: outcome=stopped");
-            claim.finish().await;
-        }
-        ArcDriveOutcome::Failed(reason) => {
-            drive_test_readout::clear().await;
-            info!("arc: outcome=failed reason={=str}", reason);
-            claim.fail(reason).await;
-        }
-    }
+    let outcome = run_arc_drive_test(&claim).await;
+    drive_test::finish(
+        &claim,
+        outcome,
+        DriveTestLog::Arc,
+        Readout::ArcDriveSummary,
+        log_outcome,
+        "Arc drive complete",
+    )
+    .await;
 }
 
 /// Run Arc Drive, returning its outcome.
@@ -176,33 +157,24 @@ async fn run_arc_drive_test(claim: &Claim) -> ArcDriveOutcome {
     }
 
     let mut summary = ArcDriveSummary::empty();
-    for leg in 1..=4 {
-        let result = match run_leg(claim, leg).await {
-            Ok(result) => result,
-            Err(error) => return error.into(),
-        };
-        summary = summary.with_leg(usize::from(leg - 1), result);
-        if let Err(error) = pause_after(claim, ArcDriveStep::Leg { leg }).await {
-            return error.into();
+    for step in ArcDriveStep::SEQUENCE {
+        match step {
+            ArcDriveStep::Leg { leg } => {
+                let result = match run_leg(claim, leg).await {
+                    Ok(result) => result,
+                    Err(error) => return error.into(),
+                };
+                summary = summary.with_leg(usize::from(leg - 1), result);
+            }
+            ArcDriveStep::Turn => {
+                let turn = match run_turn(claim).await {
+                    Ok(result) => result,
+                    Err(error) => return error.into(),
+                };
+                summary = summary.with_turn(turn);
+            }
         }
-    }
-
-    let turn = match run_turn(claim).await {
-        Ok(result) => result,
-        Err(error) => return error.into(),
-    };
-    summary = summary.with_turn(turn);
-    if let Err(error) = pause_after(claim, ArcDriveStep::Turn).await {
-        return error.into();
-    }
-
-    for leg in 5..=8 {
-        let result = match run_leg(claim, leg).await {
-            Ok(result) => result,
-            Err(error) => return error.into(),
-        };
-        summary = summary.with_leg(usize::from(leg - 1), result);
-        if let Err(error) = pause_after(claim, ArcDriveStep::Leg { leg }).await {
+        if let Err(error) = pause_after(claim, step).await {
             return error.into();
         }
     }
@@ -217,7 +189,8 @@ async fn run_leg(claim: &Claim, leg: u8) -> Result<ArcDriveLegResult, RunError> 
     }
     enter_phase(claim, ArcDrivePhase::leg(leg)).await;
 
-    let completion = match submit(build_leg_queue(leg)).await {
+    let step = ArcDriveStep::Leg { leg };
+    let completion = match submit(build_leg_queue(step)).await {
         Ok(completion) => completion,
         Err(reason) => return Err(RunError::Failed(reason)),
     };
@@ -279,7 +252,7 @@ async fn pause_after(claim: &Claim, after: ArcDriveStep) -> Result<(), RunError>
         remaining -= 1;
         if remaining > 0 {
             let phase = ArcDrivePhase::pause(after, remaining);
-            drive_test_readout::publish_live(DriveTestReadout::ArcDrive(ArcDriveReadout::with_phase(phase))).await;
+            drive_test_readout::publish_live(Readout::ArcDrive(ArcDriveReadout::with_phase(phase))).await;
         }
     }
     Ok(())
@@ -288,8 +261,13 @@ async fn pause_after(claim: &Claim, after: ArcDriveStep) -> Result<(), RunError>
 /// Publish a phase to Activity, the live readout leaf and the optional telemetry
 /// log.
 async fn enter_phase(claim: &Claim, phase: ArcDrivePhase) {
-    claim.phase(phase.label(), Some(phase.progress_percent())).await;
-    drive_test_readout::publish_live(DriveTestReadout::ArcDrive(ArcDriveReadout::with_phase(phase))).await;
+    drive_test::publish_phase(
+        claim,
+        phase.label(),
+        phase.progress_percent(),
+        Readout::ArcDrive(ArcDriveReadout::with_phase(phase)),
+    )
+    .await;
     #[cfg(feature = "telemetry_logs")]
     info!(
         "arc: phase={=str} percent={=u8} remaining_s={=?}",
@@ -299,21 +277,18 @@ async fn enter_phase(claim: &Claim, phase: ArcDrivePhase) {
     );
 }
 
-/// The travel direction and inner turn side of arc leg `leg`.
-const fn leg_command(leg: u8) -> (DriveDirection, TurnDirection) {
-    match leg {
-        3 | 4 => (DriveDirection::Reverse, TurnDirection::Left),
-        5 | 6 => (DriveDirection::Forward, TurnDirection::Right),
-        7 | 8 => (DriveDirection::Reverse, TurnDirection::Right),
-        // Legs 1 and 2 are forward-left; the fallback keeps an invalid leg safe.
-        _ => (DriveDirection::Forward, TurnDirection::Left),
-    }
-}
-
-/// Build one arc leg's queue: the arc drive alone, so its telemetry is the
-/// queue's last step.
-fn build_leg_queue(leg: u8) -> Result<DriveQueueBuilder, DriveQueueBuildError> {
-    let (direction, turn_direction) = leg_command(leg);
+/// Build one arc leg's queue from its neutral step descriptor: the arc drive
+/// alone, so its telemetry is the queue's last step.
+fn build_leg_queue(step: ArcDriveStep) -> Result<DriveQueueBuilder, DriveQueueBuildError> {
+    let direction = match step.travel_direction() {
+        Some(ArcDriveTravelDirection::Reverse) => DriveDirection::Reverse,
+        // Forward is the fallback that keeps an invalid leg safe, as before.
+        _ => DriveDirection::Forward,
+    };
+    let turn_direction = match step.turn_side() {
+        Some(ArcDriveTurnSide::Right) => TurnDirection::Right,
+        _ => TurnDirection::Left,
+    };
     let mut queue = DriveQueueBuilder::new();
     queue.push_abort_on_fail(DriveCommand::Drive(DriveAction::DriveDistance {
         kind: DriveDistanceKind::CurveArc {

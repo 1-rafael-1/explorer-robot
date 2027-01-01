@@ -36,21 +36,20 @@
 use defmt::{error, info, warn};
 use embassy_executor::Spawner;
 use touch_ui::{
-    TurnsTestPhase, TurnsTestReadout, TurnsTestStatus, TurnsTestStepResult, TurnsTestSummary,
+    Readout, TurnsTestPhase, TurnsTestReadout, TurnsTestStatus, TurnsTestStepResult, TurnsTestSummary,
     turns_test::TURNS_PER_BLOCK,
 };
 
 use super::{
-    build_braked_rest, submit,
+    build_braked_rest,
+    drive_test::{self, DriveTestLog, DriveTestOutcome},
+    submit,
     turns_observer::{Observer as _, TurnsObserver},
 };
 use crate::{
     system::{
         event::{Events, raise_event},
-        state::{
-            calibration,
-            drive_test_readout::{self, DriveTestReadout, DriveTestSummary},
-        },
+        state::{calibration, drive_test_readout},
     },
     task::{
         drive::{
@@ -80,15 +79,8 @@ const PAUSE_MS: u64 = 5_000;
 /// Final braked rest after the last turn, in milliseconds.
 const FINAL_BRAKED_REST_MS: u64 = 1_000;
 
-/// How the Turns Test run ended.
-enum TurnsTestOutcome {
-    /// All eight turns, their braked rests, the pause and the final braked rest ran.
-    Complete(TurnsTestSummary),
-    /// The operator stopped during the countdown, a turn, a braked rest or the pause.
-    Stopped,
-    /// A turn or braked rest failed with the reason to show the operator.
-    Failed(&'static str),
-}
+/// How the Turns Test run or one of its actions ended.
+type TurnsTestOutcome = DriveTestOutcome<TurnsTestSummary>;
 
 /// Spawn the turns test task via the controller.
 ///
@@ -120,28 +112,15 @@ async fn turns_test_task(claim: Claim) {
     let outcome = run_turns_test(&claim, &mut observer).await;
     observer.finish().await;
 
-    match outcome {
-        TurnsTestOutcome::Complete(summary) => {
-            // Publish the summary before completing so the finished view has its
-            // report on the very first draw. The readout leaf survives for the
-            // held Result Report and is cleared when the next run starts.
-            drive_test_readout::publish_summary(DriveTestSummary::TurnsTest(summary)).await;
-            log_outcome(&summary);
-            claim.complete("Turns complete").await;
-        }
-        TurnsTestOutcome::Stopped => {
-            // An operator Stop ends the run with no Result Report, so nothing of
-            // this run may linger on the panel.
-            drive_test_readout::clear().await;
-            info!("turns: outcome=stopped");
-            claim.finish().await;
-        }
-        TurnsTestOutcome::Failed(reason) => {
-            drive_test_readout::clear().await;
-            info!("turns: outcome=failed reason={=str}", reason);
-            claim.fail(reason).await;
-        }
-    }
+    drive_test::finish(
+        &claim,
+        outcome,
+        DriveTestLog::Turns,
+        Readout::TurnsTestSummary,
+        log_outcome,
+        "Turns complete",
+    )
+    .await;
 }
 
 /// Run the turns test, returning its outcome.
@@ -249,8 +228,13 @@ async fn run_turn(
 
 /// Publish a phase to Activity, the live readout leaf and the observer.
 async fn enter_phase(claim: &Claim, observer: &mut TurnsObserver, phase: TurnsTestPhase) {
-    claim.phase(phase.label(), Some(phase.progress_percent())).await;
-    drive_test_readout::publish_live(DriveTestReadout::TurnsTest(TurnsTestReadout::with_phase(phase))).await;
+    drive_test::publish_phase(
+        claim,
+        phase.label(),
+        phase.progress_percent(),
+        Readout::TurnsTest(TurnsTestReadout::with_phase(phase)),
+    )
+    .await;
     observer.phase(phase);
 }
 

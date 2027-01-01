@@ -180,9 +180,9 @@ impl CalibrationState {
                 }
             };
         }
-        self.calibration_summary =
-            self.calibration_summary
-                .with_drive_tuning(self.drive_tuning_record.as_ref(), motor_run_id, motor_floor);
+        self.calibration_summary = self
+            .calibration_summary
+            .with_drive_tuning(self.drive_tuning_record.as_ref(), resolved);
         resolved.source
     }
 }

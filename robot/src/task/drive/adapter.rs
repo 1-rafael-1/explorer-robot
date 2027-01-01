@@ -11,7 +11,7 @@
 //! The model never commands a motor, reads a clock or starts a sensor; every
 //! action here is the adapter's duty.
 
-use drive_core::{CompletionTelemetry, DriveOutcome, Intent, IntentAction};
+use drive_core::{CompletionTelemetry, DriveOutcome, Intent, IntentAction, Observation, Step};
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant, Timer};
 
@@ -52,6 +52,79 @@ pub(super) enum IntentStepResult {
         /// Completion telemetry captured at failure.
         telemetry: CompletionTelemetry,
     },
+}
+
+/// Supplies a fresh observation after a model wait boundary.
+pub(super) trait ObservationSource {
+    /// Read the adapter clock and the newest sensor samples into an observation.
+    async fn observe(&mut self) -> Observation;
+}
+
+/// Observes each model step for the adapter's feature-gated trace logging.
+pub(super) trait StepTrace {
+    /// Called with each step and the observation it was computed from, before
+    /// the adapter handles the step's action.
+    fn trace(&mut self, step: &Step, observation: &Observation);
+
+    /// Called when the non-blocking action guard exceeds its limit.
+    fn action_loop_exceeded(&mut self) {}
+}
+
+/// The terminal-detail labels for one adapter run.
+pub(super) struct ModelRunLabels {
+    /// Completion detail when `Finished` arrives without a model outcome.
+    pub outcome_missing: &'static str,
+    /// Completion detail when the non-blocking action guard trips.
+    pub action_loop: &'static str,
+}
+
+/// Run a model intent until it finishes, fails or an interrupt preempts a wait.
+///
+/// This is the shared adapter contract: step the model, let the trace sink observe
+/// the step, execute any non-blocking action under the action guard, sleep to an
+/// absolute `WaitUntil` deadline with the drive interrupt selected, and map
+/// `Finished` to the model's terminal result. The adapter supplies the initial
+/// observation, the observation source that refreshes after each wait, the trace
+/// sink and the terminal-detail labels.
+pub(super) async fn run_model<O, T>(
+    model: &mut Intent,
+    calibration: types::DriveCalibrationPath,
+    initial_observation: Observation,
+    observation_source: &mut O,
+    trace: &mut T,
+    labels: ModelRunLabels,
+) -> IntentPoll
+where
+    O: ObservationSource,
+    T: StepTrace,
+{
+    let mut observation = initial_observation;
+    let mut guard = ActionGuard::new();
+
+    loop {
+        let step = model.step(&observation);
+        trace.trace(&step, &observation);
+
+        match step.action {
+            IntentAction::WaitUntil { deadline_ms } => {
+                guard.reset();
+                match wait_until(deadline_ms).await {
+                    Some(kind) => return IntentPoll::Interrupt(kind),
+                    None => observation = observation_source.observe().await,
+                }
+            }
+            IntentAction::Finished => {
+                return IntentPoll::Step(terminal(model, labels.outcome_missing));
+            }
+            action => {
+                execute_non_blocking(action, calibration).await;
+                if !guard.record() {
+                    trace.action_loop_exceeded();
+                    return IntentPoll::Step(adapter_failure(model, labels.action_loop));
+                }
+            }
+        }
+    }
 }
 
 /// Counts consecutive non-blocking actions executed against one observation.

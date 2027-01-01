@@ -68,16 +68,17 @@ use defmt::{info, warn};
 use drive_core::{
     BodyMotion, DriveTuning, Observation, approach_end_speed,
     drive_tuning::{
-        BrakeStopSample, DerivationError, DriveTuningRecord, HeadingGainTuning, HeadingPlantIdentification,
-        HeadingPlantSample, MIN_REST_CAPTURE_SAMPLES, MotionOnsetTuning, POST_MOTION_REST_START_MS,
-        POST_MOTION_REST_WINDOW_MS, PostMotionRestSample, RestCaptureSample, StepBurstSample, StillTuning, StopTuning,
-        derive_landing_stop_still_tuning, derive_motion_onset_tuning, derive_post_motion_still_tuning,
-        derive_still_tuning, derive_stop_tuning, heading_gains_for_plant, identify_heading_plant, verify_heading_gains,
+        BrakeStopSample, DriveTuningPhases, DriveTuningRecord, HeadingGainTuning, HeadingPlantIdentification,
+        HeadingPlantSample, MIN_REST_CAPTURE_SAMPLES, MotionOnsetTuning, PostMotionRestSample, RestCaptureSample,
+        StepBurstSample, StillTuning, StopTuning, covering_post_motion_still_tuning, covering_still_tuning,
+        derive_motion_onset_tuning, derive_still_tuning, derive_stop_tuning, heading_gains_for_plant,
+        identify_heading_plant, is_post_motion_rest_sample, landing_stop_still_tuning, post_motion_still_tuning,
+        verify_heading_gains,
     },
     tuning::{MOTION_ONSET_RATE_DEG_PER_MS, REST_POLL_MS, REST_TIMEOUT_MS},
 };
 use embassy_time::{Duration, Instant};
-use touch_ui::{DriveTuningResult, SummaryStatus};
+use touch_ui::{DriveTuningResult, Readout, SummaryStatus};
 
 use crate::{
     system::state::{calibration, drive_test_readout, perception, power},
@@ -398,7 +399,7 @@ impl PostRestSampler {
         let mut ids = [0_u8; POST_REST_SAMPLE_CAPACITY];
         let mut count = 0usize;
         for sample in &self.samples[..self.count] {
-            if !(POST_MOTION_REST_START_MS..=POST_MOTION_REST_WINDOW_MS).contains(&sample.since_brake_ms) {
+            if !is_post_motion_rest_sample(sample.since_brake_ms) {
                 continue;
             }
             if !ids[..count].contains(&sample.window_id) && count < ids.len() {
@@ -570,11 +571,11 @@ pub async fn run_drive_tuning_calibration(claim: &Claim) {
 
     match outcome {
         ReportOutcome::Saved(result) => {
-            drive_test_readout::publish_summary(drive_test_readout::DriveTestSummary::DriveTuning(result)).await;
+            drive_test_readout::publish_summary(Readout::DriveTuning(result)).await;
             claim.complete("Calibration saved").await;
         }
         ReportOutcome::NotSaved(result, reason) => {
-            drive_test_readout::publish_summary(drive_test_readout::DriveTestSummary::DriveTuning(result)).await;
+            drive_test_readout::publish_summary(Readout::DriveTuning(result)).await;
             claim.fail(reason).await;
         }
         ReportOutcome::Stopped => {
@@ -593,18 +594,16 @@ async fn commission(claim: &Claim, imu_guard: &mut ReadingsGuard, motor_floor: u
     // The Derived Correction Step ladder comes from the loaded motor curve's
     // floor; the rest of the tuning starts from the compiled defaults.
     let ladder = DriveTuning::DEFAULT.with_motor_floor(Some(motor_floor));
-    let mut tuning = ladder;
-    let mut result = DriveTuningResult::empty();
+    let mut phases = DriveTuningPhases::EMPTY;
 
     // (a) Static rest capture: the quiet lower bound for the stillness
     // thresholds and rest yaw delta.
     claim.phase("Static rest", Some(0)).await;
     let static_still = match capture_rest(claim).await {
         Ok(still) => still,
-        Err(error) => return failure(error, result),
+        Err(error) => return failure(error, partial_result(phases)),
     };
-    tuning = tuning.with_still_tuning(static_still);
-    result = result.with_still_tuning(static_still);
+    phases = phases.with_still(static_still);
     let mut rest_tolerance_deg = static_still.rest_delta_deg.max(MIN_REST_TOLERANCE_DEG);
     info!(
         "Drive tuning rest: acc={=f32}g gyro={=f32}dps rest_delta={=f32}deg",
@@ -614,7 +613,7 @@ async fn commission(claim: &Claim, imu_guard: &mut ReadingsGuard, motor_floor: u
     // Wake the drivers only once the still capture is complete, so nothing can
     // move while the static thresholds are measured.
     if let Err(error) = wake_drivers(claim).await {
-        return failure(error, result);
+        return failure(error, partial_result(phases));
     }
     motor_driver::send_motor_command(MotorCommand::CoastAll).await;
 
@@ -630,42 +629,30 @@ async fn commission(claim: &Claim, imu_guard: &mut ReadingsGuard, motor_floor: u
     claim.phase("Brake burst", Some(20)).await;
     let stop = match measure_brake_stop(claim, ladder, rest_tolerance_deg, &mut post_rest).await {
         Ok(stop) => stop,
-        Err(error) => return failure(error, result),
+        Err(error) => return failure(error, partial_result(phases)),
     };
-    tuning = tuning.with_stop_tuning(stop);
-    result = result.with_stop_tuning(stop);
+    phases = phases.with_stop(stop);
     info!(
         "Drive tuning stop: default={=f32}ms min={=f32}ms max={=f32}ms",
         stop.default_stop_time_ms, stop.min_stop_time_ms, stop.max_stop_time_ms
     );
-    if let Some(still) = match combined_still_tuning(static_still, &post_rest) {
-        Ok(still) => still,
-        Err(error) => return failure(error, result),
-    } {
-        tuning = tuning.with_still_tuning(still);
-        result = result.with_still_tuning(still);
-        rest_tolerance_deg = still.rest_delta_deg.max(MIN_REST_TOLERANCE_DEG);
+    if let Err(error) = apply_combined_still(&mut phases, &mut rest_tolerance_deg, static_still, &post_rest) {
+        return failure(error, partial_result(phases));
     }
 
     // (c) Step/breakaway bursts at the motor-floor-derived effort ladder.
     claim.phase("Step burst", Some(40)).await;
     let onset = match measure_motion_onset(claim, ladder, rest_tolerance_deg, &mut post_rest).await {
         Ok(onset) => onset,
-        Err(error) => return failure(error, result),
+        Err(error) => return failure(error, partial_result(phases)),
     };
-    tuning = tuning.with_motion_onset_tuning(onset);
-    result = result.with_motion_onset_tuning(onset);
+    phases = phases.with_motion_onset(onset);
     info!(
         "Drive tuning onset: yaw={=f32}deg/ms travel={=f32}rev/ms",
         onset.motion_onset_rate_deg_per_ms, onset.motion_onset_rate_revs_per_ms
     );
-    if let Some(still) = match combined_still_tuning(static_still, &post_rest) {
-        Ok(still) => still,
-        Err(error) => return failure(error, result),
-    } {
-        tuning = tuning.with_still_tuning(still);
-        result = result.with_still_tuning(still);
-        rest_tolerance_deg = still.rest_delta_deg.max(MIN_REST_TOLERANCE_DEG);
+    if let Err(error) = apply_combined_still(&mut phases, &mut rest_tolerance_deg, static_still, &post_rest) {
+        return failure(error, partial_result(phases));
     }
 
     // (d) Heading plant bursts at the operating speed and closed-loop gain
@@ -673,10 +660,9 @@ async fn commission(claim: &Claim, imu_guard: &mut ReadingsGuard, motor_floor: u
     claim.phase("Heading burst", Some(60)).await;
     let (identification, gains) = match measure_heading_plant(claim, rest_tolerance_deg).await {
         Ok(value) => value,
-        Err(error) => return failure(error, result),
+        Err(error) => return failure(error, partial_result(phases)),
     };
-    tuning = tuning.with_heading_gain_tuning(gains);
-    result = result.with_heading_gain_tuning(gains);
+    phases = phases.with_heading_gains(gains);
     info!(
         "Drive tuning heading plant gain={=f32} deg/s/unit bias={=f32}deg/s kp={=f32} ki={=f32} kd={=f32}",
         identification.gain,
@@ -694,7 +680,7 @@ async fn commission(claim: &Claim, imu_guard: &mut ReadingsGuard, motor_floor: u
     claim.phase("Landing burst", Some(70)).await;
     let landing_speed = approach_end_speed(VERIFY_SPEED, motor_floor);
     if let Err(error) = measure_landing_stop(claim, landing_speed, rest_tolerance_deg, &mut landing_post_rest).await {
-        return failure(error, result);
+        return failure(error, partial_result(phases));
     }
 
     // The final stillness thresholds are the per-field covering maximum of the
@@ -702,18 +688,17 @@ async fn commission(claim: &Claim, imu_guard: &mut ReadingsGuard, motor_floor: u
     // post-motion Braked Rest windows (supplementary).
     let landing_still = match landing_post_motion_still(&landing_post_rest) {
         Ok(Some(still)) => still,
-        Ok(None) => return failure(PhaseError::Failed(POST_REST_REASON), result),
-        Err(error) => return failure(error, result),
+        Ok(None) => return failure(PhaseError::Failed(POST_REST_REASON), partial_result(phases)),
+        Err(error) => return failure(error, partial_result(phases)),
     };
     let moderate_still = match post_motion_still(&post_rest) {
         Ok(Some(still)) => still,
-        Ok(None) => return failure(PhaseError::Failed(POST_REST_REASON), result),
-        Err(error) => return failure(error, result),
+        Ok(None) => return failure(PhaseError::Failed(POST_REST_REASON), partial_result(phases)),
+        Err(error) => return failure(error, partial_result(phases)),
     };
     let post_still = landing_still.covering(moderate_still);
-    let still = static_still.covering(post_still);
-    tuning = tuning.with_still_tuning(still);
-    result = result.with_still_tuning(still);
+    let still = covering_still_tuning(static_still, landing_still, moderate_still);
+    phases = phases.with_still(still);
     info!(
         "Drive tuning rest landing: acc={=f32}g gyro={=f32}dps rest_delta={=f32}deg windows={=u8}",
         landing_still.still_accel_residual_g,
@@ -741,14 +726,15 @@ async fn commission(claim: &Claim, imu_guard: &mut ReadingsGuard, motor_floor: u
         .await
         .map_or(0, |record| record.run_id());
     let run_id = next_run_id(previous_run_id);
+    let tuning = phases.resolve(ladder);
     let record = match DriveTuningRecord::new(run_id, motor_run_id, motor_floor, tuning) {
         Ok(record) => record,
         Err(error) => {
             warn!("Drive Tuning record rejected: {}", error.label());
-            return failure(PhaseError::Failed(error.label()), result);
+            return failure(PhaseError::Failed(error.label()), partial_result(phases));
         }
     };
-    let result = result
+    let result = partial_result(phases)
         .with_record(
             record.run_id(),
             record.source_motor_run_id(),
@@ -788,6 +774,27 @@ async fn commission(claim: &Claim, imu_guard: &mut ReadingsGuard, motor_floor: u
             ReportOutcome::NotSaved(result.with_status(status), reason)
         }
     }
+}
+
+/// The partial Result Report for the phases derived so far.
+const fn partial_result(phases: DriveTuningPhases) -> DriveTuningResult {
+    DriveTuningResult::empty().with_phases(phases)
+}
+
+/// Apply the per-field covering of the static lower bound with the post-motion
+/// windows collected so far when enough rest samples exist.
+fn apply_combined_still(
+    phases: &mut DriveTuningPhases,
+    rest_tolerance_deg: &mut f32,
+    static_still: StillTuning,
+    sampler: &PostRestSampler,
+) -> Result<(), PhaseError> {
+    let Some(still) = combined_still_tuning(static_still, sampler)? else {
+        return Ok(());
+    };
+    *phases = phases.with_still(still);
+    *rest_tolerance_deg = still.rest_delta_deg.max(MIN_REST_TOLERANCE_DEG);
+    Ok(())
 }
 
 /// Map a phase error to the report outcome, attaching the partial Result Report
@@ -951,27 +958,13 @@ async fn brake_to_rest_with_post_motion(
 /// Derive the landing-like forward stop's stillness tuning, once enough rest
 /// samples exist.
 fn landing_post_motion_still(sampler: &PostRestSampler) -> Result<Option<StillTuning>, PhaseError> {
-    if sampler.count < MIN_REST_CAPTURE_SAMPLES {
-        return Ok(None);
-    }
-    match derive_landing_stop_still_tuning(&sampler.samples[..sampler.count]) {
-        Ok(still) => Ok(Some(still)),
-        Err(DerivationError::InsufficientSamples { .. }) => Ok(None),
-        Err(error) => Err(PhaseError::Failed(error.label())),
-    }
+    landing_stop_still_tuning(&sampler.samples[..sampler.count]).map_err(|error| PhaseError::Failed(error.label()))
 }
 
 /// Derive the post-motion stillness tuning from the post-brake windows, once
 /// enough rest samples exist.
 fn post_motion_still(sampler: &PostRestSampler) -> Result<Option<StillTuning>, PhaseError> {
-    if sampler.count < MIN_REST_CAPTURE_SAMPLES {
-        return Ok(None);
-    }
-    match derive_post_motion_still_tuning(&sampler.samples[..sampler.count]) {
-        Ok(still) => Ok(Some(still)),
-        Err(DerivationError::InsufficientSamples { .. }) => Ok(None),
-        Err(error) => Err(PhaseError::Failed(error.label())),
-    }
+    post_motion_still_tuning(&sampler.samples[..sampler.count]).map_err(|error| PhaseError::Failed(error.label()))
 }
 
 /// The per-field covering combination of the static lower bound and the
@@ -980,10 +973,8 @@ fn combined_still_tuning(
     static_still: StillTuning,
     sampler: &PostRestSampler,
 ) -> Result<Option<StillTuning>, PhaseError> {
-    let Some(post_still) = post_motion_still(sampler)? else {
-        return Ok(None);
-    };
-    Ok(Some(static_still.covering(post_still)))
+    covering_post_motion_still_tuning(static_still, &sampler.samples[..sampler.count])
+        .map_err(|error| PhaseError::Failed(error.label()))
 }
 
 // ── Landing-like forward stop burst ───────────────────────────────────────────
@@ -1096,12 +1087,7 @@ async fn measure_brake_stop(
             return Err(PhaseError::Failed(BRAKE_NO_MOTION_REASON));
         };
         *sample = reading;
-        if claim.wait_or_stop(INTER_BURST_REST_MS).await {
-            return Err(PhaseError::Stopped);
-        }
-        if let Some(reason) = safety_violation() {
-            return Err(PhaseError::Failed(reason));
-        }
+        wait_or_fail(claim, INTER_BURST_REST_MS).await?;
     }
     derive_stop_tuning(&samples).map_err(|error| PhaseError::Failed(error.label()))
 }
@@ -1136,13 +1122,7 @@ async fn brake_burst_inner(
     let mut last_yaw_ms: Option<u64> = None;
     let mut latest: Option<YawTick> = None;
     while Instant::now().as_millis().saturating_sub(spin_started_ms) < SPIN_REST_MS {
-        if claim.wait_or_stop(IMU_TICK_MS).await {
-            return Err(PhaseError::Stopped);
-        }
-        if let Some(reason) = safety_violation() {
-            return Err(PhaseError::Failed(reason));
-        }
-        if let Some(tick) = next_fresh_yaw(last_yaw_ms).await {
+        if let Some(tick) = burst_yaw_tick(claim, last_yaw_ms).await? {
             last_yaw_ms = Some(tick.at_ms);
             latest = Some(tick);
         }
@@ -1152,13 +1132,7 @@ async fn brake_burst_inner(
     let rate_start = latest;
     let mut rate_end = latest;
     while Instant::now().as_millis().saturating_sub(rate_started_ms) < SPIN_RATE_WINDOW_MS {
-        if claim.wait_or_stop(IMU_TICK_MS).await {
-            return Err(PhaseError::Stopped);
-        }
-        if let Some(reason) = safety_violation() {
-            return Err(PhaseError::Failed(reason));
-        }
-        if let Some(tick) = next_fresh_yaw(last_yaw_ms).await {
+        if let Some(tick) = burst_yaw_tick(claim, last_yaw_ms).await? {
             last_yaw_ms = Some(tick.at_ms);
             rate_end = Some(tick);
         }
@@ -1226,12 +1200,7 @@ async fn measure_motion_onset(
             "Drive tuning step: effort={=u8}% onset_delay={=f32}ms onset={=f32}deg/ms rest_delta={=f32}deg",
             sample.effort_percent, sample.onset_delay_ms, sample.onset_rate_deg_per_ms, sample.rest_delta_deg
         );
-        if claim.wait_or_stop(INTER_BURST_REST_MS).await {
-            return Err(PhaseError::Stopped);
-        }
-        if let Some(reason) = safety_violation() {
-            return Err(PhaseError::Failed(reason));
-        }
+        wait_or_fail(claim, INTER_BURST_REST_MS).await?;
     }
     derive_motion_onset_tuning(&samples).map_err(|error| PhaseError::Failed(error.label()))
 }
@@ -1273,13 +1242,7 @@ async fn step_burst_inner(
     let mut first_crossing: Option<(u64, f32)> = None;
 
     loop {
-        if claim.wait_or_stop(IMU_TICK_MS).await {
-            return Err(PhaseError::Stopped);
-        }
-        if let Some(reason) = safety_violation() {
-            return Err(PhaseError::Failed(reason));
-        }
-        if let Some(tick) = next_fresh_yaw(last_yaw_ms).await {
+        if let Some(tick) = burst_yaw_tick(claim, last_yaw_ms).await? {
             last_yaw_ms = Some(tick.at_ms);
             if start_yaw.is_none() {
                 start_yaw = Some(tick.yaw_deg);
@@ -1367,12 +1330,7 @@ async fn measure_heading_plant(
             "Drive tuning heading: diff={=f32} yaw_rate={=f32}deg/s",
             samples[index].differential_command, samples[index].yaw_rate_deg_per_s
         );
-        if claim.wait_or_stop(INTER_BURST_REST_MS).await {
-            return Err(PhaseError::Stopped);
-        }
-        if let Some(reason) = safety_violation() {
-            return Err(PhaseError::Failed(reason));
-        }
+        wait_or_fail(claim, INTER_BURST_REST_MS).await?;
     }
 
     let identification = identify_heading_plant(&samples).map_err(|error| PhaseError::Failed(error.label()))?;
@@ -1413,13 +1371,7 @@ async fn heading_burst_inner(
     let burst_started_ms = Instant::now().as_millis();
     let mut last_yaw_ms: Option<u64> = None;
     while Instant::now().as_millis().saturating_sub(burst_started_ms) < HEADING_REST_MS {
-        if claim.wait_or_stop(IMU_TICK_MS).await {
-            return Err(PhaseError::Stopped);
-        }
-        if let Some(reason) = safety_violation() {
-            return Err(PhaseError::Failed(reason));
-        }
-        if let Some(tick) = next_fresh_yaw(last_yaw_ms).await {
+        if let Some(tick) = burst_yaw_tick(claim, last_yaw_ms).await? {
             last_yaw_ms = Some(tick.at_ms);
         }
     }
@@ -1428,13 +1380,7 @@ async fn heading_burst_inner(
     let mut start_tick: Option<YawTick> = None;
     let mut end_tick: Option<YawTick> = None;
     while Instant::now().as_millis().saturating_sub(window_started_ms) < HEADING_RATE_WINDOW_MS {
-        if claim.wait_or_stop(IMU_TICK_MS).await {
-            return Err(PhaseError::Stopped);
-        }
-        if let Some(reason) = safety_violation() {
-            return Err(PhaseError::Failed(reason));
-        }
-        if let Some(tick) = next_fresh_yaw(last_yaw_ms).await {
+        if let Some(tick) = burst_yaw_tick(claim, last_yaw_ms).await? {
             last_yaw_ms = Some(tick.at_ms);
             if start_tick.is_none() {
                 start_tick = Some(tick);
@@ -1526,6 +1472,13 @@ async fn wait_or_fail(claim: &Claim, duration_ms: u64) -> Result<(), PhaseError>
         return Err(PhaseError::Failed(reason));
     }
     Ok(())
+}
+
+/// One burst sampling tick: wait interruptibly, enforce the safety gates and
+/// return the next fresh yaw sample newer than `last_ms`.
+async fn burst_yaw_tick(claim: &Claim, last_ms: Option<u64>) -> Result<Option<YawTick>, PhaseError> {
+    wait_or_fail(claim, IMU_TICK_MS).await?;
+    Ok(next_fresh_yaw(last_ms).await)
 }
 
 /// Return the next fresh yaw sample newer than `last_ms`, or `None` when the

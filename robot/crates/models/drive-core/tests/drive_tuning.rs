@@ -11,14 +11,16 @@ use drive_core::{
     StopModel, YawSample,
     drive_tuning::{
         BrakeStopSample, DRIVE_TUNING_RECORD_ENCODED_LEN, DRIVE_TUNING_RECORD_VERSION, DerivationError,
-        DriveTuningRecord, DriveTuningSource, EncodeError, HeadingGainTuning, HeadingPlantSample,
+        DriveTuningPhases, DriveTuningRecord, DriveTuningSource, EncodeError, HeadingGainTuning, HeadingPlantSample,
         MAX_REST_CAPTURE_SAMPLES, MIN_POST_MOTION_REST_WINDOWS, MIN_REST_CAPTURE_SAMPLES, MotionOnsetTuning,
         PLAUSIBLE_MIN_STILL_ACCEL_RESIDUAL_G, PLAUSIBLE_MIN_STILL_GYRO_DPS, POST_MOTION_REST_PEAK_HEADROOM,
-        POST_MOTION_REST_START_MS, POST_MOTION_WINDOW_MAX_REST_ACCEL_RESIDUAL_G, POST_MOTION_WINDOW_MAX_REST_GYRO_DPS,
-        PostMotionRestSample, RecordError, RestCaptureSample, StepBurstSample, StillTuning, StopTuning, TuningField,
+        POST_MOTION_REST_START_MS, POST_MOTION_REST_WINDOW_MS, POST_MOTION_WINDOW_MAX_REST_ACCEL_RESIDUAL_G,
+        POST_MOTION_WINDOW_MAX_REST_GYRO_DPS, PostMotionRestSample, RecordError, RestCaptureSample, StepBurstSample,
+        StillTuning, StopTuning, TuningField, covering_post_motion_still_tuning, covering_still_tuning,
         derive_combined_still_tuning, derive_heading_gains, derive_heading_plant_gain,
         derive_landing_stop_still_tuning, derive_motion_onset_tuning, derive_post_motion_still_tuning,
-        derive_still_tuning, derive_stop_tuning, heading_gains_for_plant, identify_heading_plant, resolve_drive_tuning,
+        derive_still_tuning, derive_stop_tuning, heading_gains_for_plant, identify_heading_plant,
+        is_post_motion_rest_sample, landing_stop_still_tuning, post_motion_still_tuning, resolve_drive_tuning,
         verify_heading_gains,
     },
     tuning::{
@@ -1929,7 +1931,6 @@ fn body_motion_stillness_reads_the_tuned_thresholds() {
         Some(motion) => motion,
         None => panic!("fresh sample must yield body motion"),
     };
-    assert!(!motion.is_still());
     assert!(!motion.is_still_with_tuning(DriveTuning::DEFAULT));
     let custom = DriveTuning {
         still_accel_residual_g: 0.25,
@@ -1949,7 +1950,7 @@ fn stop_model_uses_the_tuned_default_gate_and_clamps() {
     };
     let mut model = StopModel::new_with_tuning(tuning);
     assert_close(model.stop_time_ms(), 120.0);
-    assert_close(model.predicted_rest_yaw(0.0, Some(0.1)), 12.0);
+    assert_close(model.predicted_rest_position(0.0, Some(0.1)), 12.0);
 
     // Below the tuned 0.02 °/ms gate the stop is ignored.
     model.observe_stop(0.0, Some(0.015), 1.5);
@@ -1962,4 +1963,166 @@ fn stop_model_uses_the_tuned_default_gate_and_clamps() {
     // A 1000 ms measurement clamps to the tuned 300 ms maximum.
     model.observe_stop(0.0, Some(0.1), 100.0);
     assert_close(model.stop_time_ms(), 202.5);
+}
+
+// ── Field-table codec seam and pure phase policy ─────────────────────────────
+
+#[test]
+fn every_calibrated_record_field_is_validated_in_record_order() {
+    let fields = [
+        TuningField::StillAccelResidualG,
+        TuningField::StillGyroDps,
+        TuningField::RestDeltaDeg,
+        TuningField::DefaultStopTimeMs,
+        TuningField::MinStopTimeMs,
+        TuningField::MaxStopTimeMs,
+        TuningField::MinStopObserveRateDegPerMs,
+        TuningField::MinStopObserveRateRevsPerMs,
+        TuningField::FineStopObserveRateDegPerMs,
+        TuningField::MotionOnsetRateDegPerMs,
+        TuningField::MotionOnsetRateRevsPerMs,
+        TuningField::StraightImuKp,
+        TuningField::StraightImuKi,
+        TuningField::StraightImuKd,
+    ];
+    for (index, field) in fields.into_iter().enumerate() {
+        let mut bytes = encoded_sample();
+        write_f32(&mut bytes, index, f32::NAN);
+        resign(&mut bytes);
+        assert_eq!(
+            DriveTuningRecord::decode(&bytes),
+            Err(RecordError::NonFinite { field }),
+            "field index {index} must validate as {field:?}"
+        );
+    }
+}
+
+#[test]
+fn post_motion_rest_predicate_matches_the_window_bounds() {
+    assert!(!is_post_motion_rest_sample(POST_MOTION_REST_START_MS - 1));
+    assert!(is_post_motion_rest_sample(POST_MOTION_REST_START_MS));
+    assert!(is_post_motion_rest_sample(POST_MOTION_REST_WINDOW_MS));
+    assert!(!is_post_motion_rest_sample(POST_MOTION_REST_WINDOW_MS + 1));
+}
+
+#[test]
+fn phase_ledger_resolves_partial_and_full_tuning() {
+    let ladder = DriveTuning::DEFAULT.with_motor_floor(Some(30));
+    assert_eq!(DriveTuningPhases::EMPTY.resolve(ladder), ladder);
+
+    let still = StillTuning {
+        still_accel_residual_g: 0.08,
+        still_gyro_dps: 4.0,
+        rest_delta_deg: 0.25,
+    };
+    let stop = StopTuning {
+        default_stop_time_ms: 120.0,
+        min_stop_time_ms: 30.0,
+        max_stop_time_ms: 300.0,
+        min_stop_observe_rate_deg_per_ms: 0.03,
+        min_stop_observe_rate_revs_per_ms: 0.003,
+        fine_stop_observe_rate_deg_per_ms: 0.003,
+    };
+    let onset = MotionOnsetTuning {
+        motion_onset_rate_deg_per_ms: 0.02,
+        motion_onset_rate_revs_per_ms: 0.002,
+    };
+    let gains = HeadingGainTuning {
+        straight_imu_kp: 2.0,
+        straight_imu_ki: 0.8,
+        straight_imu_kd: 0.4,
+    };
+
+    let partial = DriveTuningPhases::EMPTY.with_still(still).with_stop(stop);
+    let resolved_partial = partial.resolve(ladder);
+    assert_eq!(resolved_partial.step_speed_start, ladder.step_speed_start);
+    assert_close(resolved_partial.still_accel_residual_g, 0.08);
+    assert_close(resolved_partial.default_stop_time_ms, 120.0);
+    assert_close(
+        resolved_partial.motion_onset_rate_deg_per_ms,
+        ladder.motion_onset_rate_deg_per_ms,
+    );
+    assert_close(resolved_partial.straight_imu_kp, ladder.straight_imu_kp);
+
+    let full = partial.with_motion_onset(onset).with_heading_gains(gains);
+    let resolved = full.resolve(ladder);
+    assert_close(resolved.motion_onset_rate_deg_per_ms, 0.02);
+    assert_close(resolved.motion_onset_rate_revs_per_ms, 0.002);
+    assert_close(resolved.straight_imu_kp, 2.0);
+    assert_close(resolved.straight_imu_ki, 0.8);
+    assert_close(resolved.straight_imu_kd, 0.4);
+    assert_close(resolved.still_gyro_dps, 4.0);
+    assert_close(resolved.rest_delta_deg, 0.25);
+    assert_close(resolved.min_stop_observe_rate_revs_per_ms, 0.003);
+    assert_eq!(resolved.step_speed_max, ladder.step_speed_max);
+}
+
+#[test]
+fn covering_still_policy_combines_sources_and_handles_partial_windows() {
+    let static_still = StillTuning {
+        still_accel_residual_g: 0.08,
+        still_gyro_dps: 4.0,
+        rest_delta_deg: 0.25,
+    };
+    let landing = StillTuning {
+        still_accel_residual_g: 0.10,
+        still_gyro_dps: 2.0,
+        rest_delta_deg: 0.12,
+    };
+    let moderate = StillTuning {
+        still_accel_residual_g: 0.04,
+        still_gyro_dps: 6.0,
+        rest_delta_deg: 0.10,
+    };
+    let applied = covering_still_tuning(static_still, landing, moderate);
+    assert_close(applied.still_accel_residual_g, 0.10);
+    assert_close(applied.still_gyro_dps, 6.0);
+    assert_close(applied.rest_delta_deg, 0.25);
+
+    // Too few samples yields None instead of an error.
+    assert!(post_motion_still_tuning(&[]).is_ok_and(|still| still.is_none()));
+    assert!(landing_stop_still_tuning(&[]).is_ok_and(|still| still.is_none()));
+    let short = [PostMotionRestSample {
+        window_id: 0,
+        since_brake_ms: POST_MOTION_REST_START_MS,
+        accel_residual_g: 0.05,
+        gyro_rate_dps: 0.5,
+        yaw_deg: 0.0,
+    }];
+    assert!(post_motion_still_tuning(&short).is_ok_and(|still| still.is_none()));
+    assert!(covering_post_motion_still_tuning(static_still, &short).is_ok_and(|still| still.is_none()));
+
+    // Enough rest samples derive and cover the static lower bound per field.
+    let window0 = post_motion_window(0, 0.12, 1.5);
+    let window1 = post_motion_window(1, 0.12, 1.5);
+    let mut samples = [PostMotionRestSample {
+        window_id: 0,
+        since_brake_ms: 0,
+        accel_residual_g: 0.0,
+        gyro_rate_dps: 0.0,
+        yaw_deg: 0.0,
+    }; 12];
+    samples[..6].copy_from_slice(&window0);
+    samples[6..].copy_from_slice(&window1);
+    let post = match post_motion_still_tuning(&samples) {
+        Ok(Some(still)) => still,
+        other => panic!("two rest windows must derive: {other:?}"),
+    };
+    assert_close(post.still_accel_residual_g, 0.15);
+    assert_close(post.still_gyro_dps, 1.875);
+    let covered = match covering_post_motion_still_tuning(static_still, &samples) {
+        Ok(Some(still)) => still,
+        other => panic!("post-motion covering must derive: {other:?}"),
+    };
+    assert_close(covered.still_accel_residual_g, 0.15);
+    assert_close(covered.still_gyro_dps, 4.0);
+    assert_close(covered.rest_delta_deg, 0.25);
+
+    let landing_window = post_motion_window(0, 0.10, 2.0);
+    let landing_still = match landing_stop_still_tuning(&landing_window) {
+        Ok(Some(still)) => still,
+        other => panic!("one landing rest window must derive: {other:?}"),
+    };
+    assert_close(landing_still.still_accel_residual_g, 0.125);
+    assert_close(landing_still.still_gyro_dps, 2.5);
 }

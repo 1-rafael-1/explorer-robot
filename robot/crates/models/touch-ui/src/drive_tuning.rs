@@ -13,7 +13,7 @@
 
 use drive_core::{
     DriveTuning,
-    drive_tuning::{HeadingGainTuning, MotionOnsetTuning, StillTuning, StopTuning},
+    drive_tuning::{DriveTuningPhases, HeadingGainTuning, MotionOnsetTuning, StillTuning, StopTuning},
 };
 
 use crate::{
@@ -84,6 +84,24 @@ impl DriveTuningResult {
         self.run_id = Some(run_id);
         self.source_motor_run_id = Some(source_motor_run_id);
         self.source_motor_floor_percent = Some(source_motor_floor_percent);
+        self
+    }
+
+    /// The same result with every derived phase present in `phases` applied.
+    #[must_use]
+    pub const fn with_phases(mut self, phases: DriveTuningPhases) -> Self {
+        if let Some(still) = phases.still {
+            self = self.with_still_tuning(still);
+        }
+        if let Some(stop) = phases.stop {
+            self = self.with_stop_tuning(stop);
+        }
+        if let Some(motion_onset) = phases.motion_onset {
+            self = self.with_motion_onset_tuning(motion_onset);
+        }
+        if let Some(heading_gains) = phases.heading_gains {
+            self = self.with_heading_gain_tuning(heading_gains);
+        }
         self
     }
 

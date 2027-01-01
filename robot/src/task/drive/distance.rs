@@ -22,7 +22,7 @@
 
 use defmt::info;
 use drive_core::{
-    DriveDirection, DriveDistanceKind, EncoderSample, Intent, IntentAction, IntentParams, Observation, YawSample,
+    DriveDirection, DriveDistanceKind, EncoderSample, Intent, IntentAction, IntentParams, Observation, Step, YawSample,
 };
 use embassy_time::Instant;
 use motor_cal::{Direction, DirectionalDistanceScale};
@@ -31,7 +31,7 @@ use crate::{
     system::state::calibration,
     task::{
         drive::{
-            adapter::{self, ActionGuard, IntentPoll, IntentStepResult},
+            adapter::{self, IntentPoll, IntentStepResult, ModelRunLabels, ObservationSource, StepTrace},
             api,
             sensors::{
                 control as lifecycle,
@@ -147,19 +147,58 @@ pub(super) async fn init_continuous(direction: DriveDirection, speed: u8, comple
 pub(super) async fn run_distance_poll(model: &mut Intent, calibration: DriveCalibrationPath) -> IntentPoll {
     // A distance drive starts from the first observation the sensors can give;
     // the model captures the heading reference or waits its 50 ms bound.
-    let mut observation = build_observation().await;
-    let mut guard = ActionGuard::new();
+    let initial_observation = build_observation().await;
+    let mut observation_source = LiveObservation;
+    let mut trace = DistanceTrace::new();
+    adapter::run_model(
+        model,
+        calibration,
+        initial_observation,
+        &mut observation_source,
+        &mut trace,
+        ModelRunLabels {
+            outcome_missing: OUTCOME_MISSING_LABEL,
+            action_loop: ACTION_LOOP_LABEL,
+        },
+    )
+    .await
+}
+
+/// Observations from the distance sensors and the adapter clock.
+struct LiveObservation;
+
+impl ObservationSource for LiveObservation {
+    async fn observe(&mut self) -> Observation {
+        build_observation().await
+    }
+}
+
+/// The distance adapter's throttled decision-trace logger.
+struct DistanceTrace {
+    /// Adapter-clock time of the last logged decision trace, for throttling.
     #[cfg(feature = "telemetry_logs")]
-    let mut last_trace_logged_ms: Option<u64> = None;
+    last_trace_logged_ms: Option<u64>,
+}
 
-    loop {
-        let step = model.step(&observation);
+impl DistanceTrace {
+    /// A trace logger with no logged interval yet.
+    const fn new() -> Self {
+        Self {
+            #[cfg(feature = "telemetry_logs")]
+            last_trace_logged_ms: None,
+        }
+    }
+}
 
+impl StepTrace for DistanceTrace {
+    fn trace(&mut self, step: &Step, observation: &Observation) {
         #[cfg(feature = "telemetry_logs")]
         if let Some(trace) = step.trace
-            && last_trace_logged_ms.is_none_or(|last| observation.now_ms.saturating_sub(last) >= TRACE_LOG_INTERVAL_MS)
+            && self
+                .last_trace_logged_ms
+                .is_none_or(|last| observation.now_ms.saturating_sub(last) >= TRACE_LOG_INTERVAL_MS)
         {
-            last_trace_logged_ms = Some(observation.now_ms);
+            self.last_trace_logged_ms = Some(observation.now_ms);
             info!(
                 "distance trace: yaw={=?} reference_yaw={=?} remaining_revs={=f32} left_revs={=f32} right_revs={=f32} heading_error={=?} left={=?} right={=?} deadline={=?} rate_revs={=?} predicted_rest_revs={=?} slip={=?} stop_encoder_revs={=?} imu_displacement_cm={=?} step_response={=?} step={=?} step_outcome={=?} rest_delta={=?} step_target={=?} effort={=?} retry={=?} stalled={=?} yaw_rate={=?} predicted_rest_yaw={=?} arc_bias={=?} arc_integral={=?}",
                 trace.yaw_deg,
@@ -190,25 +229,8 @@ pub(super) async fn run_distance_poll(model: &mut Intent, calibration: DriveCali
                 trace.arc_integral_bias
             );
         }
-
-        match step.action {
-            IntentAction::WaitUntil { deadline_ms } => {
-                guard.reset();
-                match adapter::wait_until(deadline_ms).await {
-                    Some(kind) => return IntentPoll::Interrupt(kind),
-                    None => observation = build_observation().await,
-                }
-            }
-            IntentAction::Finished => {
-                return IntentPoll::Step(adapter::terminal(model, OUTCOME_MISSING_LABEL));
-            }
-            action => {
-                adapter::execute_non_blocking(action, calibration).await;
-                if !guard.record() {
-                    return IntentPoll::Step(adapter::adapter_failure(model, ACTION_LOOP_LABEL));
-                }
-            }
-        }
+        #[cfg(not(feature = "telemetry_logs"))]
+        let _ = (step, observation);
     }
 }
 

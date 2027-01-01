@@ -21,13 +21,14 @@ use motor_cal::{
     RECORD_FORMAT_VERSION, SPROCKET_CIRCUMFERENCE_CM, StepMeasurement, TEST_LEGS,
 };
 use touch_ui::{
-    AllLegMax, BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, CalibrationSummary, CorrectedCheck,
-    CorrectedMax, Correction, Direction, DirectionCalibrationSummary, DistanceCalibrationResult,
-    DistanceCalibrationSummary, DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint, FloorState, HeaderStatus,
-    Hit, InfoPage, InfoSection, Item, LinkAction, Procedure, PromptAction, PromptView, ProtectionState,
-    RangeStatusName, RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, ResetCause, ResetFlags,
-    ScreenEntry, SensorReadout, SensorState, StepIndex, Submenu, SummaryStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS,
-    TestLeg, Track, UNKNOWN, Ui,
+    AllLegMax, ArcDriveReadout, ArcDriveSummary, BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder,
+    CalibrationSummary, CorrectedCheck, CorrectedMax, Correction, Direction, DirectionCalibrationSummary,
+    DistanceCalibrationResult, DistanceCalibrationSummary, DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState,
+    DmpHint, DriveTuningResult, FloorState, HeaderStatus, Hit, InfoPage, InfoSection, Item, LinkAction, Procedure,
+    PromptAction, PromptView, ProtectionState, RangeStatusName, RangefinderPairSummary, RangefinderSensorSummary,
+    RangefinderTestReadout, ResetCause, ResetFlags, ScreenEntry, SensorReadout, SensorState, StepIndex,
+    StraightDriveReadout, StraightDriveSummary, Submenu, SummaryStatus, TAP_MAX_MOVE, TAP_MIN_DURATION_MS, TestLeg,
+    Track, TurnsTestReadout, TurnsTestSummary, UNKNOWN, Ui,
     basic_motor::{SUMMARY_POWERS, SUMMARY_TABLE_ROWS, SummaryRow},
     buffer::{TEXT_BUF_LEN, TextBuf},
     geometry::{
@@ -3141,6 +3142,115 @@ fn the_readout_enum_carries_imu_and_rangefinder_variants() {
     let rangefinder = Readout::Rangefinder(sample_rangefinder());
     let rangefinder_view = StatusView::for_procedure(Procedure::Imu6Axis, "rangefinder").with_readout(rangefinder);
     assert_eq!(rangefinder_view.readout(), Some(&rangefinder));
+}
+
+/// Test that every readout variant names its Procedure and whether it is live
+/// telemetry or a completed Result Report, including the shared summaries.
+#[test]
+fn readout_variants_name_their_procedure_and_summary_status() {
+    let cases = [
+        (Readout::Imu(sample_readout()), Procedure::Imu6Axis, false),
+        (Readout::Imu(sample_nine_axis_readout()), Procedure::Imu9Axis, false),
+        (
+            Readout::Rangefinder(sample_rangefinder()),
+            Procedure::RangefinderTest,
+            false,
+        ),
+        (Readout::BasicMotor(sample_basic_motor()), Procedure::BasicMotor, false),
+        (
+            Readout::BasicMotorSummary(BasicMotorSummary::empty()),
+            Procedure::BasicMotor,
+            true,
+        ),
+        (
+            Readout::StraightDrive(StraightDriveReadout::waiting()),
+            Procedure::StraightDrive,
+            false,
+        ),
+        (
+            Readout::StraightDriveSummary(StraightDriveSummary::empty()),
+            Procedure::StraightDrive,
+            true,
+        ),
+        (Readout::TurnsTest(TurnsTestReadout::waiting()), Procedure::Turns, false),
+        (
+            Readout::TurnsTestSummary(TurnsTestSummary::empty()),
+            Procedure::Turns,
+            true,
+        ),
+        (
+            Readout::ArcDrive(ArcDriveReadout::waiting()),
+            Procedure::ArcDrive,
+            false,
+        ),
+        (
+            Readout::ArcDriveSummary(ArcDriveSummary::empty()),
+            Procedure::ArcDrive,
+            true,
+        ),
+        (
+            Readout::DistanceCalibration(DistanceCalibrationResult::empty(Direction::Forward)),
+            Procedure::DistanceCalibration,
+            true,
+        ),
+        (
+            Readout::DriveTuning(DriveTuningResult::empty()),
+            Procedure::DriveTuning,
+            true,
+        ),
+    ];
+    for (readout, procedure, summary) in cases {
+        assert_eq!(readout.procedure(), procedure);
+        assert_eq!(readout.is_summary(), summary);
+        assert!(readout.belongs_to(procedure));
+    }
+
+    let distance = Readout::DistanceCalibration(DistanceCalibrationResult::empty(Direction::Reverse));
+    assert!(distance.belongs_to(Procedure::DistanceCalibration));
+    assert!(distance.belongs_to(Procedure::DistanceCalibrationReverse));
+    assert!(!distance.belongs_to(Procedure::DriveTuning));
+
+    let calibration_summary = Readout::BasicMotorSummary(BasicMotorSummary::empty());
+    assert!(calibration_summary.belongs_to(Procedure::MotorCalibration));
+
+    let imu = Readout::Imu(sample_readout());
+    assert!(imu.belongs_to(Procedure::Imu6Axis));
+    assert!(!imu.belongs_to(Procedure::Imu9Axis));
+}
+
+/// Test that the model's waiting and empty-summary constructors cover exactly
+/// the Procedures with those readouts.
+#[test]
+fn readout_waiting_and_empty_summary_constructors_cover_the_model_readouts() {
+    for procedure in [
+        Procedure::Imu6Axis,
+        Procedure::Imu9Axis,
+        Procedure::BasicMotor,
+        Procedure::StraightDrive,
+        Procedure::Turns,
+        Procedure::ArcDrive,
+    ] {
+        let waiting = Readout::waiting(procedure).expect("procedure has a waiting readout");
+        assert_eq!(waiting.procedure(), procedure);
+        assert!(!waiting.is_summary());
+        assert!(waiting.belongs_to(procedure));
+    }
+    assert!(Readout::waiting(Procedure::RangefinderTest).is_none());
+    assert!(Readout::waiting(Procedure::MotorCalibration).is_none());
+
+    for procedure in [
+        Procedure::BasicMotor,
+        Procedure::StraightDrive,
+        Procedure::Turns,
+        Procedure::ArcDrive,
+    ] {
+        let empty = Readout::empty_summary(procedure).expect("procedure has an empty summary");
+        assert_eq!(empty.procedure(), procedure);
+        assert!(empty.is_summary());
+        assert!(empty.belongs_to(procedure));
+    }
+    assert!(Readout::empty_summary(Procedure::MotorCalibration).is_none());
+    assert!(Readout::empty_summary(Procedure::DistanceCalibration).is_none());
 }
 
 /// A fully populated Rangefinder Test Readout: both sensors, the pair and the

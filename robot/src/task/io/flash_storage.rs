@@ -58,81 +58,6 @@ static DMP_BIAS_SAVE_REPLY: Channel<CriticalSectionRawMutex, bool, 1> = Channel:
 /// The single-slot, sequence-tagged reply channel shared by the sequenced saves.
 type SaveReply<E> = Channel<CriticalSectionRawMutex, (u32, Result<(), E>), 1>;
 
-/// Reply slot for one in-flight Motor Calibration Curve save.
-///
-/// Capacity one and one writer match the DMP bias reply: a late answer to a
-/// timed-out request is dropped, and the next save drains it before dispatching
-/// its own command. Each reply carries the save's sequence number so a stale
-/// answer can never be mistaken for the current request.
-static MOTOR_CURVE_SAVE_REPLY: SaveReply<MotorCurveSaveError> = Channel::new();
-
-/// The sequence number of the most recent Motor Calibration Curve save.
-static MOTOR_CURVE_SAVE_SEQ: AtomicU32 = AtomicU32::new(0);
-
-/// The sequence of the save whose caller is still waiting, or `0` for none.
-///
-/// The flash task publishes an applied curve only when this still matches the
-/// command's sequence, so a save that completed after its caller timed out does
-/// not change the leaf behind the caller's back.
-static MOTOR_CURVE_SAVE_ACTIVE: AtomicU32 = AtomicU32::new(0);
-
-/// Reply slot for one in-flight Distance Scale save.
-///
-/// Capacity one and one writer match the other calibration replies: a late
-/// answer to a timed-out request is dropped, and the next save drains it before
-/// dispatching its own command. Each reply carries the save's sequence number so
-/// a stale answer can never be mistaken for the current request.
-static DISTANCE_SCALE_SAVE_REPLY: SaveReply<DistanceScaleSaveError> = Channel::new();
-
-/// The sequence number of the most recent Distance Scale save.
-static DISTANCE_SCALE_SAVE_SEQ: AtomicU32 = AtomicU32::new(0);
-
-/// The sequence of the Distance Scale save whose caller is still waiting, or
-/// `0` for none.
-///
-/// The flash task publishes the new scales and summary only when this still
-/// matches the command's sequence, so a save that completed after its caller
-/// timed out does not change the leaf behind the caller's back.
-static DISTANCE_SCALE_SAVE_ACTIVE: AtomicU32 = AtomicU32::new(0);
-
-/// Reply slot for one in-flight Attitude Zero save.
-///
-/// Capacity one and one writer match the Motor Calibration reply: a late answer
-/// to a timed-out request is dropped, and the next save drains it before
-/// dispatching its own command. Each reply carries the save's sequence number so
-/// a stale answer can never be mistaken for the current request.
-static ATTITUDE_ZERO_SAVE_REPLY: SaveReply<AttitudeZeroSaveError> = Channel::new();
-
-/// The sequence number of the most recent Attitude Zero save.
-static ATTITUDE_ZERO_SAVE_SEQ: AtomicU32 = AtomicU32::new(0);
-
-/// The sequence of the Attitude Zero save whose caller is still waiting, or `0`
-/// for none.
-///
-/// The flash task publishes the applied rotation and summary only when this
-/// still matches the command's sequence, so a save that completed after its
-/// caller timed out does not change the leaf behind the caller's back.
-static ATTITUDE_ZERO_SAVE_ACTIVE: AtomicU32 = AtomicU32::new(0);
-
-/// Reply slot for one in-flight Drive Tuning record save.
-///
-/// Capacity one and one writer match the other calibration replies: a late
-/// answer to a timed-out request is dropped, and the next save drains it before
-/// dispatching its own command. Each reply carries the save's sequence number so
-/// a stale answer can never be mistaken for the current request.
-static DRIVE_TUNING_SAVE_REPLY: SaveReply<DriveTuningSaveError> = Channel::new();
-
-/// The sequence number of the most recent Drive Tuning record save.
-static DRIVE_TUNING_SAVE_SEQ: AtomicU32 = AtomicU32::new(0);
-
-/// The sequence of the Drive Tuning save whose caller is still waiting, or `0`
-/// for none.
-///
-/// The flash task publishes the applied tuning, status and summary only when
-/// this still matches the command's sequence, so a save that completed after
-/// its caller timed out does not change the leaf behind the caller's back.
-static DRIVE_TUNING_SAVE_ACTIVE: AtomicU32 = AtomicU32::new(0);
-
 /// How long [`save_dmp_bias`] waits for the flash task before reporting failure.
 ///
 /// A save erases and rewrites up to one 4 KB sector, which is well under this;
@@ -168,14 +93,14 @@ const DISTANCE_SCALE_SAVE_TIMEOUT_MS: u64 = 5_000;
 const DRIVE_TUNING_SAVE_TIMEOUT_MS: u64 = 5_000;
 
 /// One sequenced calibration save's shared state: sequence counter, active slot,
-/// reply channel, timeout and the error values the handshake returns.
+/// reply channel, timeout, error values and log labels.
 struct SaveSlot<E: Copy + 'static> {
     /// The monotonic sequence counter for this save kind.
-    seq_counter: &'static AtomicU32,
+    seq_counter: AtomicU32,
     /// The sequence of the save whose caller is still waiting, or `0` for none.
-    active: &'static AtomicU32,
+    active: AtomicU32,
     /// The one-slot reply channel for this save kind.
-    reply: &'static SaveReply<E>,
+    reply: SaveReply<E>,
     /// How long to wait for the flash task's answer, in milliseconds.
     timeout_ms: u64,
     /// The error to report when the command could not be enqueued.
@@ -184,13 +109,60 @@ struct SaveSlot<E: Copy + 'static> {
     timed_out: E,
     /// The save kind's label for the drop and timeout logs.
     name: &'static str,
+    /// The warning logged when a reply finds no waiter.
+    no_waiter_log: &'static str,
 }
 
 impl<E: Copy + 'static> SaveSlot<E> {
+    /// A slot with no in-flight save.
+    const fn new(
+        timeout_ms: u64,
+        queue_full: E,
+        timed_out: E,
+        name: &'static str,
+        no_waiter_log: &'static str,
+    ) -> Self {
+        Self {
+            seq_counter: AtomicU32::new(0),
+            active: AtomicU32::new(0),
+            reply: Channel::new(),
+            timeout_ms,
+            queue_full,
+            timed_out,
+            name,
+            no_waiter_log,
+        }
+    }
+
+    /// Allocate a sequence no earlier reply can carry, avoiding zero (the "none"
+    /// sentinel for the active slot).
+    fn next_seq(&self) -> u32 {
+        let seq = self.seq_counter.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if seq == 0 {
+            self.seq_counter.store(1, Ordering::Relaxed);
+            1
+        } else {
+            seq
+        }
+    }
+
+    /// Whether `seq` is still the save whose caller is waiting.
+    fn is_active(&self, seq: u32) -> bool {
+        self.active.load(Ordering::Relaxed) == seq
+    }
+
+    /// Send a save outcome to the waiting caller; a full reply slot drops it
+    /// with the slot's no-waiter warning.
+    fn send_reply(&self, seq: u32, outcome: Result<(), E>) {
+        if self.reply.try_send((seq, outcome)).is_err() {
+            warn!("{}", self.no_waiter_log);
+        }
+    }
+
     /// Allocate a sequence, dispatch through `dispatch`, and wait for the
     /// matching reply or the timeout.
-    async fn save(self, dispatch: impl FnOnce(u32) -> bool) -> Result<(), E> {
-        let seq = next_save_seq(self.seq_counter);
+    async fn save(&self, dispatch: impl FnOnce(u32) -> bool) -> Result<(), E> {
+        let seq = self.next_seq();
         self.active.store(seq, Ordering::Relaxed);
 
         // A late answer to an earlier request must not be mistaken for this one.
@@ -223,17 +195,41 @@ impl<E: Copy + 'static> SaveSlot<E> {
     }
 }
 
-/// Allocate a sequence no earlier reply can carry, avoiding zero (the "none"
-/// sentinel for the active slot).
-fn next_save_seq(seq_counter: &'static AtomicU32) -> u32 {
-    let seq = seq_counter.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-    if seq == 0 {
-        seq_counter.store(1, Ordering::Relaxed);
-        1
-    } else {
-        seq
-    }
-}
+/// Shared save state for the Motor Calibration Curve record.
+static MOTOR_CURVE_SAVE: SaveSlot<MotorCurveSaveError> = SaveSlot::new(
+    MOTOR_CURVE_SAVE_TIMEOUT_MS,
+    MotorCurveSaveError::QueueFull,
+    MotorCurveSaveError::TimedOut,
+    "Motor curve",
+    "Motor curve save result dropped — no waiter",
+);
+
+/// Shared save state for the Distance Scale record.
+static DISTANCE_SCALE_SAVE: SaveSlot<DistanceScaleSaveError> = SaveSlot::new(
+    DISTANCE_SCALE_SAVE_TIMEOUT_MS,
+    DistanceScaleSaveError::QueueFull,
+    DistanceScaleSaveError::TimedOut,
+    "Distance scale",
+    "Distance scale save result dropped - no waiter",
+);
+
+/// Shared save state for the Attitude Zero record.
+static ATTITUDE_ZERO_SAVE: SaveSlot<AttitudeZeroSaveError> = SaveSlot::new(
+    ATTITUDE_ZERO_SAVE_TIMEOUT_MS,
+    AttitudeZeroSaveError::QueueFull,
+    AttitudeZeroSaveError::TimedOut,
+    "Attitude zero",
+    "Attitude zero save result dropped — no waiter",
+);
+
+/// Shared save state for the Drive Tuning record.
+static DRIVE_TUNING_SAVE: SaveSlot<DriveTuningSaveError> = SaveSlot::new(
+    DRIVE_TUNING_SAVE_TIMEOUT_MS,
+    DriveTuningSaveError::QueueFull,
+    DriveTuningSaveError::TimedOut,
+    "Drive tuning",
+    "Drive tuning save result dropped — no waiter",
+);
 
 /// The last durable DMP Bias Snapshot, managed by the `flash_storage` task only.
 ///
@@ -314,21 +310,13 @@ pub async fn save_dmp_bias(words: DmpBiasWords) -> bool {
 /// write, [`MotorCurveSaveError::QueueFull`] when the command could not be
 /// enqueued, or [`MotorCurveSaveError::TimedOut`] when the deadline passes first.
 pub async fn save_motor_curve(record: MotorCalibrationRecord) -> Result<(), MotorCurveSaveError> {
-    SaveSlot {
-        seq_counter: &MOTOR_CURVE_SAVE_SEQ,
-        active: &MOTOR_CURVE_SAVE_ACTIVE,
-        reply: &MOTOR_CURVE_SAVE_REPLY,
-        timeout_ms: MOTOR_CURVE_SAVE_TIMEOUT_MS,
-        queue_full: MotorCurveSaveError::QueueFull,
-        timed_out: MotorCurveSaveError::TimedOut,
-        name: "Motor curve",
-    }
-    .save(|seq| {
-        FLASH_COMMAND_CHANNEL
-            .try_send(FlashCommand::SaveMotorCurve(MotorCalibrationPayload(record), seq))
-            .is_ok()
-    })
-    .await
+    MOTOR_CURVE_SAVE
+        .save(|seq| {
+            FLASH_COMMAND_CHANNEL
+                .try_send(FlashCommand::SaveMotorCurve(MotorCalibrationPayload(record), seq))
+                .is_ok()
+        })
+        .await
 }
 
 /// Save an Attitude Zero correction and report what flash did with it.
@@ -357,21 +345,13 @@ pub async fn save_motor_curve(record: MotorCalibrationRecord) -> Result<(), Moto
 /// enqueued, or [`AttitudeZeroSaveError::TimedOut`] when the deadline passes
 /// first.
 pub async fn save_attitude_zero(zero: AttitudeZero) -> Result<(), AttitudeZeroSaveError> {
-    SaveSlot {
-        seq_counter: &ATTITUDE_ZERO_SAVE_SEQ,
-        active: &ATTITUDE_ZERO_SAVE_ACTIVE,
-        reply: &ATTITUDE_ZERO_SAVE_REPLY,
-        timeout_ms: ATTITUDE_ZERO_SAVE_TIMEOUT_MS,
-        queue_full: AttitudeZeroSaveError::QueueFull,
-        timed_out: AttitudeZeroSaveError::TimedOut,
-        name: "Attitude zero",
-    }
-    .save(|seq| {
-        FLASH_COMMAND_CHANNEL
-            .try_send(FlashCommand::SaveAttitudeZero(AttitudeZeroPayload(zero), seq))
-            .is_ok()
-    })
-    .await
+    ATTITUDE_ZERO_SAVE
+        .save(|seq| {
+            FLASH_COMMAND_CHANNEL
+                .try_send(FlashCommand::SaveAttitudeZero(AttitudeZeroPayload(zero), seq))
+                .is_ok()
+        })
+        .await
 }
 
 /// Save one direction's Distance Scale and report what flash did with it.
@@ -401,21 +381,13 @@ pub async fn save_attitude_zero(zero: AttitudeZero) -> Result<(), AttitudeZeroSa
 /// could not be enqueued, or [`DistanceScaleSaveError::TimedOut`] when the
 /// deadline passes first.
 pub async fn save_distance_scale(direction: Direction, scale: DistanceScale) -> Result<(), DistanceScaleSaveError> {
-    SaveSlot {
-        seq_counter: &DISTANCE_SCALE_SAVE_SEQ,
-        active: &DISTANCE_SCALE_SAVE_ACTIVE,
-        reply: &DISTANCE_SCALE_SAVE_REPLY,
-        timeout_ms: DISTANCE_SCALE_SAVE_TIMEOUT_MS,
-        queue_full: DistanceScaleSaveError::QueueFull,
-        timed_out: DistanceScaleSaveError::TimedOut,
-        name: "Distance scale",
-    }
-    .save(|seq| {
-        FLASH_COMMAND_CHANNEL
-            .try_send(FlashCommand::SaveDistanceScale(direction, scale, seq))
-            .is_ok()
-    })
-    .await
+    DISTANCE_SCALE_SAVE
+        .save(|seq| {
+            FLASH_COMMAND_CHANNEL
+                .try_send(FlashCommand::SaveDistanceScale(direction, scale, seq))
+                .is_ok()
+        })
+        .await
 }
 
 /// Save a Drive Tuning record and report what flash did with it.
@@ -443,21 +415,13 @@ pub async fn save_distance_scale(direction: Direction, scale: DistanceScale) -> 
 /// enqueued, or [`DriveTuningSaveError::TimedOut`] when the deadline passes
 /// first.
 pub async fn save_drive_tuning(record: DriveTuningRecord) -> Result<(), DriveTuningSaveError> {
-    SaveSlot {
-        seq_counter: &DRIVE_TUNING_SAVE_SEQ,
-        active: &DRIVE_TUNING_SAVE_ACTIVE,
-        reply: &DRIVE_TUNING_SAVE_REPLY,
-        timeout_ms: DRIVE_TUNING_SAVE_TIMEOUT_MS,
-        queue_full: DriveTuningSaveError::QueueFull,
-        timed_out: DriveTuningSaveError::TimedOut,
-        name: "Drive tuning",
-    }
-    .save(|seq| {
-        FLASH_COMMAND_CHANNEL
-            .try_send(FlashCommand::SaveDriveTuning(DriveTuningPayload(record), seq))
-            .is_ok()
-    })
-    .await
+    DRIVE_TUNING_SAVE
+        .save(|seq| {
+            FLASH_COMMAND_CHANNEL
+                .try_send(FlashCommand::SaveDriveTuning(DriveTuningPayload(record), seq))
+                .is_ok()
+        })
+        .await
 }
 
 /// Why [`save_drive_tuning`] did not confirm the write.
@@ -1033,6 +997,222 @@ async fn publish_attitude_zero_summary(zero: Option<&AttitudeZero>) {
     calibration::set_calibration_summary(&summary).await;
 }
 
+/// One sequenced calibration save as the flash task dispatches it.
+///
+/// Like [`FlashCommand`], the Motor Calibration Curve payload dwarfs the other
+/// variants, and `no_std` without an allocator leaves no box to hide it behind.
+#[allow(clippy::large_enum_variant)]
+enum SequencedSave {
+    /// Save the Motor Calibration Curve record.
+    MotorCurve(MotorCalibrationPayload),
+    /// Save one direction's Distance Scale into the Motor Calibration record.
+    DistanceScale(Direction, DistanceScale),
+    /// Save the Attitude Zero record.
+    AttitudeZero(AttitudeZeroPayload),
+    /// Save the Drive Tuning record.
+    DriveTuning(DriveTuningPayload),
+}
+
+/// Complete a successful sequenced save: run `publish` with whether the caller
+/// is still waiting, then send the `Ok(())` reply.
+async fn finish_saved<E, F, Fut>(slot: &SaveSlot<E>, seq: u32, publish: F)
+where
+    E: Copy + 'static,
+    F: FnOnce(bool) -> Fut,
+    Fut: core::future::Future<Output = ()>,
+{
+    let active = slot.is_active(seq);
+    publish(active).await;
+    slot.send_reply(seq, Ok(()));
+}
+
+/// Store a sequenced calibration record, publish it only while its caller is
+/// still waiting, and answer the waiting caller.
+///
+/// The common handshake (active-sequence check and sequenced reply) runs
+/// through each record's [`SaveSlot`]; only the payload-specific write,
+/// publication and log lines live in the per-record arms.
+#[allow(clippy::too_many_lines)]
+async fn handle_sequenced_save(
+    storage: &mut CalibrationStorage,
+    data_buffer: &mut [u8],
+    save: SequencedSave,
+    seq: u32,
+) {
+    match save {
+        SequencedSave::MotorCurve(payload) => {
+            let record = &payload.0;
+            info!("Saving motor calibration curve to flash (run {})...", record.run_id());
+
+            match storage.store_item(data_buffer, &StorageKey::MotorCurve, &payload).await {
+                Ok(()) => {
+                    finish_saved(&MOTOR_CURVE_SAVE, seq, async |active| {
+                        // Publish only once flash holds the record and the caller is
+                        // still waiting, so a timed-out caller's late write cannot
+                        // change the leaf behind its back. The reply below is the
+                        // save confirmation; the run id is still published so the
+                        // leaf names the durable record, but it is not the
+                        // confirmation.
+                        if active {
+                            calibration::set_motor_calibration(Some(record.curve()), record.scales()).await;
+                            calibration::set_motor_run_id(record.run_id()).await;
+                            publish_motor_summary(Some(record)).await;
+                            let trim = DirectionSpeedTrim::from_scales(record.scales());
+                            info!(
+                                "Motor calibration curve saved successfully: trim_fwd={} trim_rev={}",
+                                trim.trim(Direction::Forward),
+                                trim.trim(Direction::Reverse)
+                            );
+                        } else {
+                            info!(
+                                "Motor calibration curve saved to flash but the caller is gone; applied curve unchanged"
+                            );
+                        }
+                    })
+                    .await;
+                }
+                Err(e) => {
+                    error!("Failed to save motor calibration curve: {}", defmt::Debug2Format(&e));
+                    // Do not publish: the previous record is still the durable
+                    // one. A full reply slot drops the answer rather than
+                    // wedging the task; the caller then reports its bounded
+                    // timeout.
+                    MOTOR_CURVE_SAVE.send_reply(seq, Err(MotorCurveSaveError::WriteFailed));
+                }
+            }
+        }
+        SequencedSave::DistanceScale(direction, scale) => {
+            info!(
+                "Saving {} distance calibration ({} counts/cm)...",
+                direction.label(),
+                scale.counts_per_cm()
+            );
+
+            // The v5 record always carries the motor curve. Saving a distance
+            // scale updates only that direction and preserves the curve, raw
+            // measurements, run id and the other direction's scale.
+            match fetch_motor_record(storage, data_buffer).await {
+                Ok(Some(record)) => {
+                    let record = record.with_direction_scale(direction, scale);
+                    let payload = MotorCalibrationPayload(record);
+                    match storage.store_item(data_buffer, &StorageKey::MotorCurve, &payload).await {
+                        Ok(()) => {
+                            let record = &payload.0;
+                            finish_saved(&DISTANCE_SCALE_SAVE, seq, async |active| {
+                                if active {
+                                    // Publish only once flash holds the record and the
+                                    // caller is still waiting, so a failed or timed-out
+                                    // save leaves the previous scales in force.
+                                    calibration::set_distance_scales(record.scales()).await;
+                                    publish_distance_summary(Some(record)).await;
+                                    let trim = DirectionSpeedTrim::from_scales(record.scales());
+                                    info!(
+                                        "Distance calibration saved: fwd={} counts/cm trim_fwd={}, rev={} counts/cm trim_rev={}",
+                                        record.scales().scale(Direction::Forward).counts_per_cm(),
+                                        trim.trim(Direction::Forward),
+                                        record.scales().scale(Direction::Reverse).counts_per_cm(),
+                                        trim.trim(Direction::Reverse)
+                                    );
+                                } else {
+                                    info!(
+                                        "Distance calibration saved to flash but the caller is gone; applied scales unchanged"
+                                    );
+                                }
+                            })
+                            .await;
+                        }
+                        Err(e) => {
+                            error!("Failed to save distance calibration: {}", defmt::Debug2Format(&e));
+                            DISTANCE_SCALE_SAVE.send_reply(seq, Err(DistanceScaleSaveError::WriteFailed));
+                        }
+                    }
+                }
+                Ok(None) => {
+                    error!("Cannot save distance calibration: no motor calibration record");
+                    DISTANCE_SCALE_SAVE.send_reply(seq, Err(DistanceScaleSaveError::ReadFailed));
+                }
+                Err(e) => {
+                    error!(
+                        "Cannot save distance calibration: motor record unreadable ({})",
+                        defmt::Debug2Format(&e)
+                    );
+                    DISTANCE_SCALE_SAVE.send_reply(seq, Err(DistanceScaleSaveError::ReadFailed));
+                }
+            }
+        }
+        SequencedSave::AttitudeZero(payload) => {
+            info!("Saving attitude zero to flash...");
+
+            match storage
+                .store_item(data_buffer, &StorageKey::AttitudeZero, &payload)
+                .await
+            {
+                Ok(()) => {
+                    finish_saved(&ATTITUDE_ZERO_SAVE, seq, async |active| {
+                        // Publish only once flash holds the record and the caller is
+                        // still waiting, so a failed or timed-out save leaves the
+                        // previous applied rotation and summary in force. The reply
+                        // below is the save confirmation.
+                        if active {
+                            calibration::set_attitude_zero(Some(&payload.0)).await;
+                            publish_attitude_zero_summary(Some(&payload.0)).await;
+                            info!("Attitude zero saved successfully");
+                        } else {
+                            info!("Attitude zero saved to flash but the caller is gone; applied rotation unchanged");
+                        }
+                    })
+                    .await;
+                }
+                Err(e) => {
+                    error!("Failed to save attitude zero: {}", defmt::Debug2Format(&e));
+                    // Do not publish: the previous Attitude Zero is still the
+                    // durable one. A full reply slot drops the answer rather
+                    // than wedging the task; the caller reports its bounded
+                    // timeout.
+                    ATTITUDE_ZERO_SAVE.send_reply(seq, Err(AttitudeZeroSaveError::WriteFailed));
+                }
+            }
+        }
+        SequencedSave::DriveTuning(payload) => {
+            let record = payload.0;
+            info!(
+                "Saving drive tuning to flash (run {}, source motor run {}, floor {}%)...",
+                record.run_id(),
+                record.source_motor_run_id(),
+                record.source_motor_floor_percent()
+            );
+
+            match storage
+                .store_item(data_buffer, &StorageKey::DriveTuning, &payload)
+                .await
+            {
+                Ok(()) => {
+                    finish_saved(&DRIVE_TUNING_SAVE, seq, async |active| {
+                        // Publish only once flash holds the record and the caller
+                        // is still waiting, so a failed or timed-out save leaves
+                        // the previous applied tuning and summary in force. The
+                        // reply below is the save confirmation.
+                        if active {
+                            calibration::set_drive_tuning(Some(&record)).await;
+                            info!("Drive tuning saved successfully");
+                        } else {
+                            info!("Drive tuning saved to flash but the caller is gone; applied tuning unchanged");
+                        }
+                    })
+                    .await;
+                }
+                Err(e) => {
+                    error!("Failed to save drive tuning: {}", defmt::Debug2Format(&e));
+                    // Do not publish: the previous record is still the durable
+                    // one. A full reply slot drops the answer rather than
+                    // wedging the task; the caller reports its bounded timeout.
+                    DRIVE_TUNING_SAVE.send_reply(seq, Err(DriveTuningSaveError::WriteFailed));
+                }
+            }
+        }
+    }
+}
+
 // ── Flash storage task ──────────────────────────────────────────────────────────
 
 /// Flash storage task.
@@ -1301,199 +1481,31 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
             }
 
             FlashCommand::SaveMotorCurve(payload, seq) => {
-                let record = &payload.0;
-                info!("Saving motor calibration curve to flash (run {})...", record.run_id());
-
-                match storage
-                    .store_item(&mut data_buffer, &StorageKey::MotorCurve, &payload)
-                    .await
-                {
-                    Ok(()) => {
-                        // Publish only once flash holds the record and the caller is
-                        // still waiting, so a timed-out caller's late write cannot
-                        // change the leaf behind its back. The reply below is the
-                        // save confirmation; the run id is still published so the
-                        // leaf names the durable record, but it is not the
-                        // confirmation.
-                        if MOTOR_CURVE_SAVE_ACTIVE.load(Ordering::Relaxed) == seq {
-                            calibration::set_motor_calibration(Some(record.curve()), record.scales()).await;
-                            calibration::set_motor_run_id(record.run_id()).await;
-                            publish_motor_summary(Some(record)).await;
-                            let trim = DirectionSpeedTrim::from_scales(record.scales());
-                            info!(
-                                "Motor calibration curve saved successfully: trim_fwd={} trim_rev={}",
-                                trim.trim(Direction::Forward),
-                                trim.trim(Direction::Reverse)
-                            );
-                        } else {
-                            info!(
-                                "Motor calibration curve saved to flash but the caller is gone; applied curve unchanged"
-                            );
-                        }
-                        if MOTOR_CURVE_SAVE_REPLY.try_send((seq, Ok(()))).is_err() {
-                            warn!("Motor curve save result dropped — no waiter");
-                        }
-                    }
-                    Err(e) => {
-                        error!("Failed to save motor calibration curve: {}", defmt::Debug2Format(&e));
-                        // Do not publish: the previous record is still the durable
-                        // one. A full reply slot drops the answer rather than
-                        // wedging the task; the caller then reports its bounded
-                        // timeout.
-                        if MOTOR_CURVE_SAVE_REPLY
-                            .try_send((seq, Err(MotorCurveSaveError::WriteFailed)))
-                            .is_err()
-                        {
-                            warn!("Motor curve save result dropped — no waiter");
-                        }
-                    }
-                }
+                handle_sequenced_save(&mut storage, &mut data_buffer, SequencedSave::MotorCurve(payload), seq).await;
             }
 
             FlashCommand::SaveDistanceScale(direction, scale, seq) => {
-                info!(
-                    "Saving {} distance calibration ({} counts/cm)...",
-                    direction.label(),
-                    scale.counts_per_cm()
-                );
-
-                // The v5 record always carries the motor curve. Saving a distance
-                // scale updates only that direction and preserves the curve, raw
-                // measurements, run id and the other direction's scale.
-                let outcome = match fetch_motor_record(&mut storage, &mut data_buffer).await {
-                    Ok(Some(record)) => {
-                        let record = record.with_direction_scale(direction, scale);
-                        let payload = MotorCalibrationPayload(record);
-                        match storage
-                            .store_item(&mut data_buffer, &StorageKey::MotorCurve, &payload)
-                            .await
-                        {
-                            Ok(()) => {
-                                let record = &payload.0;
-                                if DISTANCE_SCALE_SAVE_ACTIVE.load(Ordering::Relaxed) == seq {
-                                    // Publish only once flash holds the record and the
-                                    // caller is still waiting, so a failed or timed-out
-                                    // save leaves the previous scales in force.
-                                    calibration::set_distance_scales(record.scales()).await;
-                                    publish_distance_summary(Some(record)).await;
-                                    let trim = DirectionSpeedTrim::from_scales(record.scales());
-                                    info!(
-                                        "Distance calibration saved: fwd={} counts/cm trim_fwd={}, rev={} counts/cm trim_rev={}",
-                                        record.scales().scale(Direction::Forward).counts_per_cm(),
-                                        trim.trim(Direction::Forward),
-                                        record.scales().scale(Direction::Reverse).counts_per_cm(),
-                                        trim.trim(Direction::Reverse)
-                                    );
-                                } else {
-                                    info!(
-                                        "Distance calibration saved to flash but the caller is gone; applied scales unchanged"
-                                    );
-                                }
-                                Ok(())
-                            }
-                            Err(e) => {
-                                error!("Failed to save distance calibration: {}", defmt::Debug2Format(&e));
-                                Err(DistanceScaleSaveError::WriteFailed)
-                            }
-                        }
-                    }
-                    Ok(None) => {
-                        error!("Cannot save distance calibration: no motor calibration record");
-                        Err(DistanceScaleSaveError::ReadFailed)
-                    }
-                    Err(e) => {
-                        error!(
-                            "Cannot save distance calibration: motor record unreadable ({})",
-                            defmt::Debug2Format(&e)
-                        );
-                        Err(DistanceScaleSaveError::ReadFailed)
-                    }
-                };
-                if DISTANCE_SCALE_SAVE_REPLY.try_send((seq, outcome)).is_err() {
-                    warn!("Distance scale save result dropped - no waiter");
-                }
+                handle_sequenced_save(
+                    &mut storage,
+                    &mut data_buffer,
+                    SequencedSave::DistanceScale(direction, scale),
+                    seq,
+                )
+                .await;
             }
 
             FlashCommand::SaveDriveTuning(payload, seq) => {
-                let record = payload.0;
-                info!(
-                    "Saving drive tuning to flash (run {}, source motor run {}, floor {}%)...",
-                    record.run_id(),
-                    record.source_motor_run_id(),
-                    record.source_motor_floor_percent()
-                );
-
-                match storage
-                    .store_item(&mut data_buffer, &StorageKey::DriveTuning, &payload)
-                    .await
-                {
-                    Ok(()) => {
-                        // Publish only once flash holds the record and the caller
-                        // is still waiting, so a failed or timed-out save leaves
-                        // the previous applied tuning and summary in force. The
-                        // reply below is the save confirmation.
-                        if DRIVE_TUNING_SAVE_ACTIVE.load(Ordering::Relaxed) == seq {
-                            calibration::set_drive_tuning(Some(&record)).await;
-                            info!("Drive tuning saved successfully");
-                        } else {
-                            info!("Drive tuning saved to flash but the caller is gone; applied tuning unchanged");
-                        }
-                        if DRIVE_TUNING_SAVE_REPLY.try_send((seq, Ok(()))).is_err() {
-                            warn!("Drive tuning save result dropped — no waiter");
-                        }
-                    }
-                    Err(e) => {
-                        error!("Failed to save drive tuning: {}", defmt::Debug2Format(&e));
-                        // Do not publish: the previous record is still the durable
-                        // one. A full reply slot drops the answer rather than
-                        // wedging the task; the caller reports its bounded timeout.
-                        if DRIVE_TUNING_SAVE_REPLY
-                            .try_send((seq, Err(DriveTuningSaveError::WriteFailed)))
-                            .is_err()
-                        {
-                            warn!("Drive tuning save result dropped — no waiter");
-                        }
-                    }
-                }
+                handle_sequenced_save(&mut storage, &mut data_buffer, SequencedSave::DriveTuning(payload), seq).await;
             }
 
             FlashCommand::SaveAttitudeZero(payload, seq) => {
-                info!("Saving attitude zero to flash...");
-
-                match storage
-                    .store_item(&mut data_buffer, &StorageKey::AttitudeZero, &payload)
-                    .await
-                {
-                    Ok(()) => {
-                        // Publish only once flash holds the record and the caller is
-                        // still waiting, so a failed or timed-out save leaves the
-                        // previous applied rotation and summary in force. The reply
-                        // below is the save confirmation.
-                        if ATTITUDE_ZERO_SAVE_ACTIVE.load(Ordering::Relaxed) == seq {
-                            calibration::set_attitude_zero(Some(&payload.0)).await;
-                            publish_attitude_zero_summary(Some(&payload.0)).await;
-                            info!("Attitude zero saved successfully");
-                        } else {
-                            info!("Attitude zero saved to flash but the caller is gone; applied rotation unchanged");
-                        }
-                        if ATTITUDE_ZERO_SAVE_REPLY.try_send((seq, Ok(()))).is_err() {
-                            warn!("Attitude zero save result dropped — no waiter");
-                        }
-                    }
-                    Err(e) => {
-                        error!("Failed to save attitude zero: {}", defmt::Debug2Format(&e));
-                        // Do not publish: the previous Attitude Zero is still the
-                        // durable one. A full reply slot drops the answer rather
-                        // than wedging the task; the caller reports its bounded
-                        // timeout.
-                        if ATTITUDE_ZERO_SAVE_REPLY
-                            .try_send((seq, Err(AttitudeZeroSaveError::WriteFailed)))
-                            .is_err()
-                        {
-                            warn!("Attitude zero save result dropped — no waiter");
-                        }
-                    }
-                }
+                handle_sequenced_save(
+                    &mut storage,
+                    &mut data_buffer,
+                    SequencedSave::AttitudeZero(payload),
+                    seq,
+                )
+                .await;
             }
         }
 

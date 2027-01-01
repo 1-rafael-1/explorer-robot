@@ -99,7 +99,7 @@ pub mod widgets;
 
 pub use arc_drive::{
     ArcDriveLegResult, ArcDriveMarker, ArcDrivePhase, ArcDriveReadout, ArcDriveStatus, ArcDriveStep, ArcDriveSummary,
-    ArcDriveTurnResult,
+    ArcDriveTravelDirection, ArcDriveTurnResult, ArcDriveTurnSide,
 };
 pub use attitude_cal::{AttitudeCalibrationSnapshot, AttitudeCalibrationState, AttitudeFailure};
 pub use basic_motor::{

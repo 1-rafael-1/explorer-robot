@@ -39,11 +39,10 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channe
 use embassy_time::{Duration, Instant, Ticker, Timer};
 use link_state::LinkPhase;
 use touch_ui::{
-    ArcDriveReadout, ArcDriveSummary, AttitudeCalibrationSnapshot, AttitudePromptAction, BasicMotorReadout,
-    BasicMotorSummary, DRAG_RENDER_MS, DmpCalibrationSnapshot, Hit, ImuReadout, ImuReadoutKind, Item, Procedure,
-    PromptAction, PromptView, RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, Readout,
-    ResetCause, ResetFlags, Screen, ScreenEntry, SensorState, StatusView, StraightDriveReadout, StraightDriveSummary,
-    SystemInfo, TICK_MS, TurnsTestReadout, TurnsTestSummary, Ui, ValueFlow,
+    AttitudeCalibrationSnapshot, AttitudePromptAction, DRAG_RENDER_MS, DmpCalibrationSnapshot, Hit, ImuReadoutKind,
+    Item, Procedure, PromptAction, PromptView, RangefinderPairSummary, RangefinderSensorSummary,
+    RangefinderTestReadout, Readout, ResetCause, ResetFlags, Screen, ScreenEntry, SensorState, StatusView, SystemInfo,
+    TICK_MS, Ui, ValueFlow,
 };
 
 use crate::{
@@ -837,71 +836,43 @@ fn status_view(snapshot: &Snapshot, readout: Option<Readout>) -> StatusView {
         Some(Procedure::RangefinderTest) => view.with_readout(readout.unwrap_or(Readout::Rangefinder(
             RangefinderTestReadout::waiting(rangefinder::DROP_THRESHOLD_MM),
         ))),
-        Some(Procedure::BasicMotor) => match snapshot.stage {
-            // A failed Basic Motor Test keeps its reason on the panel: a safety
-            // stop is never hidden behind numbers.
+        // The held Result Report drive tests share one stage rule: a failure
+        // keeps its reason on the panel (a safety stop is never hidden behind
+        // numbers), a completed run draws the published summary or the model's
+        // empty summary, and a running test draws the published live readout or
+        // the model's waiting readout.
+        Some(
+            procedure @ (Procedure::BasicMotor | Procedure::StraightDrive | Procedure::Turns | Procedure::ArcDrive),
+        ) => match snapshot.stage {
             Stage::Failed => view,
-            // The finished Result Report draws the two tables from the summary
-            // the task published before it completed. An empty summary still
-            // renders its placeholders rather than falling back to the live rows.
-            Stage::Complete => {
-                view.with_readout(readout.unwrap_or(Readout::BasicMotorSummary(BasicMotorSummary::empty())))
-            }
-            // While the test runs, the live six-row readout is the panel.
-            Stage::Running => view.with_readout(readout.unwrap_or(Readout::BasicMotor(BasicMotorReadout::waiting()))),
-        },
-        // Straight Drive holds its Result Report like the Basic Motor Test: a
-        // failure keeps its reason, a completed run draws the summary the task
-        // published, and the live readout names the current phase while running.
-        Some(Procedure::StraightDrive) => match snapshot.stage {
-            Stage::Failed => view,
-            Stage::Complete => {
-                view.with_readout(readout.unwrap_or(Readout::StraightDriveSummary(StraightDriveSummary::empty())))
-            }
-            Stage::Running => {
-                view.with_readout(readout.unwrap_or(Readout::StraightDrive(StraightDriveReadout::waiting())))
-            }
-        },
-        // Turns Test holds its basic Result Report the same way: a failure keeps
-        // its reason, a completed run draws the block sums and final heading, and
-        // the live readout names the current 90° step while running.
-        Some(Procedure::Turns) => match snapshot.stage {
-            Stage::Failed => view,
-            Stage::Complete => {
-                view.with_readout(readout.unwrap_or(Readout::TurnsTestSummary(TurnsTestSummary::empty())))
-            }
-            Stage::Running => view.with_readout(readout.unwrap_or(Readout::TurnsTest(TurnsTestReadout::waiting()))),
-        },
-        // Arc Drive holds its Result Report like the other drive tests: a failure
-        // keeps its reason, a completed run draws the per-leg summary, and the
-        // live readout names the phase and pause countdown while running.
-        Some(Procedure::ArcDrive) => match snapshot.stage {
-            Stage::Failed => view,
-            Stage::Complete => view.with_readout(readout.unwrap_or(Readout::ArcDriveSummary(ArcDriveSummary::empty()))),
-            Stage::Running => view.with_readout(readout.unwrap_or(Readout::ArcDrive(ArcDriveReadout::waiting()))),
+            Stage::Complete => readout
+                .or_else(|| Readout::empty_summary(procedure))
+                .map_or(view, |readout| view.with_readout(readout)),
+            Stage::Running => readout
+                .or_else(|| Readout::waiting(procedure))
+                .map_or(view, |readout| view.with_readout(readout)),
         },
         // A Motor Calibration shows its phases and progress while it runs, then
-        // the same two tables as the test, with a saved/not-saved footer. It
-        // attaches the summary only when the task published one, so a low-rail
-        // abort with no sweep keeps its reason on the panel.
-        Some(Procedure::MotorCalibration) => match snapshot.stage {
-            Stage::Complete | Stage::Failed => readout.map_or(view, |summary| view.with_readout(summary)),
+        // the same two tables as the test when the task published a summary, so
+        // a low-rail abort with no sweep keeps its reason on the panel. A
+        // Distance Calibration holds its per-run Result Report on success and on
+        // a rejection or save failure, and a Drive Tuning Calibration holds its
+        // Result Report the same way; a fast refusal has no summary and keeps its
+        // reason.
+        Some(
+            Procedure::MotorCalibration
+            | Procedure::DistanceCalibration
+            | Procedure::DistanceCalibrationReverse
+            | Procedure::DriveTuning,
+        ) => match snapshot.stage {
+            Stage::Complete | Stage::Failed => readout.map_or(view, |readout| view.with_readout(readout)),
             Stage::Running => view,
         },
-        // A Distance Calibration holds its per-run Result Report on success and
-        // on a rejection or save failure; a fast refusal (no motor curve) has no
-        // summary, so its reason stays on the panel. A Drive Tuning Calibration
-        // holds its Result Report the same way; a precondition refusal has no
-        // summary and keeps its reason.
-        Some(Procedure::DistanceCalibration | Procedure::DistanceCalibrationReverse | Procedure::DriveTuning) => {
-            match snapshot.stage {
-                Stage::Complete | Stage::Failed => readout.map_or(view, |result| view.with_readout(result)),
-                Stage::Running => view,
-            }
+        // The IMU tests show the model's waiting readout before the task
+        // publishes telemetry; every other Procedure shows no readout.
+        Some(procedure) => {
+            Readout::waiting(procedure).map_or(view, |waiting| view.with_readout(readout.unwrap_or(waiting)))
         }
-        Some(procedure) => ImuReadoutKind::for_procedure(procedure).map_or(view, |kind| {
-            view.with_readout(readout.unwrap_or_else(|| Readout::Imu(ImuReadout::waiting(kind))))
-        }),
         None => view,
     };
     let view = snapshot.percent.map_or(view, |percent| view.with_progress(percent));
@@ -1035,11 +1006,13 @@ async fn refresh_room_scan(ui: &mut Ui) -> bool {
 ///
 /// One rule, read by both the tick's refresh and the terminal event: while a
 /// Procedure runs it shows its live readout, and once it has finished it shows
-/// the Result Report summary instead. The Basic Motor Test's summary is published
-/// before it completes; the Motor Calibration's on success or a measured failure,
-/// so a structural abort with no sweep yields `None` and its reason stays on the
-/// panel. A Procedure with no panel-only telemetry reads nothing, so other
-/// screens never take those leaves.
+/// the Result Report summary instead. The drive-test leaf publishes a
+/// [`Readout`] directly, so this reads the leaf and filters it with the model's
+/// own procedure association rather than keeping a variant list per Procedure.
+/// The Basic Motor Test's summary is published before it completes; the Motor
+/// Calibration's on success or a measured failure, so a structural abort with no
+/// sweep yields `None` and its reason stays on the panel. A Procedure with no
+/// panel-only telemetry reads nothing, so other screens never take those leaves.
 async fn procedure_readout(snapshot: &Snapshot) -> Option<Readout> {
     match snapshot.procedure() {
         Some(Procedure::RangefinderTest) => rangefinder_test::snapshot().await.map(Readout::Rangefinder),
@@ -1047,92 +1020,32 @@ async fn procedure_readout(snapshot: &Snapshot) -> Option<Readout> {
             motor_readout::summary().await.map(Readout::BasicMotorSummary)
         }
         Some(Procedure::BasicMotor) => motor_readout::snapshot().await.map(Readout::BasicMotor),
-        Some(Procedure::StraightDrive) if snapshot.stage == Stage::Complete => {
-            drive_test_readout::summary().await.and_then(|summary| match summary {
-                drive_test_readout::DriveTestSummary::StraightDrive(summary) => {
-                    Some(Readout::StraightDriveSummary(summary))
-                }
-                drive_test_readout::DriveTestSummary::TurnsTest(_)
-                | drive_test_readout::DriveTestSummary::ArcDrive(_)
-                | drive_test_readout::DriveTestSummary::DistanceCalibration(_)
-                | drive_test_readout::DriveTestSummary::DriveTuning(_) => None,
-            })
-        }
-        Some(Procedure::DistanceCalibration | Procedure::DistanceCalibrationReverse)
-            if snapshot.stage != Stage::Running =>
-        {
-            drive_test_readout::summary().await.and_then(|summary| match summary {
-                drive_test_readout::DriveTestSummary::DistanceCalibration(result) => {
-                    Some(Readout::DistanceCalibration(result))
-                }
-                drive_test_readout::DriveTestSummary::StraightDrive(_)
-                | drive_test_readout::DriveTestSummary::TurnsTest(_)
-                | drive_test_readout::DriveTestSummary::ArcDrive(_)
-                | drive_test_readout::DriveTestSummary::DriveTuning(_) => None,
-            })
-        }
-        Some(Procedure::DriveTuning) if snapshot.stage != Stage::Running => {
-            drive_test_readout::summary().await.and_then(|summary| match summary {
-                drive_test_readout::DriveTestSummary::DriveTuning(result) => Some(Readout::DriveTuning(result)),
-                drive_test_readout::DriveTestSummary::StraightDrive(_)
-                | drive_test_readout::DriveTestSummary::TurnsTest(_)
-                | drive_test_readout::DriveTestSummary::ArcDrive(_)
-                | drive_test_readout::DriveTestSummary::DistanceCalibration(_) => None,
-            })
-        }
-        Some(Procedure::StraightDrive) if snapshot.stage == Stage::Running => {
-            drive_test_readout::live().await.and_then(|readout| match readout {
-                drive_test_readout::DriveTestReadout::StraightDrive(readout) => Some(Readout::StraightDrive(readout)),
-                drive_test_readout::DriveTestReadout::TurnsTest(_)
-                | drive_test_readout::DriveTestReadout::ArcDrive(_) => None,
-            })
-        }
-        Some(Procedure::Turns) if snapshot.stage == Stage::Complete => {
-            drive_test_readout::summary().await.and_then(|summary| match summary {
-                drive_test_readout::DriveTestSummary::TurnsTest(summary) => Some(Readout::TurnsTestSummary(summary)),
-                drive_test_readout::DriveTestSummary::StraightDrive(_)
-                | drive_test_readout::DriveTestSummary::ArcDrive(_)
-                | drive_test_readout::DriveTestSummary::DistanceCalibration(_)
-                | drive_test_readout::DriveTestSummary::DriveTuning(_) => None,
-            })
-        }
-        Some(Procedure::Turns) if snapshot.stage == Stage::Running => {
-            drive_test_readout::live().await.and_then(|readout| match readout {
-                drive_test_readout::DriveTestReadout::TurnsTest(readout) => Some(Readout::TurnsTest(readout)),
-                drive_test_readout::DriveTestReadout::StraightDrive(_)
-                | drive_test_readout::DriveTestReadout::ArcDrive(_) => None,
-            })
-        }
-        Some(Procedure::ArcDrive) if snapshot.stage == Stage::Complete => {
-            drive_test_readout::summary().await.and_then(|summary| match summary {
-                drive_test_readout::DriveTestSummary::ArcDrive(summary) => Some(Readout::ArcDriveSummary(summary)),
-                drive_test_readout::DriveTestSummary::StraightDrive(_)
-                | drive_test_readout::DriveTestSummary::TurnsTest(_)
-                | drive_test_readout::DriveTestSummary::DistanceCalibration(_)
-                | drive_test_readout::DriveTestSummary::DriveTuning(_) => None,
-            })
-        }
-        Some(Procedure::ArcDrive) if snapshot.stage == Stage::Running => {
-            drive_test_readout::live().await.and_then(|readout| match readout {
-                drive_test_readout::DriveTestReadout::ArcDrive(readout) => Some(Readout::ArcDrive(readout)),
-                drive_test_readout::DriveTestReadout::StraightDrive(_)
-                | drive_test_readout::DriveTestReadout::TurnsTest(_) => None,
-            })
-        }
         Some(Procedure::MotorCalibration) if snapshot.stage != Stage::Running => {
             motor_readout::summary().await.map(Readout::BasicMotorSummary)
         }
-        Some(
-            Procedure::Turns
-            | Procedure::StraightDrive
-            | Procedure::ArcDrive
-            | Procedure::MotorCalibration
-            | Procedure::DistanceCalibration
-            | Procedure::DistanceCalibrationReverse
-            | Procedure::DriveTuning,
-        ) => None,
         Some(procedure) if ImuReadoutKind::for_procedure(procedure).is_some() => {
             imu_test::snapshot().await.map(Readout::Imu)
+        }
+        Some(procedure @ (Procedure::StraightDrive | Procedure::Turns | Procedure::ArcDrive)) => {
+            let readout = match snapshot.stage {
+                Stage::Running => drive_test_readout::live().await,
+                Stage::Complete => drive_test_readout::summary().await,
+                Stage::Failed => None,
+            };
+            readout.filter(|readout| readout.belongs_to(procedure))
+        }
+        Some(
+            procedure @ (Procedure::DistanceCalibration
+            | Procedure::DistanceCalibrationReverse
+            | Procedure::DriveTuning),
+        ) => {
+            if snapshot.stage == Stage::Running {
+                None
+            } else {
+                drive_test_readout::summary()
+                    .await
+                    .filter(|readout| readout.belongs_to(procedure))
+            }
         }
         _ => None,
     }

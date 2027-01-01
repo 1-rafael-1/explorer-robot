@@ -40,6 +40,13 @@ pub struct BodyMotion {
     pub accel_residual_g: f32,
     /// Norm of the raw gyro rate, in degrees per second.
     pub gyro_rate_dps: f32,
+    /// Gravity-referenced accelerometer residual vector in g, in sensor axes.
+    ///
+    /// The x component is the sensor's forward axis, used by the travel
+    /// landing's logged-only along-travel displacement estimate.
+    pub accel_residual_vec_g: [f32; 3],
+    /// Timestamp of the evaluated sample in milliseconds.
+    pub timestamp_ms: u64,
 }
 
 impl BodyMotion {
@@ -52,25 +59,38 @@ impl BodyMotion {
     #[must_use]
     pub fn from_observation(obs: &Observation) -> Option<Self> {
         let sample = obs.body_motion?;
-        if obs.now_ms.saturating_sub(sample.timestamp_ms) > BODY_MOTION_STALE_MS {
+        Self::evaluate(obs.now_ms, sample)
+    }
+
+    /// Evaluate the observation's body-motion sample only when it is newer than
+    /// `last_timestamp_ms`, advancing that consumption timestamp for every raw
+    /// sample seen.
+    ///
+    /// The travel landing consumes fresh samples at its own cadence; keeping
+    /// the duplicate/sample-order check here makes this the single evaluation
+    /// of a usable, not-yet-consumed body sample. A stale or invalid sample is
+    /// still marked consumed, matching the previous adapter behaviour.
+    pub(crate) fn from_observation_after(obs: &Observation, last_timestamp_ms: &mut u64) -> Option<Self> {
+        let sample = obs.body_motion?;
+        if sample.timestamp_ms == 0 || sample.timestamp_ms <= *last_timestamp_ms {
+            return None;
+        }
+        *last_timestamp_ms = sample.timestamp_ms;
+        Self::evaluate(obs.now_ms, sample)
+    }
+
+    /// Evaluate one raw sample at `now_ms`.
+    fn evaluate(now_ms: u64, sample: BodyMotionSample) -> Option<Self> {
+        if now_ms.saturating_sub(sample.timestamp_ms) > BODY_MOTION_STALE_MS {
             return None;
         }
         let residual = gravity_residual_g(sample)?;
         Some(Self {
             accel_residual_g: norm3(residual),
             gyro_rate_dps: norm3(sample.gyro_dps),
+            accel_residual_vec_g: residual,
+            timestamp_ms: sample.timestamp_ms,
         })
-    }
-
-    /// Whether the body is still under the compiled default thresholds.
-    ///
-    /// Both the gravity-referenced accelerometer residual and the raw gyro rate
-    /// must be inside [`DriveTuning::still_accel_residual_g`] and
-    /// [`DriveTuning::still_gyro_dps`]. Equivalent to
-    /// [`Self::is_still_with_tuning`] with [`DriveTuning::DEFAULT`].
-    #[must_use]
-    pub fn is_still(self) -> bool {
-        self.is_still_with_tuning(DriveTuning::DEFAULT)
     }
 
     /// Whether the body is still under the resolved tuning thresholds.
