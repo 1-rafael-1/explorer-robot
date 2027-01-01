@@ -1,12 +1,13 @@
-//! Fine Correction: the stationary rotation's Correction Step layer.
+//! Fine Correction: the shared heading-target landing phase.
 //!
-//! An explicit phase machine runs after the **Undershoot Handoff** brakes the
-//! stationary turn: a braked rest check, a **Correction Step** from rest toward
-//! the target, a post-step braked rest check, then the next step or a terminal
-//! result. It runs only for a stationary turn; a while-moving turn never enters
-//! it. Both this phase and the main phase work over one shared
-//! [`TurnFrame`], so the anchored target, direction sign convention and
-//! remaining-error arithmetic cannot diverge.
+//! An explicit phase machine runs after an owning phase's **Undershoot Handoff**
+//! brakes short of an absolute heading target: a braked rest check, a
+//! **Correction Step** from rest toward the target, a post-step braked rest
+//! check, then the next step or a terminal result. It is seeded by a [`Handoff`]
+//! carrying the target heading, the handoff yaw, the yaw sense, the yaw-rate
+//! estimator and the stop model, so it closes the gap without the owning phase's
+//! frame or telemetry shape. `RotateExact` uses it after its main phase; a
+//! while-moving turn never enters it.
 //!
 //! The module is pure. It reads only [`Observation::now_ms`] and
 //! [`Observation::yaw`], never reads a clock, starts a sensor, commands a motor
@@ -52,14 +53,13 @@
 //! 4. **Post-step Braked Rest** — evaluate at the resting yaw. Convergence
 //!    finishes at that resting yaw; otherwise increment the iteration and
 //!    continue. After [`MAX_ITERATIONS`] steps without convergence the
-//!    correction is exhausted. The overall turn deadline also bounds every
-//!    phase and fails with `RotationTimeout`.
+//!    correction is exhausted. The owning phase's overall deadline also bounds
+//!    every phase and fails with `RotationTimeout`.
 
 use drive_geometry::angle::normalize_angle_deg;
 
 use crate::{
     DriveFault, IntentAction, Observation, RotationDirection, StepOutcome, YawRateEstimator, YawSample,
-    turn_frame::{TurnFrame, ZeroSign},
     yaw_rate::{StopModel, rate_toward_target},
 };
 
@@ -144,6 +144,86 @@ const MAX_RESPONSE_GAIN: f32 = 4.0;
 /// (degrees).
 const MIN_PREDICTED_STEP_DELTA_DEG: f32 = 0.1;
 
+// ── Heading target ────────────────────────────────────────────────────────────
+
+/// The absolute heading target of a Fine Correction landing.
+///
+/// It holds only what the shared phase needs to close the gap: the absolute
+/// target heading, the yaw sense a positive remaining error points along, and
+/// the newest measured yaw. Unlike the main phase's anchored turn frame it
+/// carries no command angle, start yaw or rotation telemetry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HeadingTarget {
+    /// Absolute target yaw in degrees.
+    target_yaw_deg: f32,
+    /// Yaw sense a positive remaining error points along.
+    direction: RotationDirection,
+    /// Newest measured yaw in degrees.
+    last_yaw_deg: f32,
+}
+
+impl HeadingTarget {
+    /// Create a heading target seeded with the handoff yaw.
+    const fn new(target_yaw_deg: f32, yaw_deg: f32, direction: RotationDirection) -> Self {
+        Self {
+            target_yaw_deg,
+            direction,
+            last_yaw_deg: yaw_deg,
+        }
+    }
+
+    /// Record the newest measured yaw.
+    const fn observe(&mut self, yaw_deg: f32) {
+        self.last_yaw_deg = yaw_deg;
+    }
+
+    /// The yaw sense a positive remaining error points along.
+    const fn direction(&self) -> RotationDirection {
+        self.direction
+    }
+
+    /// The newest measured yaw in degrees.
+    const fn last_yaw(&self) -> f32 {
+        self.last_yaw_deg
+    }
+
+    /// The signed remaining angle to the target, in degrees.
+    ///
+    /// Positive means the robot still needs to move in the approach direction;
+    /// negative means it has gone past the target.
+    #[must_use]
+    const fn remaining(&self) -> f32 {
+        self.remaining_at(self.last_yaw_deg)
+    }
+
+    /// The signed remaining error at `yaw_deg` relative to the target, in
+    /// degrees.
+    #[must_use]
+    const fn remaining_at(&self, yaw_deg: f32) -> f32 {
+        let diff = normalize_angle_deg(yaw_deg - self.target_yaw_deg);
+        match self.direction {
+            RotationDirection::Clockwise => diff,
+            RotationDirection::CounterClockwise => -diff,
+        }
+    }
+
+    /// The sign of the current remaining error, reading exactly zero as
+    /// negative so an on-target sample is never counted as an undershoot.
+    const fn error_sign(&self) -> i8 {
+        if self.remaining() > 0.0 { 1 } else { -1 }
+    }
+
+    /// The absolute yaw at which the signed `remaining_deg` error is zero.
+    #[cfg(feature = "trace")]
+    #[must_use]
+    const fn yaw_for_remaining(&self, remaining_deg: f32) -> f32 {
+        match self.direction {
+            RotationDirection::Clockwise => normalize_angle_deg(self.target_yaw_deg + remaining_deg),
+            RotationDirection::CounterClockwise => normalize_angle_deg(self.target_yaw_deg - remaining_deg),
+        }
+    }
+}
+
 // ── Phase machine ─────────────────────────────────────────────────────────────
 
 /// What to do once a Braked Rest check confirms rest.
@@ -202,7 +282,7 @@ struct StopObservation {
 /// step from the measured rest delta.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct StepResponse {
-    /// Error sign the step ran with (`+1` along the turn, `-1` reversed).
+    /// Error sign the step ran with (`+1` along the approach sense, `-1` reversed).
     sign: i8,
     /// Signed remaining error when the step started, in degrees.
     start_remaining: f32,
@@ -212,7 +292,7 @@ struct StepResponse {
     adapt: bool,
 }
 
-/// The timestamps and deadline carried from the main phase into Fine
+/// The timestamps and deadline carried from the owning phase into Fine
 /// Correction.
 ///
 /// Every field is a millisecond timestamp; the shared `_ms` unit suffix is
@@ -222,10 +302,10 @@ struct StepResponse {
 pub struct HandoffTimes {
     /// Timestamp of the handoff sample in milliseconds.
     pub sample_ms: u64,
-    /// Absolute turn start time in milliseconds.
+    /// Absolute owning-phase start time in milliseconds.
     pub started_at_ms: u64,
-    /// Absolute turn deadline in milliseconds; the correction phase also fails
-    /// with `RotationTimeout` once it passes.
+    /// Absolute owning-phase deadline in milliseconds; the correction phase also
+    /// fails with `RotationTimeout` once it passes.
     pub deadline_ms: u64,
     /// Absolute handoff time in milliseconds.
     pub now_ms: u64,
@@ -233,26 +313,28 @@ pub struct HandoffTimes {
 
 /// The seam state handed to Fine Correction at the Undershoot Handoff.
 ///
-/// It carries the shared heading frame, the timing and deadline, and the
-/// yaw-rate estimator and stop model observed so far; the anchored turn state
-/// lives in `frame` rather than as a field-by-field relay.
+/// It carries the absolute target heading, the current yaw at the handoff brake,
+/// the yaw sense a positive remaining error points along, the timing and
+/// deadline, and the yaw-rate estimator and stop model observed so far.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Handoff {
-    /// The turn's anchored heading frame, with the newest yaw at the handoff
-    /// brake.
-    pub frame: TurnFrame,
+    /// Absolute target yaw in degrees.
+    pub target_yaw_deg: f32,
+    /// Yaw at the handoff brake in degrees, which seeds the newest yaw.
+    pub yaw_deg: f32,
+    /// Yaw sense a positive remaining error points along.
+    pub direction: RotationDirection,
     /// Timestamps and deadline carried across the handoff.
     pub times: HandoffTimes,
-    /// Filtered yaw-rate estimator carried over from the main phase.
+    /// Filtered yaw-rate estimator carried over from the owning phase.
     pub estimator: YawRateEstimator,
-    /// Observed stop model carried over from the main phase.
+    /// Observed stop model carried over from the owning phase.
     pub stop_model: StopModel,
 }
 
-/// The terminal result Fine Correction hands to the owning turn.
+/// The terminal result Fine Correction hands to the owning phase.
 ///
-/// The owning rotation state adds its accumulated track travel through the
-/// frame's single `RotateExact` telemetry builder.
+/// The owning phase adds its own accumulated track travel and telemetry shape.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CorrectionTerminal {
     /// The failure that ended the correction, or `None` on convergence.
@@ -261,19 +343,19 @@ pub struct CorrectionTerminal {
     pub final_yaw_deg: f32,
     /// Signed angle error at the terminal rest, in degrees.
     pub angle_error_deg: f32,
-    /// Correction-inclusive turn duration in milliseconds.
+    /// Correction-inclusive owning-phase duration in milliseconds.
     pub duration_ms: u64,
 }
 
 /// The Fine Correction state, seeded by the Undershoot Handoff.
 pub struct Correction {
-    /// Shared heading frame: anchored target, direction and newest yaw.
-    frame: TurnFrame,
+    /// Heading target: absolute target, approach sense and newest yaw.
+    heading: HeadingTarget,
     /// Timestamp of the newest consumed sample, used to reject stale samples.
     last_sample_ms: u64,
-    /// Absolute turn start time, for the correction-inclusive duration telemetry.
+    /// Absolute owning-phase start time, for the correction-inclusive duration.
     started_at_ms: u64,
-    /// Absolute turn deadline, enforced across Fine Correction too.
+    /// Absolute owning-phase deadline, enforced across Fine Correction too.
     turn_deadline_ms: u64,
     /// Zero-based index of the current or latest Correction Step.
     iteration: u8,
@@ -314,14 +396,16 @@ pub struct Correction {
 impl Correction {
     /// Seed Fine Correction from the Undershoot Handoff.
     ///
-    /// The handoff frame seeds the phase's angle state and the handoff sample
-    /// seeds the stale-sample check; the estimator and stop model carry over
-    /// from the main phase, and the handoff brake becomes the first observed
-    /// stop once Braked Rest is confirmed.
+    /// The handoff seeds the phase's target, handoff yaw and approach direction;
+    /// the handoff sample seeds the stale-sample check; the estimator and stop
+    /// model carry over from the owning phase, and the handoff brake becomes the
+    /// first observed stop once Braked Rest is confirmed.
     #[must_use]
     pub const fn new(handoff: Handoff) -> Self {
         let Handoff {
-            frame,
+            target_yaw_deg,
+            yaw_deg,
+            direction,
             times,
             estimator,
             stop_model,
@@ -332,12 +416,8 @@ impl Correction {
             deadline_ms,
             now_ms,
         } = times;
-        let anchor_yaw = match frame.last_yaw() {
-            Some(yaw_deg) => yaw_deg,
-            None => 0.0,
-        };
         Self {
-            frame,
+            heading: HeadingTarget::new(target_yaw_deg, yaw_deg, direction),
             last_sample_ms: sample_ms,
             started_at_ms,
             turn_deadline_ms: deadline_ms,
@@ -351,7 +431,7 @@ impl Correction {
             estimator,
             stop_model,
             pending_stop: Some(StopObservation {
-                yaw_deg: anchor_yaw,
+                yaw_deg,
                 rate_deg_per_ms: estimator.rate_deg_per_ms(),
             }),
             pending_step: None,
@@ -393,7 +473,7 @@ impl Correction {
                     self.retry = 0;
                     self.effort = self.step_start_effort;
                     self.stalled = false;
-                    let sign = self.frame.error_sign(ZeroSign::Negative);
+                    let sign = self.heading.error_sign();
                     self.set_step_target(sign);
                     return self.begin_step(obs.now_ms, sign);
                 }
@@ -426,13 +506,14 @@ impl Correction {
                             motion_onset,
                         };
 
-                        if self.frame.error_sign(ZeroSign::Negative) != sign {
+                        if self.heading.error_sign() != sign {
                             self.begin_stop(obs.now_ms, sign, StepOutcome::Overshoot, motion_onset);
                             return IntentAction::BrakeAll;
                         }
 
                         if motion_onset {
-                            let rate_toward = rate.map_or(0.0, |rate| rate_toward_target(rate, self.frame.direction()));
+                            let rate_toward =
+                                rate.map_or(0.0, |rate| rate_toward_target(rate, self.heading.direction()));
                             let predicted_remaining =
                                 self.remaining_deg() - rate_toward * self.stop_model.stop_time_ms();
                             if self.step_target_reached(predicted_remaining, sign) {
@@ -459,10 +540,7 @@ impl Correction {
     /// The newest yaw the correction has seen, in degrees.
     #[must_use]
     pub const fn last_yaw(&self) -> f32 {
-        match self.frame.last_yaw() {
-            Some(yaw_deg) => yaw_deg,
-            None => 0.0,
-        }
+        self.heading.last_yaw()
     }
 
     /// Signed remaining angle to the target, in degrees.
@@ -471,7 +549,7 @@ impl Correction {
     /// negative means it has gone past the target.
     #[must_use]
     pub const fn remaining_deg(&self) -> f32 {
-        self.frame.remaining()
+        self.heading.remaining()
     }
 
     /// The filtered absolute yaw rate in degrees per millisecond, if available.
@@ -514,7 +592,7 @@ impl Correction {
     #[cfg(feature = "trace")]
     #[must_use]
     pub const fn step_target_yaw_deg(&self) -> f32 {
-        self.frame.yaw_for_remaining(self.step_target_error)
+        self.heading.yaw_for_remaining(self.step_target_error)
     }
 
     /// The current Correction Step effort (0-100 %).
@@ -549,7 +627,7 @@ impl Correction {
     fn absorb(&mut self, obs: &Observation) -> Option<YawSample> {
         match obs.yaw {
             Some(sample) if sample.timestamp_ms > self.last_sample_ms => {
-                self.frame.observe(sample.yaw_deg);
+                self.heading.observe(sample.yaw_deg);
                 self.last_sample_ms = sample.timestamp_ms;
                 self.estimator.update(sample);
                 Some(sample)
@@ -596,7 +674,7 @@ impl Correction {
                             RestPurpose::StallRetry => {
                                 self.retry = self.retry.saturating_add(1);
                                 self.effort = self.effort.saturating_add(STEP_SPEED_RETRY_STEP).min(STEP_SPEED_MAX);
-                                let sign = self.frame.error_sign(ZeroSign::Negative);
+                                let sign = self.heading.error_sign();
                                 self.set_step_target(sign);
                                 return Some(self.begin_step(obs.now_ms, sign));
                             }
@@ -641,7 +719,7 @@ impl Correction {
         let Some(response) = self.pending_step.take() else {
             return;
         };
-        let post_remaining = self.frame.remaining_at(rest_yaw);
+        let post_remaining = self.heading.remaining_at(rest_yaw);
         let sign_f = if response.sign > 0 { 1.0 } else { -1.0 };
         let rest_delta = sign_f * (response.start_remaining - post_remaining);
         if !rest_delta.is_finite() {
@@ -679,7 +757,7 @@ impl Correction {
     /// Record the current error as the start of a step and derive its adaptive
     /// heading target.
     fn set_step_target(&mut self, sign: i8) {
-        let remaining = self.frame.remaining();
+        let remaining = self.heading.remaining();
         self.step_start_remaining = remaining;
         let shortfall = remaining.abs() * self.step_target_shortfall();
         self.step_target_error = if sign > 0 { shortfall } else { -shortfall };
@@ -709,7 +787,7 @@ impl Correction {
         });
         let expected_delta = if motion_onset {
             let predicted_rest = self.stop_model.predicted_rest_yaw(yaw, rate);
-            let predicted_remaining = self.frame.remaining_at(predicted_rest);
+            let predicted_remaining = self.heading.remaining_at(predicted_rest);
             let sign_f = if sign > 0 { 1.0 } else { -1.0 };
             sign_f * (self.step_start_remaining - predicted_remaining)
         } else {
@@ -738,7 +816,7 @@ impl Correction {
         };
     }
 
-    /// Fail the correction when the turn's overall deadline has passed.
+    /// Fail the correction when the owning phase's overall deadline has passed.
     ///
     /// A running Correction Step brakes before finishing; any other phase is
     /// already braked or between actions and finishes directly.
@@ -785,7 +863,7 @@ impl Correction {
     /// reverses it.
     fn step_speeds(&self, sign: i8) -> (i8, i8) {
         let speed = i8::try_from(self.effort).unwrap_or(i8::MAX);
-        let direction = self.frame.direction();
+        let direction = self.heading.direction();
         let effective_direction = if sign > 0 { direction } else { opposite(direction) };
         match effective_direction {
             RotationDirection::Clockwise => (speed, -speed),
@@ -819,8 +897,8 @@ impl Correction {
     const fn terminal_result(&self, fault: Option<DriveFault>, now_ms: u64) -> CorrectionTerminal {
         CorrectionTerminal {
             fault,
-            final_yaw_deg: self.last_yaw(),
-            angle_error_deg: -self.remaining_deg(),
+            final_yaw_deg: self.heading.last_yaw(),
+            angle_error_deg: -self.heading.remaining(),
             duration_ms: now_ms.saturating_sub(self.started_at_ms),
         }
     }

@@ -5,10 +5,11 @@
 //! while-moving tolerance completion and overshoot reversal, the overall timeout
 //! and the turn's completion telemetry. The anchored target, the remaining-sign
 //! handling, ±180° normalisation and the single `RotateExact` telemetry builder
-//! live in the shared [`crate::turn_frame::TurnFrame`], which both this main
-//! phase and Fine Correction run over. A stationary turn never completes on a
-//! moving sample and never reverses at speed: its main phase brakes early with
-//! an **Undershoot Handoff** using remaining heading, the filtered yaw rate, the
+//! live in the shared [`crate::turn_frame::TurnFrame`], which the main phase
+//! runs over; **Fine Correction** is seeded with an absolute heading target by
+//! the handoff. A stationary turn never completes on a moving sample
+//! and never reverses at speed: its main phase brakes early with an
+//! **Undershoot Handoff** using remaining heading, the filtered yaw rate, the
 //! observed stop model and a margin, then hands over to **Fine Correction** in
 //! [`crate::correction`], which owns Braked Rest, Correction Steps and the
 //! terminal outcome. A while-moving turn keeps its zero-speed stop contract.
@@ -29,7 +30,7 @@ use crate::{
     CompletionTelemetry, DriveFault, DriveOutcome, EncoderSample, IntentAction, Observation, RotationDirection,
     RotationMotion, Step, YawRateEstimator, YawSample,
     correction::{Correction, Handoff, HandoffTimes},
-    turn_frame::{TrackTravel, TurnFrame, ZeroSign},
+    turn_frame::{TrackTravel, TurnFrame},
     yaw_rate::{StopModel, rate_toward_target},
 };
 
@@ -492,11 +493,12 @@ impl RotationState {
 
     /// Brake for the Undershoot Handoff and seed Fine Correction.
     fn handoff(&mut self, sample: &YawSample, now_ms: u64) -> Step {
-        let brake_yaw = self.frame.last_yaw().unwrap_or(sample.yaw_deg);
-        let mut frame = self.frame;
-        frame.observe(brake_yaw);
+        let yaw_deg = self.frame.last_yaw().unwrap_or(sample.yaw_deg);
+        let target_yaw_deg = self.frame.target_yaw().unwrap_or(0.0);
         self.correction = Some(Correction::new(Handoff {
-            frame,
+            target_yaw_deg,
+            yaw_deg,
+            direction: self.frame.direction(),
             times: HandoffTimes {
                 sample_ms: sample.timestamp_ms,
                 started_at_ms: self.started_at_ms,
@@ -700,9 +702,9 @@ impl RotationState {
         self.frame.observe(sample.yaw_deg);
 
         let remaining = self.frame.remaining();
-        // While-moving flip detection keeps its historical `remaining >= 0.0`
-        // convention; Fine Correction reads exactly zero as negative.
-        let error_sign = self.frame.error_sign(ZeroSign::Positive);
+        // While-moving flip detection reads exactly zero as positive
+        // (`remaining >= 0.0`); Fine Correction reads zero as negative.
+        let error_sign = if remaining >= 0.0 { 1 } else { -1 };
         if matches!(self.motion, RotationMotion::WhileMoving(_)) && remaining.abs() > CORRECTION_DEADBAND_DEG {
             if self.last_error_sign != 0 && error_sign != self.last_error_sign {
                 self.correction_flips = self.correction_flips.saturating_add(1);

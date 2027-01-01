@@ -53,6 +53,10 @@ name = "correction"
 required-features = ["std"]
 
 [[test]]
+name = "heading_landing"
+required-features = ["std"]
+
+[[test]]
 name = "yaw_rate"
 required-features = ["std"]
 

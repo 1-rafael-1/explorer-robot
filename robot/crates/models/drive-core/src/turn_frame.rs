@@ -1,12 +1,11 @@
-//! The shared heading frame of one `RotateExact` turn.
+//! The anchored heading frame of one `RotateExact` main phase.
 //!
-//! The stationary turn has two control phases — the main phase in
-//! [`crate::rotation`] and the **Fine Correction** phase in
-//! [`crate::correction`] — but one heading frame. This module owns the anchored
-//! start and target yaw, the direction sign convention, ±180° wrapping, the
-//! remaining error and its sign, and the single `RotateExact` telemetry
-//! builder, so the two phases cannot carry divergent copies of the same
-//! arithmetic.
+//! The main phase in [`crate::rotation`] owns this anchored frame: the relative
+//! command angle, the start and target yaw, the direction sign convention,
+//! ±180° wrapping, the remaining error and the single `RotateExact` telemetry
+//! builder. **Fine Correction** does not run over this frame; it is seeded with
+//! an absolute heading target by its own handoff and returns a generic terminal
+//! result for the owning phase to wrap in its telemetry.
 //!
 //! The frame is pure state: it reads no clock, starts no sensor and allocates
 //! nothing.
@@ -14,20 +13,6 @@
 use drive_geometry::angle::normalize_angle_deg;
 
 use crate::{CompletionTelemetry, RotationDirection};
-
-/// How an exactly zero remaining error is signed.
-///
-/// The main phase's while-moving flip detector reads zero as positive
-/// (`remaining >= 0.0`), while Fine Correction reads zero as negative
-/// (`remaining > 0.0`) so an on-target sample is never counted as an
-/// undershoot. Both conventions are preserved explicitly rather than merged.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum ZeroSign {
-    /// Exactly zero reads as positive (`remaining >= 0.0`).
-    Positive,
-    /// Exactly zero reads as negative (`remaining > 0.0`).
-    Negative,
-}
 
 /// The track travel accumulated over one turn, for `RotateExact` telemetry.
 ///
@@ -93,7 +78,6 @@ impl TurnFrame {
     }
 
     /// Absolute target yaw, anchored on the first sample.
-    #[cfg(feature = "trace")]
     #[must_use]
     pub const fn target_yaw(&self) -> Option<f32> {
         self.target_yaw
@@ -130,35 +114,6 @@ impl TurnFrame {
             RotationDirection::Clockwise => diff,
             RotationDirection::CounterClockwise => -diff,
         }
-    }
-
-    /// The absolute yaw at which the signed `remaining_deg` error is zero.
-    ///
-    /// The frame must be anchored; Fine Correction only calls this after the
-    /// handoff.
-    #[cfg(feature = "trace")]
-    #[must_use]
-    pub const fn yaw_for_remaining(&self, remaining_deg: f32) -> f32 {
-        let target_yaw = match self.target_yaw {
-            Some(target_yaw) => target_yaw,
-            None => 0.0,
-        };
-        match self.direction {
-            RotationDirection::Clockwise => normalize_angle_deg(target_yaw + remaining_deg),
-            RotationDirection::CounterClockwise => normalize_angle_deg(target_yaw - remaining_deg),
-        }
-    }
-
-    /// The sign of the current remaining error with the requested zero
-    /// convention.
-    #[must_use]
-    pub const fn error_sign(&self, zero_sign: ZeroSign) -> i8 {
-        let remaining = self.remaining();
-        let positive = match zero_sign {
-            ZeroSign::Positive => remaining >= 0.0,
-            ZeroSign::Negative => remaining > 0.0,
-        };
-        if positive { 1 } else { -1 }
     }
 
     /// Build the `RotateExact` completion telemetry for this turn.
