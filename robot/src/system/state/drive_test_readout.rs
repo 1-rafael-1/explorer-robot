@@ -1,9 +1,9 @@
 //! Panel-only drive test readout leaf.
 //!
 //! Holds the neutral live and finished readout models a drive test or calibration
-//! Procedure publishes. Straight Drive and Turns Test share the leaf and its
-//! live/finished pairing, and the Distance and Drive Tuning calibrations publish
-//! their held Result Reports through it. It is deliberately not part of Activity
+//! Procedure publishes. Straight Drive, Turns Test and Arc Drive share the leaf
+//! and its live/finished pairing, and the Distance and Drive Tuning calibrations
+//! publish their held Result Reports through it. It is deliberately not part of Activity
 //! State: the `ACTIVITY` stream and the Link Protocol are unchanged, so the
 //! per-leg distances, per-turn errors, headings and calibration results never
 //! reach the wire.
@@ -24,8 +24,8 @@
 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
 use touch_ui::{
-    DistanceCalibrationResult, DriveTuningResult, StraightDriveReadout, StraightDriveSummary, TurnsTestReadout,
-    TurnsTestSummary,
+    ArcDriveReadout, ArcDriveSummary, DistanceCalibrationResult, DriveTuningResult, StraightDriveReadout,
+    StraightDriveSummary, TurnsTestReadout, TurnsTestSummary,
 };
 
 /// The live panel readout a drive test Procedure publishes.
@@ -35,6 +35,8 @@ pub enum DriveTestReadout {
     StraightDrive(StraightDriveReadout),
     /// Turns Test's live 90° step and progress.
     TurnsTest(TurnsTestReadout),
+    /// Arc Drive's live phase, marker pause and pause countdown.
+    ArcDrive(ArcDriveReadout),
 }
 
 /// The finished Result Report a drive test Procedure publishes.
@@ -44,6 +46,8 @@ pub enum DriveTestSummary {
     StraightDrive(StraightDriveSummary),
     /// Turns Test's held Result Report.
     TurnsTest(TurnsTestSummary),
+    /// Arc Drive's held Result Report.
+    ArcDrive(ArcDriveSummary),
     /// Distance Calibration's held Result Report.
     DistanceCalibration(DistanceCalibrationResult),
     /// Drive Tuning Calibration's held Result Report.

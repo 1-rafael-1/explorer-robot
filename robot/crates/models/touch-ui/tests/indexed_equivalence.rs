@@ -27,12 +27,13 @@ use st7789_async::{
     test_support::{CASET, RAMWR, RASET, address_window, block_on, parse_traffic, recording_pair},
 };
 use touch_ui::{
-    AttitudeCalibrationSnapshot, AttitudeCalibrationState, AttitudeFailure, BasicMotorReadout, BasicMotorSummary,
-    BasicMotorSummaryBuilder, Correction, Direction, DistanceCalibrationResult, DmpCalibrationSnapshot, DmpCheckState,
-    DmpHint, FloorState, Procedure, PromptView, ProtectionState, RangeStatusName, RangefinderTestReadout, Readout,
-    Screen, SensorReadout, SensorState, StatusView, StepIndex, StraightDriveLegResult, StraightDrivePhase,
-    StraightDriveReadout, StraightDriveSummary, SummaryStatus, TestLeg, Track, TurnsTestPhase, TurnsTestReadout,
-    TurnsTestStatus, TurnsTestStepResult, TurnsTestSummary, Ui, ValueFlow,
+    ArcDriveLegResult, ArcDrivePhase, ArcDriveReadout, ArcDriveStatus, ArcDriveStep, ArcDriveSummary,
+    ArcDriveTurnResult, AttitudeCalibrationSnapshot, AttitudeCalibrationState, AttitudeFailure, BasicMotorReadout,
+    BasicMotorSummary, BasicMotorSummaryBuilder, Correction, Direction, DistanceCalibrationResult,
+    DmpCalibrationSnapshot, DmpCheckState, DmpHint, FloorState, Procedure, PromptView, ProtectionState,
+    RangeStatusName, RangefinderTestReadout, Readout, Screen, SensorReadout, SensorState, StatusView, StepIndex,
+    StraightDriveLegResult, StraightDrivePhase, StraightDriveReadout, StraightDriveSummary, SummaryStatus, TestLeg,
+    Track, TurnsTestPhase, TurnsTestReadout, TurnsTestStatus, TurnsTestStepResult, TurnsTestSummary, Ui, ValueFlow,
     basic_motor::SUMMARY_POWERS,
     buffer::TextBuf,
     geometry::{FB_H, FB_W},
@@ -424,6 +425,43 @@ fn sample_turns_test_summary() -> TurnsTestSummary {
     summary
 }
 
+/// One completed Arc Drive arc leg.
+const fn arc_drive_leg(
+    reference_yaw_deg: f32,
+    final_yaw_deg: f32,
+    achieved_left_revs: f32,
+    achieved_right_revs: f32,
+) -> ArcDriveLegResult {
+    ArcDriveLegResult {
+        reference_yaw_deg: Some(reference_yaw_deg),
+        final_yaw_deg: Some(final_yaw_deg),
+        achieved_left_revs: Some(achieved_left_revs),
+        achieved_right_revs: Some(achieved_right_revs),
+        status: Some(ArcDriveStatus::Success),
+    }
+}
+
+/// A healthy Arc Drive Result Report summary.
+fn sample_arc_drive_summary() -> ArcDriveSummary {
+    ArcDriveSummary::empty()
+        .with_leg(0, arc_drive_leg(10.0, 100.2, 5.2, 6.4))
+        .with_leg(1, arc_drive_leg(100.2, 190.0, 5.3, 6.3))
+        .with_leg(2, arc_drive_leg(190.0, 100.1, 5.4, 6.2))
+        .with_leg(3, arc_drive_leg(100.1, 10.4, 5.1, 6.5))
+        .with_turn(ArcDriveTurnResult {
+            start_yaw_deg: Some(10.4),
+            final_yaw_deg: Some(-169.4),
+            angle_error_deg: Some(-0.2),
+            achieved_left_revs: Some(-1.2),
+            achieved_right_revs: Some(1.2),
+            status: Some(ArcDriveStatus::Success),
+        })
+        .with_leg(4, arc_drive_leg(-169.4, 100.4, 5.2, 6.4))
+        .with_leg(5, arc_drive_leg(100.4, 10.2, 5.3, 6.3))
+        .with_leg(6, arc_drive_leg(10.2, 100.3, 5.4, 6.2))
+        .with_leg(7, arc_drive_leg(100.3, 190.5, 5.1, 6.5))
+}
+
 /// A saved Distance Calibration Result Report.
 const fn sample_distance_result() -> DistanceCalibrationResult {
     DistanceCalibrationResult::empty(Direction::Forward)
@@ -518,6 +556,21 @@ fn readout_status_fixtures() -> Vec<(&'static str, StatusView)> {
             "status-turns-test-summary",
             StatusView::for_procedure(Procedure::Turns, "Turns test")
                 .with_readout(Readout::TurnsTestSummary(sample_turns_test_summary()))
+                .finished(),
+        ),
+        (
+            "status-arc-drive",
+            StatusView::for_procedure(Procedure::ArcDrive, "Arc drive")
+                .with_readout(Readout::ArcDrive(ArcDriveReadout::with_phase(ArcDrivePhase::pause(
+                    ArcDriveStep::Leg { leg: 2 },
+                    8,
+                ))))
+                .with_progress(22),
+        ),
+        (
+            "status-arc-drive-summary",
+            StatusView::for_procedure(Procedure::ArcDrive, "Arc drive")
+                .with_readout(Readout::ArcDriveSummary(sample_arc_drive_summary()))
                 .finished(),
         ),
         (
@@ -779,6 +832,16 @@ fn fixtures_cover_every_screen_and_readout_variant() {
             readouts
                 .iter()
                 .any(|readout| matches!(readout, Readout::TurnsTestSummary(_))),
+        ),
+        (
+            "Arc Drive",
+            readouts.iter().any(|readout| matches!(readout, Readout::ArcDrive(_))),
+        ),
+        (
+            "Arc Drive summary",
+            readouts
+                .iter()
+                .any(|readout| matches!(readout, Readout::ArcDriveSummary(_))),
         ),
         (
             "Distance Calibration",

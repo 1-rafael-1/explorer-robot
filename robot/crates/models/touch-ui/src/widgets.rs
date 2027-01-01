@@ -18,6 +18,9 @@ use embedded_graphics::{
 use link_state::{ControlOutcome, ControlReply, ControlStatus, LinkPhase, SSID_CAPACITY, Snapshot, StationSsid};
 
 use crate::{
+    arc_drive::{
+        ArcDriveReadout, ArcDriveSummary, LIVE_ROWS as ARC_DRIVE_LIVE_ROWS, REPORT_ROWS as ARC_DRIVE_REPORT_ROWS,
+    },
     basic_motor::{BasicMotorReadout, BasicMotorSummary, SUMMARY_TABLE_ROWS},
     buffer::{TEXT_BUF_LEN, TextBuf},
     distance_cal::{DistanceCalibrationResult, REPORT_ROWS as DISTANCE_CALIBRATION_REPORT_ROWS},
@@ -378,6 +381,8 @@ where
             Readout::StraightDriveSummary(summary) => draw_row_readout(d, summary)?,
             Readout::TurnsTest(readout) => draw_row_readout(d, readout)?,
             Readout::TurnsTestSummary(summary) => draw_row_readout(d, summary)?,
+            Readout::ArcDrive(readout) => draw_row_readout(d, readout)?,
+            Readout::ArcDriveSummary(summary) => draw_row_readout(d, summary)?,
             Readout::DistanceCalibration(result) => draw_row_readout(d, result)?,
             Readout::DriveTuning(result) => draw_row_readout(d, result)?,
         }
@@ -754,6 +759,24 @@ impl RowReadout for TurnsTestReadout {
 impl RowReadout for TurnsTestSummary {
     const BAND: RowBand = RowBand::Full;
     const ROWS: usize = TURNS_TEST_REPORT_ROWS;
+
+    fn row_text(&self, index: usize) -> TextBuf {
+        Self::row(self, index)
+    }
+}
+
+impl RowReadout for ArcDriveReadout {
+    const BAND: RowBand = RowBand::Progress;
+    const ROWS: usize = ARC_DRIVE_LIVE_ROWS;
+
+    fn row_text(&self, index: usize) -> TextBuf {
+        Self::row(self, index)
+    }
+}
+
+impl RowReadout for ArcDriveSummary {
+    const BAND: RowBand = RowBand::Full;
+    const ROWS: usize = ARC_DRIVE_REPORT_ROWS;
 
     fn row_text(&self, index: usize) -> TextBuf {
         Self::row(self, index)

@@ -15,6 +15,7 @@
 //! back.
 
 use crate::{
+    arc_drive::{ArcDriveReadout, ArcDriveSummary},
     basic_motor::{BasicMotorReadout, BasicMotorSummary},
     buffer::TextBuf,
     distance_cal::DistanceCalibrationResult,
@@ -727,12 +728,13 @@ impl ValueFlow {
 /// The typed readout a running screen shows instead of its body line.
 ///
 /// The IMU tests, the Rangefinder Test, the Basic Motor Test, Straight Drive,
-/// Turns Test and the Distance and Drive Tuning calibrations each fill the
-/// status panel with their own telemetry or Result Report, so the view carries
-/// which readout it is rather than assuming one. A Procedure that shows no
-/// readout leaves [`StatusView::readout`] empty. The Basic Motor Test, Straight
-/// Drive and Turns Test use their live variants while running and their summary
-/// variants once completed, so the finished Result Report draws the held report.
+/// Turns Test, Arc Drive and the Distance and Drive Tuning calibrations each
+/// fill the status panel with their own telemetry or Result Report, so the view
+/// carries which readout it is rather than assuming one. A Procedure that shows
+/// no readout leaves [`StatusView::readout`] empty. The Basic Motor Test,
+/// Straight Drive, Turns Test and Arc Drive use their live variants while
+/// running and their summary variants once completed, so the finished Result
+/// Report draws the held report.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Readout {
     /// An IMU Test Readout.
@@ -751,6 +753,10 @@ pub enum Readout {
     TurnsTest(TurnsTestReadout),
     /// A completed Turns Test's Result Report summary.
     TurnsTestSummary(TurnsTestSummary),
+    /// An Arc Drive Readout, drawn while the test runs.
+    ArcDrive(ArcDriveReadout),
+    /// A completed Arc Drive's Result Report summary.
+    ArcDriveSummary(ArcDriveSummary),
     /// A completed Distance Calibration's held Result Report.
     DistanceCalibration(DistanceCalibrationResult),
     /// A completed Drive Tuning Calibration's held Result Report.

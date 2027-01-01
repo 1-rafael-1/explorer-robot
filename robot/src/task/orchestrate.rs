@@ -69,14 +69,14 @@ async fn handle_event(event: Events) {
 
 /// Map a terminal Procedure outcome onto the panel's existing reaction.
 ///
-/// The event carries the identity, so this needs no Activity read. The
-/// run-to-completion tests leave the running screen only on success, the motor,
+/// The event carries the identity, so this needs no Activity read. The motor,
 /// magnetometer and DMP compass calibrations react on either terminal stage so a
-/// finished calibration never looks hung, and every other Procedure — distance
-/// calibration, the interactive tests and coast-and-avoid — has no UI event.
-/// The same decision is the one place that names which Procedures have a panel
-/// lifecycle; the claim raises the event once. The detail is logged so the
-/// terminal line the claim recorded is visible alongside the routing decision.
+/// finished calibration never looks hung, and every other Procedure — the held
+/// Result Report tests, distance calibration, the interactive tests and
+/// coast-and-avoid — has no UI event. The same decision is the one place that
+/// names which Procedures have a panel lifecycle; the claim raises the event
+/// once. The detail is logged so the terminal line the claim recorded is visible
+/// alongside the routing decision.
 async fn handle_procedure_finished(procedure: Procedure, stage: Stage, detail: &'static str, generation: u32) {
     info!(
         "Procedure finished: {=str} stage={} detail={=str} generation={=u32}",
@@ -87,9 +87,6 @@ async fn handle_procedure_finished(procedure: Procedure, stage: Stage, detail: &
     );
 
     match procedure {
-        Procedure::ArcDrive if stage == Stage::Complete => {
-            ui::send_ui_event(UiEvent::TestingCompleted { procedure, generation }).await;
-        }
         Procedure::MotorCalibration
         | Procedure::DmpCompassCalibration
         | Procedure::Attitude
@@ -98,10 +95,10 @@ async fn handle_procedure_finished(procedure: Procedure, stage: Stage, detail: &
         | Procedure::DriveTuning => {
             ui::send_ui_event(UiEvent::CalibrationCompleted { generation }).await;
         }
-        // Straight Drive, Turns Test and the Basic Motor Test hold their Result
-        // Report until Back instead of auto-returning to the menu, so a successful
-        // completion raises no UI event. The other Procedures here either have no
-        // panel lifecycle or, like Arc Drive, keep their existing behaviour.
+        // Straight Drive, Turns Test, Arc Drive and the Basic Motor Test hold
+        // their Result Report until Back instead of auto-returning to the menu,
+        // so a successful completion raises no UI event. The other Procedures here
+        // either have no panel lifecycle or keep their existing behaviour.
         Procedure::CoastAndAvoid
         | Procedure::AttemptStraight
         | Procedure::BasicMotor

@@ -35,6 +35,9 @@
 //!   maps onto and the two-column formatting the panel draws.
 //! - [`turns_test`] holds the neutral Turns Test readout and Result Report the
 //!   firmware maps onto and the row and per-step log formatting the panel draws.
+//! - [`arc_drive`] holds the neutral Arc Drive readout and Result Report the
+//!   firmware maps onto, the marker/sequence geometry and the row formatting the
+//!   panel draws.
 //! - [`dmp_cal`] holds the neutral DMP Compass Calibration snapshot the firmware
 //!   maps onto, its status line, and the Prompt view it builds.
 //! - [`attitude_cal`] holds the neutral Attitude Zero Calibration snapshot the
@@ -70,6 +73,7 @@
     clippy::cast_precision_loss
 )]
 
+pub mod arc_drive;
 pub mod attitude_cal;
 pub mod basic_motor;
 pub mod buffer;
@@ -93,6 +97,10 @@ pub mod turns_test;
 pub mod ui;
 pub mod widgets;
 
+pub use arc_drive::{
+    ArcDriveLegResult, ArcDriveMarker, ArcDrivePhase, ArcDriveReadout, ArcDriveStatus, ArcDriveStep, ArcDriveSummary,
+    ArcDriveTurnResult,
+};
 pub use attitude_cal::{AttitudeCalibrationSnapshot, AttitudeCalibrationState, AttitudeFailure};
 pub use basic_motor::{
     AllLegMax, BasicMotorReadout, BasicMotorSummary, BasicMotorSummaryBuilder, CorrectedCheck, CorrectedMax,

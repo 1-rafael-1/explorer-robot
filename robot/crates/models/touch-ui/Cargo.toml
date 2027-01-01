@@ -43,6 +43,10 @@ name = "drive_tuning"
 required-features = ["std"]
 
 [[test]]
+name = "arc_drive"
+required-features = ["std"]
+
+[[test]]
 name = "straight_drive"
 required-features = ["std"]
 

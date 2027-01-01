@@ -39,11 +39,11 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channe
 use embassy_time::{Duration, Instant, Ticker, Timer};
 use link_state::LinkPhase;
 use touch_ui::{
-    AttitudeCalibrationSnapshot, AttitudePromptAction, BasicMotorReadout, BasicMotorSummary, DRAG_RENDER_MS,
-    DmpCalibrationSnapshot, Hit, ImuReadout, ImuReadoutKind, Item, Procedure, PromptAction, PromptView,
-    RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, Readout, ResetCause, ResetFlags, Screen,
-    ScreenEntry, SensorState, StatusView, StraightDriveReadout, StraightDriveSummary, SystemInfo, TICK_MS,
-    TurnsTestReadout, TurnsTestSummary, Ui, ValueFlow,
+    ArcDriveReadout, ArcDriveSummary, AttitudeCalibrationSnapshot, AttitudePromptAction, BasicMotorReadout,
+    BasicMotorSummary, DRAG_RENDER_MS, DmpCalibrationSnapshot, Hit, ImuReadout, ImuReadoutKind, Item, Procedure,
+    PromptAction, PromptView, RangefinderPairSummary, RangefinderSensorSummary, RangefinderTestReadout, Readout,
+    ResetCause, ResetFlags, Screen, ScreenEntry, SensorState, StatusView, StraightDriveReadout, StraightDriveSummary,
+    SystemInfo, TICK_MS, TurnsTestReadout, TurnsTestSummary, Ui, ValueFlow,
 };
 
 use crate::{
@@ -76,14 +76,6 @@ use crate::{
 pub enum UiEvent {
     /// Request to show the main menu (from initialisation or the boot gate).
     ShowMainMenu,
-    /// Testing sequence finished; the landing screen comes from the finished
-    /// Procedure's identity, and `generation` identifies the run that finished.
-    TestingCompleted {
-        /// The Procedure that finished.
-        procedure: Procedure,
-        /// The claim generation that owned the run.
-        generation: u32,
-    },
     /// Calibration procedure finished; the outcome is in the activity state.
     CalibrationCompleted {
         /// The claim generation that owned the run.
@@ -481,15 +473,6 @@ fn stale_completion(generation: u32) -> bool {
 async fn handle_event(ui: &mut Ui, event: UiEvent) {
     match event {
         UiEvent::ShowMainMenu => *ui = Ui::new(),
-        UiEvent::TestingCompleted { procedure, generation } => {
-            if stale_completion(generation) {
-                return;
-            }
-            let landing = procedure.landing_screen();
-            activity::clear().await;
-            *ui = Ui::new();
-            ui.show_screen(landing);
-        }
         UiEvent::CalibrationCompleted { generation } => hold_or_leave_calibration(ui, generation).await,
         UiEvent::DistanceDriveFinished => enter_distance_entry(ui).await,
     }
@@ -889,6 +872,14 @@ fn status_view(snapshot: &Snapshot, readout: Option<Readout>) -> StatusView {
             }
             Stage::Running => view.with_readout(readout.unwrap_or(Readout::TurnsTest(TurnsTestReadout::waiting()))),
         },
+        // Arc Drive holds its Result Report like the other drive tests: a failure
+        // keeps its reason, a completed run draws the per-leg summary, and the
+        // live readout names the phase and pause countdown while running.
+        Some(Procedure::ArcDrive) => match snapshot.stage {
+            Stage::Failed => view,
+            Stage::Complete => view.with_readout(readout.unwrap_or(Readout::ArcDriveSummary(ArcDriveSummary::empty()))),
+            Stage::Running => view.with_readout(readout.unwrap_or(Readout::ArcDrive(ArcDriveReadout::waiting()))),
+        },
         // A Motor Calibration shows its phases and progress while it runs, then
         // the same two tables as the test, with a saved/not-saved footer. It
         // attaches the summary only when the task published one, so a low-rail
@@ -1062,6 +1053,7 @@ async fn procedure_readout(snapshot: &Snapshot) -> Option<Readout> {
                     Some(Readout::StraightDriveSummary(summary))
                 }
                 drive_test_readout::DriveTestSummary::TurnsTest(_)
+                | drive_test_readout::DriveTestSummary::ArcDrive(_)
                 | drive_test_readout::DriveTestSummary::DistanceCalibration(_)
                 | drive_test_readout::DriveTestSummary::DriveTuning(_) => None,
             })
@@ -1075,6 +1067,7 @@ async fn procedure_readout(snapshot: &Snapshot) -> Option<Readout> {
                 }
                 drive_test_readout::DriveTestSummary::StraightDrive(_)
                 | drive_test_readout::DriveTestSummary::TurnsTest(_)
+                | drive_test_readout::DriveTestSummary::ArcDrive(_)
                 | drive_test_readout::DriveTestSummary::DriveTuning(_) => None,
             })
         }
@@ -1083,19 +1076,22 @@ async fn procedure_readout(snapshot: &Snapshot) -> Option<Readout> {
                 drive_test_readout::DriveTestSummary::DriveTuning(result) => Some(Readout::DriveTuning(result)),
                 drive_test_readout::DriveTestSummary::StraightDrive(_)
                 | drive_test_readout::DriveTestSummary::TurnsTest(_)
+                | drive_test_readout::DriveTestSummary::ArcDrive(_)
                 | drive_test_readout::DriveTestSummary::DistanceCalibration(_) => None,
             })
         }
         Some(Procedure::StraightDrive) if snapshot.stage == Stage::Running => {
             drive_test_readout::live().await.and_then(|readout| match readout {
                 drive_test_readout::DriveTestReadout::StraightDrive(readout) => Some(Readout::StraightDrive(readout)),
-                drive_test_readout::DriveTestReadout::TurnsTest(_) => None,
+                drive_test_readout::DriveTestReadout::TurnsTest(_)
+                | drive_test_readout::DriveTestReadout::ArcDrive(_) => None,
             })
         }
         Some(Procedure::Turns) if snapshot.stage == Stage::Complete => {
             drive_test_readout::summary().await.and_then(|summary| match summary {
                 drive_test_readout::DriveTestSummary::TurnsTest(summary) => Some(Readout::TurnsTestSummary(summary)),
                 drive_test_readout::DriveTestSummary::StraightDrive(_)
+                | drive_test_readout::DriveTestSummary::ArcDrive(_)
                 | drive_test_readout::DriveTestSummary::DistanceCalibration(_)
                 | drive_test_readout::DriveTestSummary::DriveTuning(_) => None,
             })
@@ -1103,7 +1099,24 @@ async fn procedure_readout(snapshot: &Snapshot) -> Option<Readout> {
         Some(Procedure::Turns) if snapshot.stage == Stage::Running => {
             drive_test_readout::live().await.and_then(|readout| match readout {
                 drive_test_readout::DriveTestReadout::TurnsTest(readout) => Some(Readout::TurnsTest(readout)),
-                drive_test_readout::DriveTestReadout::StraightDrive(_) => None,
+                drive_test_readout::DriveTestReadout::StraightDrive(_)
+                | drive_test_readout::DriveTestReadout::ArcDrive(_) => None,
+            })
+        }
+        Some(Procedure::ArcDrive) if snapshot.stage == Stage::Complete => {
+            drive_test_readout::summary().await.and_then(|summary| match summary {
+                drive_test_readout::DriveTestSummary::ArcDrive(summary) => Some(Readout::ArcDriveSummary(summary)),
+                drive_test_readout::DriveTestSummary::StraightDrive(_)
+                | drive_test_readout::DriveTestSummary::TurnsTest(_)
+                | drive_test_readout::DriveTestSummary::DistanceCalibration(_)
+                | drive_test_readout::DriveTestSummary::DriveTuning(_) => None,
+            })
+        }
+        Some(Procedure::ArcDrive) if snapshot.stage == Stage::Running => {
+            drive_test_readout::live().await.and_then(|readout| match readout {
+                drive_test_readout::DriveTestReadout::ArcDrive(readout) => Some(Readout::ArcDrive(readout)),
+                drive_test_readout::DriveTestReadout::StraightDrive(_)
+                | drive_test_readout::DriveTestReadout::TurnsTest(_) => None,
             })
         }
         Some(Procedure::MotorCalibration) if snapshot.stage != Stage::Running => {
@@ -1112,6 +1125,7 @@ async fn procedure_readout(snapshot: &Snapshot) -> Option<Readout> {
         Some(
             Procedure::Turns
             | Procedure::StraightDrive
+            | Procedure::ArcDrive
             | Procedure::MotorCalibration
             | Procedure::DistanceCalibration
             | Procedure::DistanceCalibrationReverse
