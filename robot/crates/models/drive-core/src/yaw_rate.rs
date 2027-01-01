@@ -14,38 +14,13 @@
 
 use drive_geometry::angle::normalize_angle_deg;
 
-use crate::{RotationDirection, YawSample};
-
-// ── Estimator and stop-model constants ────────────────────────────────────────
-
-/// Time constant of the exponential yaw-rate filter (ms).
-///
-/// Provisional: tuned with the measured rotation plant. A sample interval `dt`
-/// gets weight `dt / (tau + dt)`, so the filter behaves consistently across
-/// sample cadences.
-const RATE_FILTER_TAU_MS: f32 = 60.0;
-/// Longest sample gap treated as continuous motion (ms). A longer gap resets
-/// the filter baseline and clears the rate.
-const MAX_SAMPLE_GAP_MS: u64 = 200;
-/// Initial effective stopping time before any stop is observed in the turn
-/// (ms). Provisional: tuned from the bench stop measurements.
-const DEFAULT_STOP_TIME_MS: f32 = 80.0;
-/// Smallest stopping time accepted from an observed stop (ms).
-const MIN_STOP_TIME_MS: f32 = 20.0;
-/// Largest stopping time accepted from an observed stop (ms).
-const MAX_STOP_TIME_MS: f32 = 250.0;
-/// Minimum brake-time rate magnitude for a stop observation to be trusted
-/// (degrees per millisecond).
-const MIN_STOP_OBSERVE_RATE_DEG_PER_MS: f32 = 0.01;
-/// Minimum brake-time linear rate magnitude for a travel stop observation to be
-/// trusted (sprocket revolutions per millisecond).
-///
-/// Provisional: tuned from the travel captures. Linear rates are much smaller
-/// than yaw rates in the same millisecond unit, so the rotation threshold would
-/// reject every travel stop.
-const MIN_STOP_OBSERVE_RATE_REVS_PER_MS: f32 = 0.000_05;
-/// Weight of a new observed stop in the blended stopping-time estimate.
-const STOP_OBSERVE_ALPHA: f32 = 0.5;
+use crate::{
+    RotationDirection, YawSample,
+    tuning::{
+        DEFAULT_STOP_TIME_MS, MAX_SAMPLE_GAP_MS, MAX_STOP_TIME_MS, MIN_STOP_OBSERVE_RATE_DEG_PER_MS,
+        MIN_STOP_OBSERVE_RATE_REVS_PER_MS, MIN_STOP_TIME_MS, RATE_FILTER_TAU_MS, STOP_OBSERVE_ALPHA,
+    },
+};
 
 // ── Filtered yaw-rate estimator ──────────────────────────────────────────────
 

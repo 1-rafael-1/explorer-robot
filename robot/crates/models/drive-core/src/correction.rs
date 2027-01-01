@@ -63,87 +63,14 @@ use drive_geometry::angle::normalize_angle_deg;
 
 use crate::{
     DriveFault, IntentAction, Observation, RotationDirection, StepOutcome, YawRateEstimator, YawSample,
+    tuning::{
+        MAX_ITERATIONS, MAX_RESPONSE_GAIN, MIN_PREDICTED_STEP_DELTA_DEG, MIN_RESPONSE_GAIN,
+        MOTION_ONSET_RATE_DEG_PER_MS, POLL_INTERVAL_MS, RESPONSE_GAIN_ALPHA, REST_DELTA_DEG, REST_POLL_MS,
+        REST_TIMEOUT_MS, REST_WINDOW_MS, STALL_WINDOW_MS, STEP_RESPONSE_FULL_REDUCTION, STEP_RESPONSE_KEEP_EFFORT,
+        STEP_SPEED_MAX, STEP_SPEED_MIN, STEP_SPEED_RETRY_STEP, STEP_SPEED_START, STEP_TIMEOUT_MS,
+    },
     yaw_rate::{StopModel, rate_toward_target},
 };
-
-// ── Fine Correction constants ────────────────────────────────────────────────
-
-/// Maximum Correction Steps after the initial rest.
-pub const MAX_ITERATIONS: u8 = 15;
-/// Maximum time to wait for the braked robot to rest at each stop (ms).
-pub const REST_TIMEOUT_MS: u64 = 500;
-/// Poll interval for fresh yaw samples while waiting for Braked Rest (ms).
-pub const REST_POLL_MS: u64 = 50;
-/// Maximum yaw movement allowed across the rest window (degrees).
-const REST_DELTA_DEG: f32 = 0.2;
-/// Time the yaw must stay inside [`REST_DELTA_DEG`] to confirm rest (ms).
-pub const REST_WINDOW_MS: u64 = 150;
-/// Breakaway effort for a new Correction Step (0-100 %).
-///
-/// The assembled robot needs at least 50 % to break away reliably; 55 % sits
-/// just above that band and coincides with the measured carpet rolling
-/// threshold, keeping minimum Correction Steps small. The step starts here and
-/// escalates only when a retry fails to break away.
-pub const STEP_SPEED_START: u8 = 55;
-/// Lowest Correction Step effort after a skidding Step Response (0-100 %).
-///
-/// A measured Step Response at or above [`STEP_RESPONSE_FULL_REDUCTION`] lowers
-/// the next step's start effort to this floor; a high-friction floor whose rest
-/// delta matches its prediction keeps [`STEP_SPEED_START`].
-pub const STEP_SPEED_MIN: u8 = 45;
-/// Step Response at or below which the full breakaway effort is kept.
-pub const STEP_RESPONSE_KEEP_EFFORT: f32 = 1.25;
-/// Step Response at or above which the step effort falls to
-/// [`STEP_SPEED_MIN`].
-pub const STEP_RESPONSE_FULL_REDUCTION: f32 = 1.5;
-/// Effort increase for each stalled-step retry (percentage points).
-pub const STEP_SPEED_RETRY_STEP: u8 = 10;
-/// Maximum effort a stalled-step retry ladder may reach (0-100 %).
-///
-/// Provisional: bounded near the breakaway band rather than defaulting to full
-/// power, and tuned from the bench measurements. Exhausting the ladder reports
-/// the existing `CorrectionExhausted` fault rather than adding a new wire label.
-pub const STEP_SPEED_MAX: u8 = 80;
-/// Maximum time a single Correction Step may run before it brakes (ms).
-pub const STEP_TIMEOUT_MS: u64 = 400;
-/// Time after a step starts with no motion onset before it is treated as stalled
-/// and braked for a retry (ms).
-///
-/// Provisional: tuned from the bench breakaway measurements.
-pub const STALL_WINDOW_MS: u64 = 150;
-/// Poll interval while a Correction Step runs and no fresh sample is available
-/// (ms).
-pub const POLL_INTERVAL_MS: u64 = 5;
-/// Minimum filtered yaw-rate magnitude that counts as motion onset (deg/ms).
-///
-/// A step cannot end on Predicted Rest alone before this trigger is seen, so a
-/// predicted step that is too small cannot stall the controller; the per-step
-/// timeout remains the escape hatch.
-/// Tuning iteration 01 lowered 20 °/s → 5 °/s because the ~100 ms motor
-/// acceleration delayed onset and overshot. Iteration 07 lowered 5 °/s → 2 °/s:
-/// hardwood Fine Correction steps still moved ~1–2° before the filtered rate
-/// crossed 5 °/s, overshooting the adaptive step target into a limit cycle.
-/// 2 °/s remains far above the ~3e-6 °/ms stationary yaw-rate noise.
-const MOTION_ONSET_RATE_DEG_PER_MS: f32 = 0.002;
-/// Weight of a new observed response ratio in the adaptive response gain.
-pub const RESPONSE_GAIN_ALPHA: f32 = 0.5;
-/// Smallest adaptive response gain.
-///
-/// A gain of one aims the step at the final target; keeping the gain at or above
-/// one means the adaptive step target never reaches past the final target, so
-/// steps always approach from one side.
-pub const MIN_RESPONSE_GAIN: f32 = 1.0;
-/// Largest adaptive response gain, bounding the adaptive target shortfall.
-///
-/// Iteration 08 raised 2 → 4 after hardwood/tiles Fine Correction steps still
-/// overshot: a gain of 2 capped the shortfall at half the remaining error, so
-/// an overshooting step still aimed too close to target. A gain of 4 caps the
-/// shortfall at 75%, letting an overshooting step brake earlier while keeping
-/// the target on the approaching side.
-pub const MAX_RESPONSE_GAIN: f32 = 4.0;
-/// Smallest predicted step delta trusted for a response-gain observation
-/// (degrees).
-const MIN_PREDICTED_STEP_DELTA_DEG: f32 = 0.1;
 
 // ── Heading target ────────────────────────────────────────────────────────────
 

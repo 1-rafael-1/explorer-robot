@@ -33,61 +33,19 @@ use libm::roundf;
 use crate::{
     BodyMotion, DriveDirection, DriveFault, EncoderSample, IntentAction, Observation, StepOutcome, StopModel,
     body_motion::gravity_residual_g,
-    correction::{
-        MAX_ITERATIONS, MAX_RESPONSE_GAIN, MIN_RESPONSE_GAIN, POLL_INTERVAL_MS, RESPONSE_GAIN_ALPHA, REST_POLL_MS,
+    correction::start_effort_for_step_response,
+    tuning::{
+        APPROACH_END_SPEED, ENCODER_TIMEOUT_MS, HANDOFF_MARGIN_REVS, LANDING_TIMEOUT_MS, MAX_IMU_INTEGRATION_GAP_MS,
+        MAX_ITERATIONS, MAX_RESPONSE_GAIN, MAX_SPEED, MIN_PREDICTED_STEP_DELTA_REVS, MIN_RESPONSE_GAIN,
+        MOTION_ONSET_RATE_REVS_PER_MS, POLL_INTERVAL_MS, RAMP_DOWN_START_REVS, RESPONSE_GAIN_ALPHA, REST_POLL_MS,
         REST_TIMEOUT_MS, REST_WINDOW_MS, STALL_WINDOW_MS, STEP_SPEED_MAX, STEP_SPEED_RETRY_STEP, STEP_SPEED_START,
-        STEP_TIMEOUT_MS, start_effort_for_step_response,
+        STEP_TIMEOUT_MS, STOP_ENCODER_MOVEMENT_REVS,
     },
     yaw_rate::PositionRateEstimator,
 };
 
-// ── Travel Landing constants ──────────────────────────────────────────────────
-
-/// Distance drive ramp-down begins when remaining revolutions drop below this
-/// value (about 14.3 cm at the nominal sprocket circumference).
-///
-/// Provisional: tuned from the straight untethered captures. The original 0.25
-/// rev window handed off while still at 43-69 % commanded speed; 0.75 rev gives
-/// the approach room to reach [`APPROACH_END_SPEED`] before the Undershoot
-/// Handoff.
-const RAMP_DOWN_START_REVS: f32 = 0.75;
-/// Low rolling speed held at the end of the approach ramp (0-100 %).
-///
-/// Provisional: tuned from the straight untethered captures. The drivetrain is
-/// already rolling, so the breakaway floor does not set this speed; it is low
-/// enough to shrink the stop distance and its surface-dependent spread.
-const APPROACH_END_SPEED: u8 = 15;
-/// Maximum speed clamp for distance driving (0-100 %).
-const MAX_SPEED: u8 = 100;
-/// Margin by which the Undershoot Handoff leaves the robot short of the target
-/// (sprocket revolutions).
-///
-/// Provisional: tuned from the straight untethered captures.
-const HANDOFF_MARGIN_REVS: f32 = 0.03;
-/// Straight progress tolerance (sprocket revolutions, about 0.19 cm).
-///
-/// Provisional: the straight drive's own tuned landing tolerance.
-pub const STRAIGHT_PROGRESS_TOLERANCE_REVS: f32 = 0.01;
-/// Overall time bound of a Travel Landing from its handoff brake (ms).
-///
-/// Provisional: bounds the braked rests and Correction Steps together.
-const LANDING_TIMEOUT_MS: u64 = 8_000;
-/// Smallest predicted step delta used to observe a travel Step Response
-/// (sprocket revolutions).
-const MIN_PREDICTED_STEP_DELTA_REVS: f32 = 0.000_5;
-/// Minimum filtered travel-rate magnitude that counts as motion onset
-/// (sprocket revolutions per millisecond).
-///
-/// Provisional: about 3.8 cm/s at the nominal sprocket circumference, well
-/// above quantisation noise and below the slowest rolling correction step.
-const MOTION_ONSET_RATE_REVS_PER_MS: f32 = 0.000_2;
-/// Encoder travel through a stop that counts as movement (sprocket
-/// revolutions).
-const STOP_ENCODER_MOVEMENT_REVS: f32 = 0.001;
 /// Standard gravity (m/s²) for the logged-only accelerometer displacement.
 const GRAVITY_MPS2: f32 = 9.806_65;
-/// Longest body-motion sample gap used to integrate displacement (ms).
-const MAX_IMU_INTEGRATION_GAP_MS: u64 = 200;
 
 // ── Shared approach helpers ───────────────────────────────────────────────────
 
@@ -290,9 +248,6 @@ impl TravelTrack {
         }
     }
 }
-
-/// Encoder timeout for the landing, matching the distance controller's bound.
-const ENCODER_TIMEOUT_MS: u64 = 300;
 
 /// What one landing encoder read produced.
 enum EncoderAbsorb {

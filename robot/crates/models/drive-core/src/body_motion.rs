@@ -17,26 +17,10 @@
 
 use libm::{cosf, sinf, sqrtf};
 
-use crate::{BodyMotionSample, Observation};
-
-/// Longest age of a body-motion sample still treated as current, in
-/// milliseconds.
-///
-/// Provisional tuning value; matches the IMU task's stale-reading window.
-const BODY_MOTION_STALE_MS: u64 = 500;
-
-/// Largest gravity-referenced accelerometer residual that still reads as still,
-/// in g.
-///
-/// Provisional tuning value: set from the floor captures, not guessed in
-/// advance.
-const STILL_ACCEL_RESIDUAL_G: f32 = 0.05;
-
-/// Largest raw gyro rate that still reads as quiet, in degrees per second.
-///
-/// Provisional tuning value: set from the floor captures, not guessed in
-/// advance.
-const STILL_GYRO_DPS: f32 = 3.0;
+use crate::{
+    BodyMotionSample, Observation,
+    tuning::{BODY_MOTION_STALE_MS, STILL_ACCEL_RESIDUAL_G, STILL_GYRO_DPS},
+};
 
 /// The gravity-referenced body-motion measurements for one observation.
 #[derive(Debug, Clone, Copy, PartialEq)]

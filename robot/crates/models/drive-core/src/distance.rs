@@ -62,129 +62,34 @@ use crate::{
     CompletionTelemetry, DriveDirection, DriveDistanceKind, DriveFault, DriveOutcome, EncoderSample, IntentAction,
     Observation, RotationDirection, Step, StopModel, TurnDirection, YawRateEstimator, YawSample,
     correction::{Correction, Handoff, HandoffTimes},
-    travel::{
-        self, ProgressMeasure, STRAIGHT_PROGRESS_TOLERANCE_REVS, TravelHandoff, TravelHandoffTimes, TravelLanding,
-        TravelTrackSeed,
+    travel::{self, ProgressMeasure, TravelHandoff, TravelHandoffTimes, TravelLanding, TravelTrackSeed},
+    tuning::{
+        CURVE_YAW_KP, CURVE_YAW_MAX_CORRECTION, ENCODER_ANOMALY_WINDOW_MS, ENCODER_TIMEOUT_MS,
+        HEADING_LANDING_TIMEOUT_MS, MAX_SPEED, STALL_TIMEOUT_MS, STARTUP_GRACE_MS, STRAIGHT_HEADING_TOLERANCE_DEG,
+        STRAIGHT_IMU_CORRECTION_RATE_PER_100MS, STRAIGHT_IMU_CORRECTION_SCALE, STRAIGHT_IMU_DEADBAND_ENTER_DEG,
+        STRAIGHT_IMU_DEADBAND_EXIT_DEG, STRAIGHT_IMU_HEADING_FILTER_TAU_MS, STRAIGHT_IMU_KD, STRAIGHT_IMU_KI,
+        STRAIGHT_IMU_KP, STRAIGHT_IMU_MAX_CORRECTION, STRAIGHT_PROGRESS_TOLERANCE_REVS, TOLERANCE_REVS,
     },
     yaw_rate::PositionRateEstimator,
 };
 
-// ── Distance control constants ───────────────────────────────────────────────
+// ── Structural distance timings ──────────────────────────────────────────────
 
-/// Maximum speed clamp for distance driving (0-100).
-const MAX_SPEED: u8 = 100;
-/// Completion tolerance for distance driving (revolutions).
-const TOLERANCE_REVS: f32 = 0.01;
 /// Distance drive control interval, and the adapter's tick, in milliseconds.
+///
+/// Structural timing, not a floor-tuned value; kept with the distance
+/// controller rather than in [`crate::tuning`].
 const CONTROL_INTERVAL_MS: u64 = 20;
-/// Encoder timeout during distance driving (milliseconds).
-const ENCODER_TIMEOUT_MS: u64 = 300;
-/// Curve yaw correction proportional gain (radians -> ratio).
-const CURVE_YAW_KP: f32 = 0.5;
-/// Maximum absolute curve yaw correction applied to speed ratio.
-const CURVE_YAW_MAX_CORRECTION: f32 = 0.25;
-/// Proportional gain for IMU heading correction on straight drives.
-const STRAIGHT_IMU_KP: f32 = 2.0;
-/// Integral gain for the quieted straight target-drive heading correction, in
-/// speed units per degree-second.
-///
-/// Provisional: capture-tuned from the straight untethered captures. The
-/// hardwood capture showed a sustained ~1° standing heading error holding a
-/// ~4-5 % left/right differential (about 3-4 speed units at speed 80) needed to
-/// counter a real drivetrain/traction asymmetry; a proportional-only loop
-/// cannot null that offset. The first PI capture (`KI = 2`) still oscillated
-/// with the 250 ms error filter and rate limit, so the integral gain is halved
-/// to lengthen the integral time constant to `KP / KI = 2 s`: a sustained 1°
-/// initial offset builds about 1 speed unit per second (about 4 units in 4 s)
-/// while the proportional term decays, damping the oscillation while still
-/// settling the standing error inside the 0.2°/0.1° deadband and holding the
-/// differential for the rest of the ~7 s 150 cm leg.
-const STRAIGHT_IMU_KI: f32 = 1.0;
-/// Derivative gain for the damped straight target-drive heading correction, in
-/// speed units per degree-second.
-///
-/// Provisional: capture-tuned from the straight untethered captures. The
-/// underdamped PI oscillation had about ±0.6° heading error with a ~1.5-2 s
-/// period (yaw rates up to ~4-5 °/s) and a ±3 % differential command. The
-/// derivative acts on the existing filtered yaw-rate estimator (`heading_estimator`,
-/// degrees per millisecond, whose sign is the heading error's rate of change)
-/// and opposes it: a 1 °/s heading rate subtracts 0.5 speed units from the
-/// correction, so a 3 °/s oscillation is damped by about 1.5 speed units while
-/// staying well inside the ±8 correction clamp. The term is gated by the same
-/// heading deadband as the proportional and integral inputs, so yaw-rate noise
-/// at rest or a short yaw burst cannot command differential chatter.
-const STRAIGHT_IMU_KD: f32 = 0.5;
-/// Maximum absolute heading correction (speed units) before scaling.
-const STRAIGHT_IMU_MAX_CORRECTION: f32 = 8.0;
-/// Correction clamp scales with current ramp speed: `min(MAX, speed * SCALE)`.
-const STRAIGHT_IMU_CORRECTION_SCALE: f32 = 0.15;
-/// Time constant of the one-pole low-pass on the straight target drive's
-/// in-flight heading error (milliseconds).
-///
-/// Provisional: capture-tuned from the straight untethered captures. The DMP
-/// yaw arrives at about 112.5 Hz with ±0.1-0.16° sample steps and up to about
-/// 0.6° per 100 ms, so the proportional law acting on a raw sample commands a
-/// dithering left/right differential. A 250 ms low-pass smooths the noise before
-/// the law sees it while still converging on a sustained heading error within a
-/// few hundred milliseconds.
-const STRAIGHT_IMU_HEADING_FILTER_TAU_MS: f32 = 250.0;
-/// Maximum change in the commanded straight heading correction per 100 ms
-/// (speed units).
-///
-/// Provisional: capture-tuned. The rate limiter bounds how fast a filtered
-/// error can change the left/right differential, so a noise spike that survives
-/// the low-pass cannot command an instant step.
-const STRAIGHT_IMU_CORRECTION_RATE_PER_100MS: f32 = 2.0;
-/// Straight heading-error deadband entry threshold (degrees).
-///
-/// Provisional: capture-tuned. Below this filtered error the error input to the
-/// proportional term and the integrator is held off (while the integral's held
-/// correction still applies); a resting error at the threshold offsets a 150 cm
-/// straight by `150 cm × sin(0.2°) ≈ 0.52 cm`, inside the < 1 cm cross-track
-/// budget.
-const STRAIGHT_IMU_DEADBAND_ENTER_DEG: f32 = 0.2;
-/// Straight heading-error deadband exit threshold (degrees).
-///
-/// Provisional: capture-tuned hysteresis partner of
-/// [`STRAIGHT_IMU_DEADBAND_ENTER_DEG`]. Once correcting, the loop keeps
-/// feeding the error to P and the integrator until the filtered error falls
-/// below this (while a held integral correction still applies), so a corrected
-/// drive rests within `150 cm × sin(0.1°) ≈ 0.26 cm` of its heading reference.
-const STRAIGHT_IMU_DEADBAND_EXIT_DEG: f32 = 0.1;
-/// Stall timeout during distance driving (milliseconds).
-const STALL_TIMEOUT_MS: u64 = 1500;
-/// Startup grace for the single-track-zero Encoder Anomaly (milliseconds).
-///
-/// The worst 100 % Start Ramp is 250 ms at a rail at or below the 6 V target;
-/// 500 ms is about twice that plus breakaway margin, and one third of the
-/// 1500 ms stall timeout.
-const STARTUP_GRACE_MS: u64 = 500;
-/// Sustained one-track-still window for the Encoder Anomaly (milliseconds).
-///
-/// Provisional: capture-tuned from the low-speed approach captures. At a slow
-/// rolling speed a single zero delta on one track is normal encoder
-/// quantisation, so only a track held still for this sample-timestamp window
-/// while the other moves is a genuine anomaly.
-const ENCODER_ANOMALY_WINDOW_MS: u64 = 200;
 /// Upper bound on the initial heading-reference wait (milliseconds).
+///
+/// Structural timing, not a floor-tuned value; kept with the distance
+/// controller rather than in [`crate::tuning`].
 const HEADING_REFERENCE_WAIT_MS: u64 = 50;
 /// Poll interval inside the heading-reference wait (milliseconds).
+///
+/// Structural timing, not a floor-tuned value; kept with the distance
+/// controller rather than in [`crate::tuning`].
 const HEADING_REFERENCE_POLL_MS: u64 = 10;
-/// Overall time bound of the straight rest heading landing from its handoff
-/// (milliseconds).
-///
-/// Provisional: bounds the braked rest checks and heading Correction Steps
-/// together, matching the Travel Landing's own bound.
-const HEADING_LANDING_TIMEOUT_MS: u64 = 8_000;
-/// Convergence tolerance of the straight rest heading landing (degrees).
-///
-/// Provisional: capture-tuned. The shared Fine Correction default of 0.5° let a
-/// forward leg rest at +0.407° and hand the reverse leg a reference rotated by
-/// that angle (about 1 cm of cross-track over 150 cm). A 0.2° tolerance bounds
-/// the leg-to-leg reference rotation to `150 cm × sin(0.2°) ≈ 0.52 cm`, inside
-/// the < 1 cm cross-track budget, while remaining achievable with the shared
-/// Correction Step controller's small in-place steps.
-const STRAIGHT_HEADING_TOLERANCE_DEG: f32 = 0.2;
 
 // ── Pure geometry and encoder helpers ────────────────────────────────────────
 

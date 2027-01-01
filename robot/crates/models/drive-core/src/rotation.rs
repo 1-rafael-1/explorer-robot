@@ -30,49 +30,14 @@ use crate::{
     CompletionTelemetry, DriveFault, DriveOutcome, EncoderSample, IntentAction, Observation, RotationDirection,
     RotationMotion, Step, YawRateEstimator, YawSample,
     correction::{Correction, Handoff, HandoffTimes},
+    tuning::{
+        CORRECTION_DEADBAND_DEG, CORRECTION_MAX_FLIPS, CORRECTION_TIMEOUT_MS, HANDOFF_MARGIN_DEG, IMU_WAIT_TIMEOUT_MS,
+        MAIN_STALL_MOVE_DEG, MAIN_STALL_WINDOW_MS, RAMP_DOWN_START_DEG, ROTATION_CONTROL_INTERVAL_MS, SPEED_DIFF_MAX,
+        SPEED_MAX, SPEED_MIN, STATIONARY_SPEED_MIN, STATIONARY_STALL_SPEED, TIMEOUT_MS, TOLERANCE_DEG,
+    },
     turn_frame::{TrackTravel, TurnFrame},
     yaw_rate::{StopModel, rate_toward_target},
 };
-
-// ── Rotation control constants ───────────────────────────────────────────────
-
-/// Maximum rotation speed (0-100%).
-const SPEED_MAX: u8 = 100;
-/// Minimum rotation speed to overcome friction.
-const SPEED_MIN: u8 = 45;
-/// Minimum stationary rotation speed to overcome the carpet breakaway threshold.
-const STATIONARY_SPEED_MIN: u8 = 60;
-/// Raised stationary rotation speed floor while the main phase is stalled.
-const STATIONARY_STALL_SPEED: u8 = 80;
-/// Yaw movement below this within the stall window counts as no progress (degrees).
-const MAIN_STALL_MOVE_DEG: f32 = 0.2;
-/// Time without main-phase yaw progress before the stall boost engages (ms).
-const MAIN_STALL_WINDOW_MS: u64 = 250;
-/// Acceptable angle error in degrees.
-const TOLERANCE_DEG: f32 = 0.5;
-/// While-moving overshoot deadband before reversing (degrees).
-const CORRECTION_DEADBAND_DEG: f32 = 0.5;
-/// Maximum while-moving overshoot-correction time before failing (milliseconds).
-const CORRECTION_TIMEOUT_MS: u64 = 4_000;
-/// Rotation ramp-down begins when remaining degrees drop below this value.
-const RAMP_DOWN_START_DEG: f32 = 60.0;
-/// Maximum number of while-moving corrective direction flips allowed.
-const CORRECTION_MAX_FLIPS: u8 = 12;
-/// Safety timeout for `RotateExact` (milliseconds).
-const TIMEOUT_MS: u64 = 8_000;
-/// Maximum time to wait for a fresh IMU sample per tick (milliseconds).
-const IMU_WAIT_TIMEOUT_MS: u64 = 20;
-/// Rotation control loop tick interval (ms). Must align with the IMU sampling rate.
-const ROTATION_CONTROL_INTERVAL_MS: u64 = 20;
-/// Maximum speed differential during combined motion.
-const SPEED_DIFF_MAX: i8 = 30;
-/// Margin by which the Undershoot Handoff leaves the robot short of the target
-/// (degrees).
-///
-/// Provisional: tuned with the measured rotation plant. The handoff triggers when
-/// Predicted Rest remaining minus the margin is at or below the margin, so the
-/// handoff rests on the short side of the target.
-const HANDOFF_MARGIN_DEG: f32 = 3.0;
 
 // ── Pure state / maths ────────────────────────────────────────────────────────
 

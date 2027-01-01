@@ -17,6 +17,11 @@
 //!
 //! Units: every duration and timestamp is in milliseconds, every encoder count
 //! is the raw 16-bit hardware counter value, and every angle is in degrees.
+//!
+//! The control law's capture- and bench-tuned constants are the compiled
+//! defaults grouped in [`tuning`], with their units and provenance. They are
+//! the intended seam for a future per-robot stored or learned tuning record;
+//! no flash or runtime configuration plumbing exists yet.
 
 #![no_std]
 #![warn(missing_docs)]
@@ -28,6 +33,7 @@ mod distance;
 mod idle;
 mod rotation;
 mod travel;
+pub mod tuning;
 mod turn_frame;
 #[cfg(any(feature = "bench", feature = "std"))]
 pub mod yaw_bench;
