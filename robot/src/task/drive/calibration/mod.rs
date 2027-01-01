@@ -38,7 +38,7 @@
 //! cleans up and records its terminal outcome. The distance calibration also drives
 //! through the drive subsystem, whose interrupt the same stop sends, so its
 //! fixed-distance leg stops mid-motion rather than at a step boundary. The Drive
-//! Tuning calibration checks the same Stop latch between its bounded pulse samples,
+//! Tuning calibration checks the same Stop latch between its bounded burst samples,
 //! restores the previous applied tuning and writes nothing when stopped.
 
 pub mod attitude;

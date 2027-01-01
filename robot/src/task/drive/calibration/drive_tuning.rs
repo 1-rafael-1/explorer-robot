@@ -11,14 +11,14 @@
 //! 1. **Static rest** — bounded fresh IMU samples of the gravity-referenced
 //!    accelerometer residual, raw gyro rate and DMP yaw produce the stillness
 //!    thresholds and rest yaw delta.
-//! 2. **Brake/stop pulses** — two short in-place rotation pulses braked to rest
+//! 2. **Brake/stop bursts** — two short in-place rotation bursts braked to rest
 //!    measure the brake-time yaw rate, rest yaw delta and effective stopping
 //!    time, producing the stop-time default/limits and stop-observation gates.
-//! 3. **Step/breakaway pulses** — two short guard-bypassing in-place pulses at
+//! 3. **Step/breakaway bursts** — two short guard-bypassing in-place bursts at
 //!    the Motor Calibration Floor's derived Correction Step start effort (with a
 //!    bounded retry at the ladder's top effort) measure motion onset and rest
 //!    delta, producing the motion-onset gates.
-//! 4. **Heading plant pulses** — two short straight rolling pulses with a known
+//! 4. **Heading plant bursts** — two short straight rolling bursts with a known
 //!    opposite differential command measure the rolling yaw rate, identify the
 //!    heading plant gain, derive conservative straight heading gains and verify
 //!    the predicted closed-loop damping and natural frequency.
@@ -47,7 +47,7 @@ use drive_core::{
     DriveTuning,
     drive_tuning::{
         BrakeStopSample, DriveTuningRecord, HeadingGainTuning, HeadingPlantSample, MIN_REST_CAPTURE_SAMPLES,
-        MotionOnsetTuning, RestCaptureSample, StepPulseSample, StillTuning, StopTuning, derive_heading_plant_gain,
+        MotionOnsetTuning, RestCaptureSample, StepBurstSample, StillTuning, StopTuning, derive_heading_plant_gain,
         derive_motion_onset_tuning, derive_still_tuning, derive_stop_tuning, heading_gains_for_plant,
         verify_heading_gains,
     },
@@ -85,7 +85,7 @@ const RAIL_POLL_MS: u64 = 20;
 /// milliseconds.
 const DRIVER_WAKE_MS: u64 = 100;
 
-/// Sampling tick for the pulse and rest loops, in milliseconds.
+/// Sampling tick for the burst and rest loops, in milliseconds.
 const IMU_TICK_MS: u64 = 10;
 
 /// Number of static-rest samples the procedure aims to collect.
@@ -108,32 +108,32 @@ const REST_HOLD_MS: u64 = 60;
 /// noise to stop moving.
 const MIN_REST_TOLERANCE_DEG: f32 = 0.05;
 
-/// Number of brake/stop pulses measured.
-const BRAKE_PULSE_COUNT: usize = 2;
+/// Number of brake/stop bursts measured.
+const BRAKE_BURST_COUNT: usize = 2;
 
-/// Spin time before the brake-rate window, in milliseconds.
-const SPIN_SETTLE_MS: u64 = 300;
+/// Spin rest before the brake-rate window, in milliseconds.
+const SPIN_REST_MS: u64 = 300;
 
 /// Brake-rate measurement window, in milliseconds.
 const SPIN_RATE_WINDOW_MS: u64 = 200;
 
 /// Maximum wait for yaw to come to rest after a brake, in milliseconds.
-const BRAKE_SETTLE_TIMEOUT_MS: u64 = 1_500;
+const BRAKE_REST_TIMEOUT_MS: u64 = 1_500;
 
-/// Rest between two pulses of the same phase, in milliseconds.
-const INTER_PULSE_REST_MS: u64 = 200;
+/// Rest between two bursts of the same phase, in milliseconds.
+const INTER_BURST_REST_MS: u64 = 200;
 
-/// Number of step/breakaway pulses measured.
-const STEP_PULSE_COUNT: usize = 2;
+/// Number of step/breakaway bursts measured.
+const STEP_BURST_COUNT: usize = 2;
 
-/// Maximum duration of one step/breakaway pulse, in milliseconds.
-const STEP_PULSE_MAX_MS: u64 = 500;
+/// Maximum duration of one step/breakaway burst, in milliseconds.
+const STEP_BURST_MAX_MS: u64 = 500;
 
-/// Yaw movement from the pulse start that ends a successful step pulse, in
+/// Yaw movement from the burst start that ends a successful step burst, in
 /// degrees.
 const STEP_MIN_ROTATION_DEG: f32 = 1.0;
 
-/// Yaw-rate magnitude that counts as motion onset during a step pulse, in
+/// Yaw-rate magnitude that counts as motion onset during a step burst, in
 /// degrees per millisecond.
 const ONSET_DETECT_RATE_DEG_PER_MS: f32 = 0.002;
 
@@ -141,20 +141,20 @@ const ONSET_DETECT_RATE_DEG_PER_MS: f32 = 0.002;
 /// onset.
 const ONSET_CONFIRM_SAMPLES: u8 = 2;
 
-/// Number of heading plant pulses measured.
-const HEADING_PULSE_COUNT: usize = 2;
+/// Number of heading plant bursts measured.
+const HEADING_BURST_COUNT: usize = 2;
 
-/// Base forward speed of a heading plant pulse, in percent.
+/// Base forward speed of a heading plant burst, in percent.
 const HEADING_BASE_SPEED: u8 = 40;
 
 /// Differential command applied to either side of the base speed during a
-/// heading plant pulse, in speed units.
+/// heading plant burst, in speed units.
 const HEADING_DIFFERENTIAL: i8 = 8;
 
-/// Rolling settle before the heading rate window, in milliseconds.
-const HEADING_SETTLE_MS: u64 = 400;
+/// Rolling rest before the heading rate window, in milliseconds.
+const HEADING_REST_MS: u64 = 400;
 
-/// Yaw-rate measurement window during a heading plant pulse, in milliseconds.
+/// Yaw-rate measurement window during a heading plant burst, in milliseconds.
 const HEADING_RATE_WINDOW_MS: u64 = 400;
 
 /// Distance of the candidate-tuning verification drive, in centimetres.
@@ -177,14 +177,14 @@ const FLOOR_DROP_REASON: &str = "floor drop detected";
 /// The reason the static-rest capture produced too few samples.
 const REST_CAPTURE_REASON: &str = "Rest capture timed out";
 
-/// The reason a brake pulse did not come to rest in time.
-const BRAKE_SETTLE_REASON: &str = "Brake stop timed out";
+/// The reason a brake burst did not come to rest in time.
+const BRAKE_REST_REASON: &str = "Brake stop timed out";
 
 /// The reason no fresh IMU yaw arrived during a motion phase.
 const IMU_MISSING_REASON: &str = "IMU readings missing";
 
-/// The reason a step pulse did not break away inside its bound.
-const STEP_NO_BREAKAWAY_REASON: &str = "Step pulse did not break away";
+/// The reason a step burst did not break away inside its bound.
+const STEP_NO_BREAKAWAY_REASON: &str = "Step burst did not break away";
 
 // ── Local types ──────────────────────────────────────────────────────────────
 
@@ -375,8 +375,8 @@ async fn commission(claim: &Claim, motor_floor: u8, motor_run_id: u32) -> Report
     }
     motor_driver::send_motor_command(MotorCommand::CoastAll).await;
 
-    // (b) Brake/stop pulses.
-    claim.phase("Brake pulse", Some(20)).await;
+    // (b) Brake/stop bursts.
+    claim.phase("Brake burst", Some(20)).await;
     let stop = match measure_brake_stop(claim, ladder.step_speed_start, rest_tolerance_deg).await {
         Ok(stop) => stop,
         Err(error) => return failure(error, result),
@@ -388,8 +388,8 @@ async fn commission(claim: &Claim, motor_floor: u8, motor_run_id: u32) -> Report
         stop.default_stop_time_ms, stop.min_stop_time_ms, stop.max_stop_time_ms
     );
 
-    // (c) Step/breakaway pulses at the motor-floor-derived effort ladder.
-    claim.phase("Step pulse", Some(40)).await;
+    // (c) Step/breakaway bursts at the motor-floor-derived effort ladder.
+    claim.phase("Step burst", Some(40)).await;
     let onset = match measure_motion_onset(claim, ladder, rest_tolerance_deg).await {
         Ok(onset) => onset,
         Err(error) => return failure(error, result),
@@ -401,8 +401,8 @@ async fn commission(claim: &Claim, motor_floor: u8, motor_run_id: u32) -> Report
         onset.motion_onset_rate_deg_per_ms, onset.motion_onset_rate_revs_per_ms
     );
 
-    // (d) Heading plant pulses and closed-loop gain derivation.
-    claim.phase("Heading pulse", Some(60)).await;
+    // (d) Heading plant bursts and closed-loop gain derivation.
+    claim.phase("Heading burst", Some(60)).await;
     let (plant_gain, gains) = match measure_heading_plant(claim, rest_tolerance_deg).await {
         Ok(value) => value,
         Err(error) => return failure(error, result),
@@ -536,18 +536,18 @@ async fn capture_rest(claim: &Claim) -> Result<StillTuning, PhaseError> {
     derive_still_tuning(&samples[..count]).map_err(|error| PhaseError::Failed(error.label()))
 }
 
-// ── Brake/stop pulses ────────────────────────────────────────────────────────
+// ── Brake/stop bursts ────────────────────────────────────────────────────────
 
-/// Measure the brake/stop tuning from bounded in-place rotation pulses.
+/// Measure the brake/stop tuning from bounded in-place rotation bursts.
 async fn measure_brake_stop(claim: &Claim, effort: u8, rest_tolerance_deg: f32) -> Result<StopTuning, PhaseError> {
     let mut samples = [BrakeStopSample {
         brake_rate_deg_per_ms: 0.0,
         rest_delta_deg: 0.0,
         stop_time_ms: 0.0,
-    }; BRAKE_PULSE_COUNT];
+    }; BRAKE_BURST_COUNT];
     for sample in &mut samples {
-        *sample = brake_pulse(claim, effort, rest_tolerance_deg).await?;
-        if claim.wait_or_stop(INTER_PULSE_REST_MS).await {
+        *sample = brake_burst(claim, effort, rest_tolerance_deg).await?;
+        if claim.wait_or_stop(INTER_BURST_REST_MS).await {
             return Err(PhaseError::Stopped);
         }
         if let Some(reason) = safety_violation() {
@@ -557,8 +557,8 @@ async fn measure_brake_stop(claim: &Claim, effort: u8, rest_tolerance_deg: f32) 
     derive_stop_tuning(&samples).map_err(|error| PhaseError::Failed(error.label()))
 }
 
-/// Run one in-place rotation pulse and brake it to rest, always braking on exit.
-async fn brake_pulse(claim: &Claim, effort: u8, rest_tolerance_deg: f32) -> Result<BrakeStopSample, PhaseError> {
+/// Run one in-place rotation burst and brake it to rest, always braking on exit.
+async fn brake_burst(claim: &Claim, effort: u8, rest_tolerance_deg: f32) -> Result<BrakeStopSample, PhaseError> {
     let speed = i8::try_from(effort.min(100)).unwrap_or(100);
     motor_driver::send_motor_command(MotorCommand::SetTracks {
         left_speed: speed,
@@ -566,18 +566,18 @@ async fn brake_pulse(claim: &Claim, effort: u8, rest_tolerance_deg: f32) -> Resu
         policy: TrackPolicy::TRIMMED,
     })
     .await;
-    let result = brake_pulse_inner(claim, rest_tolerance_deg).await;
+    let result = brake_burst_inner(claim, rest_tolerance_deg).await;
     motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
     result
 }
 
 /// Measure the steady yaw rate before the brake and the rest delta after it.
 #[allow(clippy::cast_precision_loss)]
-async fn brake_pulse_inner(claim: &Claim, rest_tolerance_deg: f32) -> Result<BrakeStopSample, PhaseError> {
+async fn brake_burst_inner(claim: &Claim, rest_tolerance_deg: f32) -> Result<BrakeStopSample, PhaseError> {
     let spin_started_ms = Instant::now().as_millis();
     let mut last_yaw_ms: Option<u64> = None;
     let mut latest: Option<YawTick> = None;
-    while Instant::now().as_millis().saturating_sub(spin_started_ms) < SPIN_SETTLE_MS {
+    while Instant::now().as_millis().saturating_sub(spin_started_ms) < SPIN_REST_MS {
         if claim.wait_or_stop(IMU_TICK_MS).await {
             return Err(PhaseError::Stopped);
         }
@@ -617,8 +617,7 @@ async fn brake_pulse_inner(claim: &Claim, rest_tolerance_deg: f32) -> Result<Bra
     let yaw_at_brake = end.yaw_deg;
 
     motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
-    let yaw_at_rest =
-        wait_until_yaw_rest(claim, rest_tolerance_deg, BRAKE_SETTLE_TIMEOUT_MS, BRAKE_SETTLE_REASON).await?;
+    let yaw_at_rest = wait_until_yaw_rest(claim, rest_tolerance_deg, BRAKE_REST_TIMEOUT_MS, BRAKE_REST_REASON).await?;
     let rest_delta_deg = wrap_delta_deg(yaw_at_brake, yaw_at_rest);
     let stop_time_ms = rest_delta_deg / brake_rate_deg_per_ms;
     Ok(BrakeStopSample {
@@ -628,32 +627,32 @@ async fn brake_pulse_inner(claim: &Claim, rest_tolerance_deg: f32) -> Result<Bra
     })
 }
 
-// ── Step/breakaway pulses ────────────────────────────────────────────────────
+// ── Step/breakaway bursts ────────────────────────────────────────────────────
 
-/// Measure the motion-onset tuning from bounded correction-style step pulses.
+/// Measure the motion-onset tuning from bounded correction-style step bursts.
 async fn measure_motion_onset(
     claim: &Claim,
     ladder: DriveTuning,
     rest_tolerance_deg: f32,
 ) -> Result<MotionOnsetTuning, PhaseError> {
-    let mut samples = [StepPulseSample {
+    let mut samples = [StepBurstSample {
         effort_percent: 0,
         onset_delay_ms: 0.0,
         onset_rate_deg_per_ms: 0.0,
         rest_delta_deg: 0.0,
-    }; STEP_PULSE_COUNT];
+    }; STEP_BURST_COUNT];
     for sample in &mut samples {
-        *sample = match step_pulse(claim, ladder.step_speed_start, rest_tolerance_deg).await {
+        *sample = match step_burst(claim, ladder.step_speed_start, rest_tolerance_deg).await {
             Ok(sample) => sample,
             Err(PhaseError::Stopped) => return Err(PhaseError::Stopped),
             Err(PhaseError::Failed(_)) if ladder.step_speed_max != ladder.step_speed_start => {
                 // Give the derived ladder's top effort one bounded chance before
                 // failing the phase.
-                step_pulse(claim, ladder.step_speed_max, rest_tolerance_deg).await?
+                step_burst(claim, ladder.step_speed_max, rest_tolerance_deg).await?
             }
             Err(error) => return Err(error),
         };
-        if claim.wait_or_stop(INTER_PULSE_REST_MS).await {
+        if claim.wait_or_stop(INTER_BURST_REST_MS).await {
             return Err(PhaseError::Stopped);
         }
         if let Some(reason) = safety_violation() {
@@ -663,9 +662,9 @@ async fn measure_motion_onset(
     derive_motion_onset_tuning(&samples).map_err(|error| PhaseError::Failed(error.label()))
 }
 
-/// Run one guard-bypassing in-place step pulse and brake it to rest, always
+/// Run one guard-bypassing in-place step burst and brake it to rest, always
 /// braking on exit.
-async fn step_pulse(claim: &Claim, effort: u8, rest_tolerance_deg: f32) -> Result<StepPulseSample, PhaseError> {
+async fn step_burst(claim: &Claim, effort: u8, rest_tolerance_deg: f32) -> Result<StepBurstSample, PhaseError> {
     let speed = i8::try_from(effort.min(100)).unwrap_or(100);
     motor_driver::send_motor_command(MotorCommand::SetTracks {
         left_speed: speed,
@@ -673,15 +672,15 @@ async fn step_pulse(claim: &Claim, effort: u8, rest_tolerance_deg: f32) -> Resul
         policy: TrackPolicy::CORRECTION_STEP,
     })
     .await;
-    let result = step_pulse_inner(claim, effort, rest_tolerance_deg).await;
+    let result = step_burst_inner(claim, effort, rest_tolerance_deg).await;
     motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
     result
 }
 
-/// Measure motion onset, onset rate and rest delta for one step pulse.
+/// Measure motion onset, onset rate and rest delta for one step burst.
 #[allow(clippy::cast_precision_loss)]
-async fn step_pulse_inner(claim: &Claim, effort: u8, rest_tolerance_deg: f32) -> Result<StepPulseSample, PhaseError> {
-    let pulse_started_ms = Instant::now().as_millis();
+async fn step_burst_inner(claim: &Claim, effort: u8, rest_tolerance_deg: f32) -> Result<StepBurstSample, PhaseError> {
+    let burst_started_ms = Instant::now().as_millis();
     let mut last_yaw_ms: Option<u64> = None;
     let mut previous: Option<YawTick> = None;
     let mut start_yaw: Option<f32> = None;
@@ -715,7 +714,7 @@ async fn step_pulse_inner(claim: &Claim, effort: u8, rest_tolerance_deg: f32) ->
                             && let Some((first_ms, first_rate)) = first_crossing
                         {
                             onset = Some((
-                                first_ms.saturating_sub(pulse_started_ms) as f32,
+                                first_ms.saturating_sub(burst_started_ms) as f32,
                                 first_rate.max(rate.abs()),
                             ));
                         }
@@ -738,7 +737,7 @@ async fn step_pulse_inner(claim: &Claim, effort: u8, rest_tolerance_deg: f32) ->
         if onset.is_some() && moved_deg >= STEP_MIN_ROTATION_DEG {
             break;
         }
-        if now_ms.saturating_sub(pulse_started_ms) >= STEP_PULSE_MAX_MS {
+        if now_ms.saturating_sub(burst_started_ms) >= STEP_BURST_MAX_MS {
             break;
         }
     }
@@ -748,10 +747,9 @@ async fn step_pulse_inner(claim: &Claim, effort: u8, rest_tolerance_deg: f32) ->
     };
 
     motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
-    let yaw_at_rest =
-        wait_until_yaw_rest(claim, rest_tolerance_deg, BRAKE_SETTLE_TIMEOUT_MS, BRAKE_SETTLE_REASON).await?;
+    let yaw_at_rest = wait_until_yaw_rest(claim, rest_tolerance_deg, BRAKE_REST_TIMEOUT_MS, BRAKE_REST_REASON).await?;
     let rest_delta_deg = wrap_delta_deg(start, yaw_at_rest);
-    Ok(StepPulseSample {
+    Ok(StepBurstSample {
         effort_percent: effort.min(100),
         onset_delay_ms,
         onset_rate_deg_per_ms,
@@ -759,19 +757,19 @@ async fn step_pulse_inner(claim: &Claim, effort: u8, rest_tolerance_deg: f32) ->
     })
 }
 
-// ── Heading plant pulses ─────────────────────────────────────────────────────
+// ── Heading plant bursts ─────────────────────────────────────────────────────
 
 /// Measure the heading plant and derive the verified straight heading gains.
 async fn measure_heading_plant(claim: &Claim, rest_tolerance_deg: f32) -> Result<(f32, HeadingGainTuning), PhaseError> {
     let mut samples = [HeadingPlantSample {
         differential_command: 0.0,
         yaw_rate_deg_per_s: 0.0,
-    }; HEADING_PULSE_COUNT];
-    let signs: [i8; HEADING_PULSE_COUNT] = [1, -1];
+    }; HEADING_BURST_COUNT];
+    let signs: [i8; HEADING_BURST_COUNT] = [1, -1];
     for (index, sign) in signs.into_iter().enumerate() {
         let command = HEADING_DIFFERENTIAL.saturating_mul(sign);
-        samples[index] = heading_pulse(claim, command, rest_tolerance_deg).await?;
-        if claim.wait_or_stop(INTER_PULSE_REST_MS).await {
+        samples[index] = heading_burst(claim, command, rest_tolerance_deg).await?;
+        if claim.wait_or_stop(INTER_BURST_REST_MS).await {
             return Err(PhaseError::Stopped);
         }
         if let Some(reason) = safety_violation() {
@@ -785,9 +783,9 @@ async fn measure_heading_plant(claim: &Claim, rest_tolerance_deg: f32) -> Result
     Ok((plant_gain, gains))
 }
 
-/// Run one straight rolling heading plant pulse and brake it to rest, always
+/// Run one straight rolling heading plant burst and brake it to rest, always
 /// braking on exit.
-async fn heading_pulse(
+async fn heading_burst(
     claim: &Claim,
     differential: i8,
     rest_tolerance_deg: f32,
@@ -802,21 +800,21 @@ async fn heading_pulse(
         policy: TrackPolicy::TRIMMED,
     })
     .await;
-    let result = heading_pulse_inner(claim, differential, rest_tolerance_deg).await;
+    let result = heading_burst_inner(claim, differential, rest_tolerance_deg).await;
     motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
     result
 }
 
-/// Measure the steady rolling yaw rate during one heading plant pulse.
+/// Measure the steady rolling yaw rate during one heading plant burst.
 #[allow(clippy::cast_precision_loss)]
-async fn heading_pulse_inner(
+async fn heading_burst_inner(
     claim: &Claim,
     differential: i8,
     rest_tolerance_deg: f32,
 ) -> Result<HeadingPlantSample, PhaseError> {
-    let pulse_started_ms = Instant::now().as_millis();
+    let burst_started_ms = Instant::now().as_millis();
     let mut last_yaw_ms: Option<u64> = None;
-    while Instant::now().as_millis().saturating_sub(pulse_started_ms) < HEADING_SETTLE_MS {
+    while Instant::now().as_millis().saturating_sub(burst_started_ms) < HEADING_REST_MS {
         if claim.wait_or_stop(IMU_TICK_MS).await {
             return Err(PhaseError::Stopped);
         }
@@ -857,8 +855,7 @@ async fn heading_pulse_inner(
     let yaw_rate_deg_per_s = wrap_delta_deg(start.yaw_deg, end.yaw_deg) / elapsed_ms as f32 * 1_000.0;
 
     motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
-    let _rest_yaw =
-        wait_until_yaw_rest(claim, rest_tolerance_deg, BRAKE_SETTLE_TIMEOUT_MS, BRAKE_SETTLE_REASON).await?;
+    let _rest_yaw = wait_until_yaw_rest(claim, rest_tolerance_deg, BRAKE_REST_TIMEOUT_MS, BRAKE_REST_REASON).await?;
     Ok(HeadingPlantSample {
         differential_command: f32::from(differential),
         yaw_rate_deg_per_s,

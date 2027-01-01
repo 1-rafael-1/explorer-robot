@@ -13,7 +13,7 @@ use drive_core::{
         BrakeStopSample, DRIVE_TUNING_RECORD_ENCODED_LEN, DerivationError, DriveTuningRecord, DriveTuningSource,
         EncodeError, HeadingGainTuning, HeadingPlantSample, MAX_REST_CAPTURE_SAMPLES, MIN_REST_CAPTURE_SAMPLES,
         MotionOnsetTuning, PLAUSIBLE_MIN_STILL_ACCEL_RESIDUAL_G, PLAUSIBLE_MIN_STILL_GYRO_DPS, RecordError,
-        RestCaptureSample, StepPulseSample, StillTuning, StopTuning, TuningField, derive_heading_gains,
+        RestCaptureSample, StepBurstSample, StillTuning, StopTuning, TuningField, derive_heading_gains,
         derive_heading_plant_gain, derive_motion_onset_tuning, derive_still_tuning, derive_stop_tuning,
         heading_gains_for_plant, resolve_drive_tuning, verify_heading_gains,
     },
@@ -754,19 +754,19 @@ fn stop_derivation_uses_medians_ratios_and_floors() {
 #[test]
 fn motion_onset_derivation_uses_median_rate_with_bounds() {
     let samples = [
-        StepPulseSample {
+        StepBurstSample {
             effort_percent: 55,
             onset_delay_ms: 80.0,
             onset_rate_deg_per_ms: 0.01,
             rest_delta_deg: 0.8,
         },
-        StepPulseSample {
+        StepBurstSample {
             effort_percent: 55,
             onset_delay_ms: 100.0,
             onset_rate_deg_per_ms: 0.02,
             rest_delta_deg: 1.0,
         },
-        StepPulseSample {
+        StepBurstSample {
             effort_percent: 60,
             onset_delay_ms: 120.0,
             onset_rate_deg_per_ms: 0.03,
@@ -780,7 +780,7 @@ fn motion_onset_derivation_uses_median_rate_with_bounds() {
     assert_close(onset.motion_onset_rate_deg_per_ms, 0.002);
     assert_close(onset.motion_onset_rate_revs_per_ms, 0.000_2);
 
-    let slow = [StepPulseSample {
+    let slow = [StepBurstSample {
         effort_percent: 55,
         onset_delay_ms: 100.0,
         onset_rate_deg_per_ms: 0.000_01,
@@ -793,7 +793,7 @@ fn motion_onset_derivation_uses_median_rate_with_bounds() {
     assert_close(slow_onset.motion_onset_rate_deg_per_ms, 0.000_1);
     assert_close(slow_onset.motion_onset_rate_revs_per_ms, 0.000_01);
 
-    let fast = [StepPulseSample {
+    let fast = [StepBurstSample {
         effort_percent: 80,
         onset_delay_ms: 20.0,
         onset_rate_deg_per_ms: 10.0,

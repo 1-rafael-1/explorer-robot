@@ -33,6 +33,7 @@
 mod body_motion;
 mod brake_coast;
 mod correction;
+mod correction_step;
 mod distance;
 pub mod drive_tuning;
 mod idle;

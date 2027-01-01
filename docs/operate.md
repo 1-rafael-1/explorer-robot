@@ -49,8 +49,8 @@ Scales; without them it refuses with a clear reason. It is a hands-on,
 panel-only Procedure (`Calibrate → Drive Tuning`, titled **Drive Tuning
 Calibration**). Place the robot on the reference surface with clear space to
 roll and an operator at the panel, then start it and stay clear: it captures a
-short still window, gives two brief in-place brake pulses and two brief
-breakaway pulses, rolls two shallow arcs to identify the heading plant, runs a
+short still window, gives two brief in-place brake bursts and two brief
+breakaway bursts, rolls two shallow arcs to identify the heading plant, runs a
 short 25 cm verification drive, and auto-saves the versioned record with flash
 confirmation. The held **Result Report** lists the record identity and derived
 values with `Saved` (or the failure/unconfirmed reason) and holds until Back;

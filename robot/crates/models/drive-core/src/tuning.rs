@@ -25,7 +25,7 @@
 //! | Fixed design policy — rotation main phase | [`SPEED_MAX`], [`SPEED_MIN`], [`STATIONARY_SPEED_MIN`], [`STATIONARY_STALL_SPEED`], [`MAIN_STALL_MOVE_DEG`], [`MAIN_STALL_WINDOW_MS`], [`TOLERANCE_DEG`], [`CORRECTION_DEADBAND_DEG`], [`CORRECTION_TIMEOUT_MS`], [`RAMP_DOWN_START_DEG`], [`CORRECTION_MAX_FLIPS`], [`TIMEOUT_MS`], [`IMU_WAIT_TIMEOUT_MS`], [`ROTATION_CONTROL_INTERVAL_MS`], [`SPEED_DIFF_MAX`], [`HANDOFF_MARGIN_DEG`] |
 //! | Fixed design policy — yaw-rate filtering and stop blending | [`RATE_FILTER_TAU_MS`], [`FINE_STEP_RATE_FILTER_TAU_MS`], [`MAX_SAMPLE_GAP_MS`], [`STOP_OBSERVE_ALPHA`] |
 //! | Locally learned per stop (not in this module) | the `StopModel` stopping time, Step Response adaptation / response gain and the static gravity/bias reference |
-//! | Inherited curve constants, retired with the inherited curve law (ticket 06) | [`TOLERANCE_REVS`], [`CURVE_YAW_KP`], [`CURVE_YAW_MAX_CORRECTION`] |
+//! | Inherited curve constants, still read by the inherited `CurveArc` path and to be retired when the ADR-0073 arc law lands | [`TOLERANCE_REVS`], [`CURVE_YAW_KP`], [`CURVE_YAW_MAX_CORRECTION`] |
 //!
 //! True physics and hardware-geometry constants do not belong here: standard
 //! gravity stays with the logged-only accelerometer displacement in the Travel
@@ -267,7 +267,7 @@ pub const STRAIGHT_IMU_KP: f32 = 2.0;
 /// to lengthen the integral time constant to `KP / KI = 2 s`: a sustained 1°
 /// initial offset builds about 1 speed unit per second (about 4 units in 4 s)
 /// while the proportional term decays, damping the oscillation while still
-/// settling the standing error inside the 0.2°/0.1° deadband and holding the
+/// converging the standing error inside the 0.2°/0.1° deadband and holding the
 /// differential for the rest of the ~7 s 150 cm leg.
 pub const STRAIGHT_IMU_KI: f32 = 1.0;
 

@@ -163,8 +163,8 @@ impl CalibrationState {
     /// loaded Motor Calibration identity and floor, and republish the Drive
     /// Tuning part of the retained summary.
     ///
-    /// A settled status is updated to `Loaded` only when the applied tuning
-    /// came from a matching record; before the boot query settles it stays
+    /// A resolved status is updated to `Loaded` only when the applied tuning
+    /// came from a matching record; before the boot query resolves it stays
     /// `NotLoaded`. Returns the resolved source so callers can log the outcome.
     fn refresh_drive_tuning(&mut self) -> DriveTuningSource {
         let motor_run_id = (self.motor_run_id != 0).then_some(self.motor_run_id);

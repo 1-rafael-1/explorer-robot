@@ -91,9 +91,9 @@ robot-intrinsic drive tuning only.
   ideal) with the Floor-Drop Gate armed and the motor rail checked, the
   procedure runs bounded, stop-checked phases through the existing motor, drive
   and IMU seams: static rest capture (still thresholds and rest delta),
-  brake/stop pulses (stop-time default/limits and observe gates), step/breakaway
-  pulses at the floor-derived effort ladder (motion-onset gates), heading plant
-  pulses while straight rolling with a known opposite differential (plant gain,
+  brake/stop bursts (stop-time default/limits and observe gates), step/breakaway
+  bursts at the floor-derived effort ladder (motion-onset gates), heading plant
+  bursts while straight rolling with a known opposite differential (plant gain,
   conservative gains and the closed-loop verification predicate), then a short
   straight verification drive under the candidate tuning applied temporarily.
   The versioned record is built and validated, saved with the existing flash
@@ -121,7 +121,7 @@ robot-intrinsic drive tuning only.
   record: distance scales remain the floor-in-use calibration, and Drive Tuning
   stores no floor-dependent value.
 - The Drive Tuning Calibration moves the robot briefly on the reference surface
-  (short rotation pulses, two straight rolling arcs and a 25 cm verification
+  (short rotation bursts, two straight rolling arcs and a 25 cm verification
   drive), so it needs clear space and an operator at the robot; it is
   hands-on and Remote-refused.
 - No Link Protocol, Bridge or Remote change is introduced; the robot package

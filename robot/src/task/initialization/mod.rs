@@ -75,7 +75,7 @@ pub async fn handle_initialize() {
 
     // Request the Drive Tuning record from flash last, after the Motor
     // Calibration query it resolves against. Its response resolves the record
-    // against the loaded motor run id and floor and settles
+    // against the loaded motor run id and floor and resolves
     // `drive_tuning_cal_status`; a missing, corrupt or stale record leaves the
     // compiled defaults applied and never blocks boot or any operation.
     info!("Requesting drive tuning from flash");
@@ -188,7 +188,7 @@ fn load_attitude_zero_calibration(data: Option<CalibrationDataKind>) {
 ///
 /// A matching record names its run and source motor run; a missing, corrupt or
 /// stale record has already left the compiled defaults applied and reports
-/// `NotAvailable`, which still counts as a settled query.
+/// `NotAvailable`, which still counts as a resolved query.
 async fn load_drive_tuning_calibration(data: Option<CalibrationDataKind>) {
     match data {
         Some(CalibrationDataKind::DriveTuning(summary)) => {

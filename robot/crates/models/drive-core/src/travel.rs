@@ -33,11 +33,11 @@ use libm::roundf;
 use crate::{
     BodyMotion, DriveDirection, DriveFault, EncoderSample, IntentAction, Observation, StepOutcome, StopModel,
     body_motion::gravity_residual_g,
+    correction_step::{CorrectionStepState, Phase, RestConfirmation, RestPurpose, travel_step_speeds},
     tuning::{
         APPROACH_END_SPEED, DriveTuning, ENCODER_TIMEOUT_MS, HANDOFF_MARGIN_REVS, LANDING_TIMEOUT_MS,
-        MAX_IMU_INTEGRATION_GAP_MS, MAX_ITERATIONS, MAX_RESPONSE_GAIN, MAX_SPEED, MIN_PREDICTED_STEP_DELTA_REVS,
-        MIN_RESPONSE_GAIN, POLL_INTERVAL_MS, RAMP_DOWN_START_REVS, RESPONSE_GAIN_ALPHA, REST_POLL_MS, REST_TIMEOUT_MS,
-        REST_WINDOW_MS, STALL_WINDOW_MS, STEP_SPEED_RETRY_STEP, STEP_TIMEOUT_MS, STOP_ENCODER_MOVEMENT_REVS,
+        MAX_IMU_INTEGRATION_GAP_MS, MAX_SPEED, MIN_PREDICTED_STEP_DELTA_REVS, POLL_INTERVAL_MS, RAMP_DOWN_START_REVS,
+        REST_POLL_MS, REST_WINDOW_MS, STOP_ENCODER_MOVEMENT_REVS,
     },
     yaw_rate::PositionRateEstimator,
 };
@@ -263,73 +263,6 @@ enum EncoderAbsorb {
 
 // ── Phase machine ─────────────────────────────────────────────────────────────
 
-/// What to do once a Braked Rest check confirms rest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RestPurpose {
-    /// The initial rest after the Undershoot Handoff.
-    Handoff,
-    /// The rest after a step that ran to a normal, overshoot or timeout end.
-    AfterStep,
-    /// The rest after a stalled step, before retrying at a higher effort.
-    StallRetry,
-    /// The rest after a stalled step at the effort bound, before failing.
-    StallExhausted,
-}
-
-/// Where the Travel Landing is between adapter actions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    /// Brake is latched; waiting for body stillness to confirm Braked Rest until
-    /// `deadline_ms`.
-    Rest {
-        /// Absolute time at which the braked rest check times out.
-        deadline_ms: u64,
-        /// What the rest check does once it confirms.
-        purpose: RestPurpose,
-    },
-    /// Check convergence, then emit a Correction Step or finish.
-    IterationEntry,
-    /// A Correction Step runs until `deadline_ms`; a fresh sample may end it
-    /// once motion onset has occurred and Predicted Rest reaches the step target,
-    /// while no motion onset by `stall_deadline_ms` retries the step.
-    Step {
-        /// Absolute per-step timeout.
-        deadline_ms: u64,
-        /// Absolute time at which a step with no motion onset is stalled.
-        stall_deadline_ms: u64,
-        /// Error sign the step started with, for overshoot detection.
-        sign: i8,
-        /// Whether motion onset has been seen in this step.
-        motion_onset: bool,
-    },
-    /// `Finished` has been emitted.
-    Finished,
-}
-
-/// The brake-time progress and rate of a stop waiting for rest.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct StopObservation {
-    /// Travel progress at the brake command, in revolutions.
-    progress_revs: f32,
-    /// Filtered travel rate at the brake command, in revolutions per ms.
-    rate_revs_per_ms: Option<f32>,
-}
-
-/// One Correction Step's start state and predicted delta.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct StepResponse {
-    /// Error sign the step ran with (`+1` along the travel direction, `-1`
-    /// reversed).
-    sign: i8,
-    /// Signed remaining distance when the step started, in revolutions.
-    start_remaining: f32,
-    /// Predicted rest delta in the step's direction at the brake, in
-    /// revolutions.
-    expected_delta: f32,
-    /// Whether the step broke away and its prediction can adapt the gain.
-    adapt: bool,
-}
-
 /// The logged-only double integration of the gravity-referenced accelerometer
 /// through one stop.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -405,24 +338,18 @@ pub struct TravelLanding {
     track: TravelTrack,
     /// Absolute deadline of the landing phase.
     landing_deadline_ms: u64,
-    /// Zero-based index of the current or latest Correction Step.
-    iteration: u8,
     /// Sample time that anchored the current braked-rest window.
     rest_anchor_ms: Option<u64>,
     /// The terminal result, present once the landing has finished.
     terminal: Option<TravelTerminal>,
-    /// Where the phase machine is between adapter actions.
-    phase: Phase,
+    /// Shared Correction Step state and phase machine.
+    steps: CorrectionStepState,
     /// Filtered travel-rate estimator carried over from the approach.
     estimator: PositionRateEstimator,
     /// Observed stop behaviour used for Predicted Rest and local adaptation.
     stop_model: StopModel,
     /// Resolved robot-intrinsic drive tuning for the calibrated paths.
     tuning: DriveTuning,
-    /// The stop whose resting progress has not been observed yet.
-    pending_stop: Option<StopObservation>,
-    /// The last step's start state and predicted delta, awaiting its rest delta.
-    pending_step: Option<StepResponse>,
     /// Timestamp of the newest consumed body-motion sample.
     last_body_motion_timestamp_ms: u64,
     /// Whether any fresh body-motion sample during the current stop read as
@@ -438,22 +365,6 @@ pub struct TravelLanding {
     last_slip: Option<bool>,
     /// Latest valid travel Step Response ratio.
     last_step_response: Option<f32>,
-    /// Active response gain, bounded to `MIN_RESPONSE_GAIN`..`MAX_RESPONSE_GAIN`.
-    response_gain: f32,
-    /// Adaptive start effort for the next Correction Step.
-    step_start_effort: u8,
-    /// Signed remaining-distance target for the current or next Correction Step.
-    step_target_error: f32,
-    /// Signed remaining distance when the current step started, in revolutions.
-    step_start_remaining: f32,
-    /// Current Correction Step effort (0-100 %).
-    effort: u8,
-    /// Stalled-step retries used on the current Correction Step.
-    retry: u8,
-    /// Whether the current or latest step has stalled and not yet broken away.
-    stalled: bool,
-    /// Current or latest Correction Step outcome/detail.
-    step_outcome: Option<StepOutcome>,
 }
 
 impl TravelLanding {
@@ -479,21 +390,12 @@ impl TravelLanding {
             direction,
             track,
             landing_deadline_ms: times.now_ms.saturating_add(LANDING_TIMEOUT_MS),
-            iteration: 0,
             rest_anchor_ms: None,
             terminal: None,
-            phase: Phase::Rest {
-                deadline_ms: times.now_ms.saturating_add(REST_TIMEOUT_MS),
-                purpose: RestPurpose::Handoff,
-            },
+            steps: CorrectionStepState::new(progress, brake_rate, times.now_ms, tuning),
             estimator,
             stop_model,
             tuning,
-            pending_stop: Some(StopObservation {
-                progress_revs: progress,
-                rate_revs_per_ms: brake_rate,
-            }),
-            pending_step: None,
             last_body_motion_timestamp_ms: 0,
             stop_body_moved: false,
             imu_integration: ImuStopIntegration::new(),
@@ -501,20 +403,12 @@ impl TravelLanding {
             last_imu_displacement_cm: None,
             last_slip: None,
             last_step_response: None,
-            response_gain: MIN_RESPONSE_GAIN,
-            step_start_effort: tuning.step_speed_start,
-            step_target_error: 0.0,
-            step_start_remaining: 0.0,
-            effort: tuning.step_speed_start,
-            retry: 0,
-            stalled: false,
-            step_outcome: None,
         }
     }
 
     /// Advance the Travel Landing by one action.
     pub fn step(&mut self, obs: &Observation) -> IntentAction {
-        if matches!(self.phase, Phase::Finished) {
+        if matches!(self.steps.phase, Phase::Finished) {
             return IntentAction::Finished;
         }
         if obs.now_ms > self.landing_deadline_ms {
@@ -531,7 +425,7 @@ impl TravelLanding {
         }
 
         loop {
-            match self.phase {
+            match self.steps.phase {
                 Phase::Rest { deadline_ms, purpose } => {
                     if let Some(action) = self.rest_action(obs, deadline_ms, purpose) {
                         return action;
@@ -543,11 +437,10 @@ impl TravelLanding {
                         return IntentAction::Finished;
                     }
 
-                    self.retry = 0;
-                    self.effort = self.step_start_effort;
-                    self.stalled = false;
+                    self.steps.enter_iteration();
                     let sign = self.error_sign();
-                    self.set_step_target(sign);
+                    let remaining = self.remaining();
+                    self.steps.set_step_target(remaining, sign);
                     return self.begin_step(obs.now_ms, sign);
                 }
                 Phase::Step {
@@ -579,43 +472,24 @@ impl TravelLanding {
                     self.rest_anchor_ms = Some(sample_ms);
                     self.confirm_rest();
                     self.measure_step_response();
-                    if matches!(purpose, RestPurpose::StallRetry | RestPurpose::StallExhausted) && self.converged() {
-                        self.complete();
-                        return Some(IntentAction::Finished);
-                    }
-                    match purpose {
-                        RestPurpose::Handoff => {
-                            self.phase = Phase::IterationEntry;
-                            return None;
-                        }
-                        RestPurpose::AfterStep => {
-                            if self.converged() {
-                                self.complete();
-                                return Some(IntentAction::Finished);
-                            }
-                            self.iteration = self.iteration.saturating_add(1);
-                            if self.iteration >= MAX_ITERATIONS {
-                                self.exhaust();
-                                return Some(IntentAction::Finished);
-                            }
-                            self.phase = Phase::IterationEntry;
-                            return None;
-                        }
-                        RestPurpose::StallRetry => {
-                            self.retry = self.retry.saturating_add(1);
-                            self.effort = self
-                                .effort
-                                .saturating_add(STEP_SPEED_RETRY_STEP)
-                                .min(self.tuning.step_speed_max);
-                            let sign = self.error_sign();
-                            self.set_step_target(sign);
-                            return Some(self.begin_step(obs.now_ms, sign));
-                        }
-                        RestPurpose::StallExhausted => {
-                            self.step_outcome = Some(StepOutcome::Exhausted);
-                            self.fail(DriveFault::CorrectionExhausted);
+                    let converged = self.converged();
+                    let remaining = self.remaining();
+                    let error_sign = self.error_sign();
+                    let tuning = self.tuning;
+                    let confirmation = self
+                        .steps
+                        .confirm_rest(purpose, converged, converged, false, remaining, error_sign, &tuning);
+                    match confirmation {
+                        RestConfirmation::Complete => {
+                            self.set_terminal(None);
                             return Some(IntentAction::Finished);
                         }
+                        RestConfirmation::Exhausted => {
+                            self.set_terminal(Some(DriveFault::CorrectionExhausted));
+                            return Some(IntentAction::Finished);
+                        }
+                        RestConfirmation::IterationEntry => return None,
+                        RestConfirmation::RetryStep { sign } => return Some(self.begin_step(obs.now_ms, sign)),
                     }
                 } else if self.rest_anchor_ms.is_none() {
                     self.rest_anchor_ms = Some(sample_ms);
@@ -690,10 +564,10 @@ impl TravelLanding {
     fn confirm_rest(&mut self) {
         let rest_progress = self.track.progress();
         self.last_imu_displacement_cm = Some(self.imu_integration.displacement_cm());
-        if let Some(stop) = self.pending_stop.take() {
+        if let Some(stop) = self.steps.pending_stop.take() {
             self.stop_model
-                .observe_stop_position(stop.progress_revs, stop.rate_revs_per_ms, rest_progress);
-            let encoder_delta = rest_progress - stop.progress_revs;
+                .observe_stop_position(stop.position, stop.rate_per_ms, rest_progress);
+            let encoder_delta = rest_progress - stop.position;
             let encoder_moved = encoder_delta.abs() >= STOP_ENCODER_MOVEMENT_REVS;
             self.last_stop_encoder_revs = Some(encoder_delta);
             self.last_slip = Some(encoder_moved != self.stop_body_moved);
@@ -704,36 +578,14 @@ impl TravelLanding {
     /// Measure the rest delta of the step that just reached Braked Rest and blend
     /// its response ratio into the adaptive step gain.
     fn measure_step_response(&mut self) {
-        let Some(response) = self.pending_step.take() else {
-            return;
-        };
         let post_remaining = self.remaining();
-        let sign_f = if response.sign > 0 { 1.0 } else { -1.0 };
-        let rest_delta = sign_f * (response.start_remaining - post_remaining);
-        if !rest_delta.is_finite() {
-            return;
-        }
-        if !response.adapt || response.expected_delta.abs() < MIN_PREDICTED_STEP_DELTA_REVS {
-            return;
-        }
-        let step_response = rest_delta / response.expected_delta;
-        if !step_response.is_finite() {
-            return;
-        }
-        self.last_step_response = Some(step_response);
-        let ratio = step_response.clamp(MIN_RESPONSE_GAIN, MAX_RESPONSE_GAIN);
-        let blended = self.response_gain + RESPONSE_GAIN_ALPHA * (ratio - self.response_gain);
-        self.response_gain = blended.clamp(MIN_RESPONSE_GAIN, MAX_RESPONSE_GAIN);
-        self.update_step_effort(step_response);
-    }
-
-    /// Adapt the next step's start effort from the observed rest response.
-    fn update_step_effort(&mut self, ratio: f32) {
-        let target = self.tuning.start_effort_for_step_response(ratio);
-        if target < self.step_start_effort {
-            self.step_start_effort = target;
-        } else if target > self.step_start_effort {
-            self.step_start_effort = (self.step_start_effort + target).div_ceil(2);
+        let tuning = self.tuning;
+        if let Some(measured) =
+            self.steps
+                .measure_step_response(post_remaining, MIN_PREDICTED_STEP_DELTA_REVS, true, &tuning)
+            && let Some(ratio) = measured.ratio
+        {
+            self.last_step_response = Some(ratio);
         }
     }
 
@@ -755,12 +607,12 @@ impl TravelLanding {
         let mut motion_onset = motion_onset;
         if self.absorb_step_body(obs) == Some(true) {
             motion_onset = true;
-            self.stalled = false;
+            self.steps.stalled = false;
         }
         let rate = self.estimator.rate_per_ms();
         if rate.is_some_and(|rate| rate.abs() >= self.tuning.motion_onset_rate_revs_per_ms) {
             motion_onset = true;
-            self.stalled = false;
+            self.steps.stalled = false;
         }
 
         if self.error_sign() != sign {
@@ -771,7 +623,7 @@ impl TravelLanding {
         if motion_onset {
             let predicted_rest = self.stop_model.predicted_rest_position(self.track.progress(), rate);
             let predicted_remaining = self.target_revs - predicted_rest;
-            if self.step_target_reached(predicted_remaining, sign) {
+            if self.steps.step_target_reached(predicted_remaining, sign) {
                 self.begin_stop(now_ms, sign, StepOutcome::PredictedRestReached, motion_onset);
                 return IntentAction::BrakeAll;
             }
@@ -779,11 +631,11 @@ impl TravelLanding {
 
         if !motion_onset && now_ms >= stall_deadline_ms {
             self.begin_stop(now_ms, sign, StepOutcome::Stalled, motion_onset);
-            self.stalled = true;
+            self.steps.stalled = true;
             return IntentAction::BrakeAll;
         }
 
-        self.phase = Phase::Step {
+        self.steps.phase = Phase::Step {
             deadline_ms,
             stall_deadline_ms,
             sign,
@@ -794,75 +646,44 @@ impl TravelLanding {
         }
     }
 
-    /// Record the current error as the start of a step and derive its adaptive
-    /// remaining-distance target.
-    fn set_step_target(&mut self, sign: i8) {
-        let remaining = self.remaining();
-        self.step_start_remaining = remaining;
-        let shortfall = remaining.abs() * self.step_target_shortfall();
-        self.step_target_error = if sign > 0 { shortfall } else { -shortfall };
-    }
-
     /// Enter the next Correction Step and return its guard-bypassing action.
     fn begin_step(&mut self, now_ms: u64, sign: i8) -> IntentAction {
-        self.step_outcome = Some(StepOutcome::Running);
         self.track.command_sign = sign;
-        self.phase = Phase::Step {
-            deadline_ms: now_ms.saturating_add(STEP_TIMEOUT_MS),
-            stall_deadline_ms: now_ms.saturating_add(STALL_WINDOW_MS),
-            sign,
-            motion_onset: false,
-        };
-        let (left, right) = self.step_speeds(sign);
-        IntentAction::CorrectionStep { left, right }
+        let speeds = self.step_speeds(sign);
+        self.steps.begin_step(now_ms, sign, speeds)
     }
 
     /// Begin the braked rest check after a step ends at `now_ms`.
     fn begin_stop(&mut self, now_ms: u64, sign: i8, outcome: StepOutcome, motion_onset: bool) {
         let rate = self.estimator.rate_per_ms();
         let progress = self.track.progress();
-        self.step_outcome = Some(outcome);
-        self.pending_stop = Some(StopObservation {
-            progress_revs: progress,
-            rate_revs_per_ms: rate,
-        });
         let expected_delta = if motion_onset {
             let predicted_rest = self.stop_model.predicted_rest_position(progress, rate);
             let predicted_remaining = self.target_revs - predicted_rest;
-            let sign_f = if sign > 0 { 1.0 } else { -1.0 };
-            sign_f * (self.step_start_remaining - predicted_remaining)
+            self.steps.expected_step_delta(sign, predicted_remaining)
         } else {
             0.0
         };
-        self.pending_step = Some(StepResponse {
-            sign,
-            start_remaining: self.step_start_remaining,
-            expected_delta,
-            adapt: motion_onset,
-        });
         self.stop_body_moved = false;
         self.imu_integration = ImuStopIntegration::new();
-        let purpose = match outcome {
-            StepOutcome::Stalled if self.effort >= self.tuning.step_speed_max => RestPurpose::StallExhausted,
-            StepOutcome::Stalled => RestPurpose::StallRetry,
-            _ => RestPurpose::AfterStep,
-        };
-        self.start_rest(now_ms, purpose);
-    }
-
-    /// Enter a braked rest check at `now_ms`.
-    const fn start_rest(&mut self, now_ms: u64, purpose: RestPurpose) {
         self.rest_anchor_ms = None;
-        self.phase = Phase::Rest {
-            deadline_ms: now_ms.saturating_add(REST_TIMEOUT_MS),
-            purpose,
-        };
+        let tuning = self.tuning;
+        self.steps.begin_stop(
+            now_ms,
+            sign,
+            outcome,
+            motion_onset,
+            progress,
+            rate,
+            expected_delta,
+            &tuning,
+        );
     }
 
     /// Fail with a timeout, braking first when a Correction Step is running.
     fn fail_overall_timeout(&mut self) -> IntentAction {
-        let action = if matches!(self.phase, Phase::Step { .. }) {
-            self.pending_step = None;
+        let action = if matches!(self.steps.phase, Phase::Step { .. }) {
+            self.steps.pending_step = None;
             IntentAction::BrakeAll
         } else {
             IntentAction::Finished
@@ -874,8 +695,8 @@ impl TravelLanding {
     /// Fail with `EncoderTimeout`, braking first when a Correction Step is
     /// running.
     fn fail_encoder_timeout(&mut self) -> IntentAction {
-        let action = if matches!(self.phase, Phase::Step { .. }) {
-            self.pending_step = None;
+        let action = if matches!(self.steps.phase, Phase::Step { .. }) {
+            self.steps.pending_step = None;
             IntentAction::BrakeAll
         } else {
             IntentAction::Finished
@@ -900,57 +721,29 @@ impl TravelLanding {
         if self.remaining() > 0.0 { 1 } else { -1 }
     }
 
-    /// The fraction of the remaining distance left as a shortfall at the step's
-    /// predicted-rest target.
-    fn step_target_shortfall(&self) -> f32 {
-        if self.response_gain > MIN_RESPONSE_GAIN {
-            (1.0 - 1.0 / self.response_gain).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    }
-
-    /// Whether the step's Predicted Rest has reached its adaptive target.
-    fn step_target_reached(&self, predicted_remaining: f32, sign: i8) -> bool {
-        let sign_f = if sign > 0 { 1.0 } else { -1.0 };
-        sign_f * predicted_remaining <= sign_f * self.step_target_error
-    }
-
     /// The track speeds for one travel Correction Step at the current effort.
     ///
     /// A positive error moves both tracks in the travel direction; a negative
     /// one reverses them.
     fn step_speeds(&self, sign: i8) -> (i8, i8) {
-        let speed = i8::try_from(self.effort).unwrap_or(i8::MAX);
-        let travel_sign = match self.direction {
-            DriveDirection::Forward => 1,
-            DriveDirection::Reverse => -1,
-        };
-        let command_sign = if sign > 0 { travel_sign } else { -travel_sign };
-        let signed = command_sign * speed;
-        (signed, signed)
+        travel_step_speeds(self.steps.effort, sign, self.direction)
     }
 
     /// Record a successful convergence that needs no further motor command.
     const fn complete(&mut self) {
-        self.step_outcome = Some(StepOutcome::Converged);
-        self.terminal = Some(TravelTerminal { fault: None });
-        self.phase = Phase::Finished;
-    }
-
-    /// Record the exhaustion failure after the last iteration.
-    fn exhaust(&mut self) {
-        self.step_outcome = Some(StepOutcome::Exhausted);
-        self.fail(DriveFault::CorrectionExhausted);
+        self.steps.complete();
+        self.set_terminal(None);
     }
 
     /// Record a terminal landing failure.
     fn fail(&mut self, fault: DriveFault) {
-        if self.step_outcome != Some(StepOutcome::Exhausted) {
-            self.step_outcome = Some(StepOutcome::Unconverged);
-        }
-        self.terminal = Some(TravelTerminal { fault: Some(fault) });
-        self.phase = Phase::Finished;
+        self.steps.fail();
+        self.set_terminal(Some(fault));
+    }
+
+    /// Write the terminal landing result.
+    const fn set_terminal(&mut self, fault: Option<DriveFault>) {
+        self.terminal = Some(TravelTerminal { fault });
     }
 
     /// Take the terminal result once the landing has finished.
@@ -1026,34 +819,34 @@ impl TravelLanding {
     #[cfg(feature = "trace")]
     #[must_use]
     pub const fn step_index(&self) -> u8 {
-        self.iteration
+        self.steps.iteration
     }
 
     /// The current or latest Correction Step outcome/detail.
     #[cfg(feature = "trace")]
     #[must_use]
     pub const fn step_outcome(&self) -> Option<StepOutcome> {
-        self.step_outcome
+        self.steps.step_outcome
     }
 
     /// The current Correction Step effort (0-100 %).
     #[cfg(feature = "trace")]
     #[must_use]
     pub const fn effort(&self) -> u8 {
-        self.effort
+        self.steps.effort
     }
 
     /// Stalled-step retries used on the current Correction Step.
     #[cfg(feature = "trace")]
     #[must_use]
     pub const fn retry(&self) -> u8 {
-        self.retry
+        self.steps.retry
     }
 
     /// Whether the current or latest step has stalled and not yet broken away.
     #[cfg(feature = "trace")]
     #[must_use]
     pub const fn stalled(&self) -> bool {
-        self.stalled
+        self.steps.stalled
     }
 }

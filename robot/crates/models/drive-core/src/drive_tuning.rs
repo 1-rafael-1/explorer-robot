@@ -25,13 +25,13 @@
 //!    time is the default, the minimum/maximum are fixed ratios of it within
 //!    fixed floors/ceilings, and the stop-observation gates are fixed ratios of
 //!    the median brake rate above fixed floors.
-//! 3. **Step/breakaway pulse** — [`StepPulseSample`]s (effort, onset delay,
+//! 3. **Step/breakaway burst** — [`StepBurstSample`]s (effort, onset delay,
 //!    onset rate and rest delta) produce [`MotionOnsetTuning`]: the motion-onset
 //!    gates are a fixed ratio of the median onset rate with a fixed yaw-to-travel
 //!    ratio and fixed floors. The Correction Step effort ladder is not derived
 //!    here; it comes from the loaded Motor Calibration Curve floor through
 //!    [`DriveTuning::with_motor_floor`] (floor + 5 / floor - 5 / floor + 30).
-//! 4. **Heading plant pulse** — [`HeadingPlantSample`]s (differential command
+//! 4. **Heading plant burst** — [`HeadingPlantSample`]s (differential command
 //!    units and measured rolling yaw rate in degrees per second) identify the
 //!    plant gain `k = |yaw rate| / |differential command|` and derive
 //!    [`HeadingGainTuning`] (`straight_imu_kp`, `straight_imu_ki`,
@@ -130,9 +130,9 @@ pub const MAX_REST_CAPTURE_SAMPLES: usize = STAT_BUFFER_CAPACITY;
 /// Maximum brake/stop samples accepted by [`derive_stop_tuning`].
 pub const MAX_BRAKE_STOP_SAMPLES: usize = 32;
 
-/// Maximum step/breakaway pulse samples accepted by
+/// Maximum step/breakaway burst samples accepted by
 /// [`derive_motion_onset_tuning`].
-pub const MAX_STEP_PULSE_SAMPLES: usize = 32;
+pub const MAX_STEP_BURST_SAMPLES: usize = 32;
 
 /// Maximum heading plant samples accepted by the heading derivation functions.
 pub const MAX_HEADING_PLANT_SAMPLES: usize = 32;
@@ -220,16 +220,16 @@ pub const MIN_HEADING_PLANT_GAIN: f32 = 0.02;
 /// Largest plausible heading plant gain (deg/s per speed unit).
 pub const MAX_HEADING_PLANT_GAIN: f32 = 5.0;
 
-/// Smallest accepted heading pulse differential command magnitude (speed units).
+/// Smallest accepted heading burst differential command magnitude (speed units).
 const MIN_HEADING_DIFFERENTIAL_COMMAND: f32 = 0.5;
 
-/// Largest accepted heading pulse differential command magnitude (speed units).
+/// Largest accepted heading burst differential command magnitude (speed units).
 const MAX_HEADING_DIFFERENTIAL_COMMAND: f32 = 100.0;
 
-/// Smallest accepted heading pulse rolling yaw rate magnitude (deg/s).
+/// Smallest accepted heading burst rolling yaw rate magnitude (deg/s).
 const MIN_HEADING_YAW_RATE_DEG_PER_S: f32 = 0.05;
 
-/// Largest accepted heading pulse rolling yaw rate magnitude (deg/s).
+/// Largest accepted heading burst rolling yaw rate magnitude (deg/s).
 const MAX_HEADING_YAW_RATE_DEG_PER_S: f32 = 200.0;
 
 /// Smallest accepted brake-time yaw rate magnitude (degrees per ms).
@@ -377,13 +377,13 @@ pub enum TuningField {
     BrakeRestDeltaDeg,
     /// A computed brake stop time measurement.
     BrakeStopTimeMs,
-    /// A step pulse effort measurement.
+    /// A step burst effort measurement.
     StepEffortPercent,
-    /// A step pulse onset delay measurement.
+    /// A step burst onset delay measurement.
     StepOnsetDelayMs,
-    /// A step pulse onset rate measurement.
+    /// A step burst onset rate measurement.
     StepOnsetRateDegPerMs,
-    /// A step pulse rest delta measurement.
+    /// A step burst rest delta measurement.
     StepRestDeltaDeg,
     /// A heading plant differential command measurement.
     HeadingDifferentialCommand,
@@ -645,16 +645,16 @@ pub struct StopTuning {
     pub fine_stop_observe_rate_deg_per_ms: f32,
 }
 
-/// One step/breakaway pulse measurement.
+/// One step/breakaway burst measurement.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct StepPulseSample {
-    /// Pulse effort, in whole percent.
+pub struct StepBurstSample {
+    /// Burst effort, in whole percent.
     pub effort_percent: u8,
-    /// Time from the pulse command to motion onset (ms).
+    /// Time from the burst command to motion onset (ms).
     pub onset_delay_ms: f32,
     /// Filtered yaw-rate magnitude at motion onset (degrees per ms).
     pub onset_rate_deg_per_ms: f32,
-    /// Yaw movement from the pulse start to rest (degrees, signed).
+    /// Yaw movement from the burst start to rest (degrees, signed).
     pub rest_delta_deg: f32,
 }
 
@@ -669,7 +669,7 @@ pub struct MotionOnsetTuning {
     pub motion_onset_rate_revs_per_ms: f32,
 }
 
-/// One heading plant identification pulse measurement.
+/// One heading plant identification burst measurement.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HeadingPlantSample {
     /// Applied left/right differential command, in speed units (signed).
@@ -1207,7 +1207,7 @@ pub fn derive_stop_tuning(samples: &[BrakeStopSample]) -> Result<StopTuning, Der
     })
 }
 
-/// Derive the motion-onset gates from step/breakaway pulse measurements.
+/// Derive the motion-onset gates from step/breakaway burst measurements.
 ///
 /// The rotation gate is a fixed ratio of the median onset rate clamped to its
 /// band; the travel gate is a fixed fraction of the rotation gate clamped to
@@ -1219,8 +1219,8 @@ pub fn derive_stop_tuning(samples: &[BrakeStopSample]) -> Result<StopTuning, Der
 ///
 /// Returns the sample-count, non-finite or out-of-range errors for an empty,
 /// oversized or implausible measurement.
-pub fn derive_motion_onset_tuning(samples: &[StepPulseSample]) -> Result<MotionOnsetTuning, DerivationError> {
-    ensure_sample_count(samples.len(), 1, MAX_STEP_PULSE_SAMPLES)?;
+pub fn derive_motion_onset_tuning(samples: &[StepBurstSample]) -> Result<MotionOnsetTuning, DerivationError> {
+    ensure_sample_count(samples.len(), 1, MAX_STEP_BURST_SAMPLES)?;
     let mut onset_rates = [0.0_f32; STAT_BUFFER_CAPACITY];
     for (index, sample) in samples.iter().enumerate() {
         if sample.effort_percent == 0 || sample.effort_percent > 100 {
@@ -1265,7 +1265,7 @@ pub fn derive_motion_onset_tuning(samples: &[StepPulseSample]) -> Result<MotionO
     })
 }
 
-/// Identifies the heading plant gain from heading plant pulse measurements.
+/// Identifies the heading plant gain from heading plant burst measurements.
 ///
 /// The gain is the median of `|yaw_rate_deg_per_s| / |differential_command|`
 /// across the samples, in deg/s per speed unit.
@@ -1351,7 +1351,7 @@ pub fn heading_gains_for_plant(plant_gain_deg_per_s_per_unit: f32) -> Result<Hea
     })
 }
 
-/// Derive conservative straight heading gains from heading plant pulse
+/// Derive conservative straight heading gains from heading plant burst
 /// measurements.
 ///
 /// # Errors

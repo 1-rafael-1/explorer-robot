@@ -1285,7 +1285,7 @@ fn the_heading_correction_holds_the_calibration_floor_above_base_speed() {
 
 #[test]
 fn the_heading_correction_does_not_lift_a_base_below_the_floor() {
-    // A sustained 5° at a 40 % base with a 50 % floor settles at the 6-unit
+    // A sustained 5° at a 40 % base with a 50 % floor converges to the 6-unit
     // clamp, giving 46 / 34. The effective floor is min(40, 50) = 40, so the
     // 6-unit shortfall raises both to 52 / 40 rather than lifting both to the
     // 50 % floor.
@@ -1396,7 +1396,7 @@ fn heading_error_wraps_across_the_seam() {
 
 #[test]
 fn the_heading_correction_clamps_with_the_current_speed() {
-    // A sustained 5° at 60 % settles at min(2 × 5, min(60 × 0.15, 8)) = 8 → 68 / 52.
+    // A sustained 5° at 60 % converges to min(2 × 5, min(60 × 0.15, 8)) = 8 → 68 / 52.
     let mut fast = Intent::new(straight(100.0, FORWARD, 60), START_MS);
     assert_eq!(start(&mut fast, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
     assert_eq!(

@@ -143,9 +143,9 @@ loaded Motor Calibration Curve and both measured Directional Distance Scales
 and fails fast with a clear reason without them. On a reference surface, under
 the one Active Claim, with the Floor-Drop Gate armed, the motor rail checked
 and the stop latch checked between bounded samples, it runs: (1) static rest
-capture; (2) two brake/stop pulses; (3) two step/breakaway pulses at the
+capture; (2) two brake/stop bursts; (3) two step/breakaway bursts at the
 motor-floor-derived effort ladder; (4) two straight rolling heading plant
-pulses; (5) a short 25 cm verification drive under the candidate tuning applied
+bursts; (5) a short 25 cm verification drive under the candidate tuning applied
 as a temporary override; then it builds and validates the record and saves it
 with the existing flash confirmation, 5 s timeout and restore semantics. Stop,
 abort or verification failure restores the previously applied tuning and writes
