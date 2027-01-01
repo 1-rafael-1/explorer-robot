@@ -31,7 +31,8 @@
 //!    measured rest delta adapts the next step. No convergence or telemetry is
 //!    accepted from a moving sample.
 //! 2. **Iteration entry** — converge at the resting yaw if
-//!    `|error| <= TOLERANCE_DEG`. Otherwise emit the next **Correction Step**
+//!    `|error| <= tolerance_deg` supplied by the handoff. Otherwise emit the
+//!    next **Correction Step**
 //!    from rest at the adaptive step effort, toward the error's direction; a
 //!    reversal happens only when the resting error has crossed the target. When
 //!    an earlier step's measured rest delta exceeded its predicted delta, the
@@ -67,8 +68,6 @@ use crate::{
 
 // ── Fine Correction constants ────────────────────────────────────────────────
 
-/// Acceptable angle error in degrees.
-const TOLERANCE_DEG: f32 = 0.5;
 /// Maximum Correction Steps after the initial rest.
 pub const MAX_ITERATIONS: u8 = 15;
 /// Maximum time to wait for the braked robot to rest at each stop (ms).
@@ -151,9 +150,10 @@ const MIN_PREDICTED_STEP_DELTA_DEG: f32 = 0.1;
 /// The absolute heading target of a Fine Correction landing.
 ///
 /// It holds only what the shared phase needs to close the gap: the absolute
-/// target heading, the yaw sense a positive remaining error points along, and
-/// the newest measured yaw. Unlike the main phase's anchored turn frame it
-/// carries no command angle, start yaw or rotation telemetry.
+/// target heading, the yaw sense a positive remaining error points along, the
+/// newest measured yaw and the handoff's convergence tolerance. Unlike the main
+/// phase's anchored turn frame it carries no command angle, start yaw or
+/// rotation telemetry.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct HeadingTarget {
     /// Absolute target yaw in degrees.
@@ -162,16 +162,24 @@ struct HeadingTarget {
     direction: RotationDirection,
     /// Newest measured yaw in degrees.
     last_yaw_deg: f32,
+    /// Acceptable remaining-error magnitude at Braked Rest, in degrees.
+    tolerance_deg: f32,
 }
 
 impl HeadingTarget {
     /// Create a heading target seeded with the handoff yaw.
-    const fn new(target_yaw_deg: f32, yaw_deg: f32, direction: RotationDirection) -> Self {
+    const fn new(target_yaw_deg: f32, yaw_deg: f32, direction: RotationDirection, tolerance_deg: f32) -> Self {
         Self {
             target_yaw_deg,
             direction,
             last_yaw_deg: yaw_deg,
+            tolerance_deg,
         }
+    }
+
+    /// Acceptable remaining-error magnitude at Braked Rest, in degrees.
+    const fn tolerance_deg(&self) -> f32 {
+        self.tolerance_deg
     }
 
     /// Record the newest measured yaw.
@@ -328,6 +336,10 @@ pub struct Handoff {
     pub yaw_deg: f32,
     /// Yaw sense a positive remaining error points along.
     pub direction: RotationDirection,
+    /// Acceptable angle error at Braked Rest, in degrees. A rotation passes the
+    /// rotation tolerance (0.5°); a straight rest heading landing passes its own
+    /// tighter provisional tolerance.
+    pub tolerance_deg: f32,
     /// Timestamps and deadline carried across the handoff.
     pub times: HandoffTimes,
     /// Filtered yaw-rate estimator carried over from the owning phase.
@@ -412,6 +424,7 @@ impl Correction {
             target_yaw_deg,
             yaw_deg,
             direction,
+            tolerance_deg,
             times,
             estimator,
             stop_model,
@@ -424,7 +437,7 @@ impl Correction {
             now_ms,
         } = times;
         Self {
-            heading: HeadingTarget::new(target_yaw_deg, yaw_deg, direction),
+            heading: HeadingTarget::new(target_yaw_deg, yaw_deg, direction, tolerance_deg),
             last_sample_ms: sample_ms,
             started_at_ms,
             deadline_ms,
@@ -840,9 +853,9 @@ impl Correction {
         }
     }
 
-    /// Whether the remaining error is inside the tolerance.
+    /// Whether the remaining error is inside the handoff's tolerance.
     fn converged(&self) -> bool {
-        self.remaining_deg().abs() <= TOLERANCE_DEG
+        self.remaining_deg().abs() <= self.heading.tolerance_deg()
     }
 
     /// The fraction of the remaining error left as a shortfall at the step's

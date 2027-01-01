@@ -265,6 +265,14 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: distance_heading_integral_bias,
     },
     Scenario {
+        name: "distance_heading_damping",
+        run: distance_heading_damping,
+    },
+    Scenario {
+        name: "distance_heading_duplicate_yaw",
+        run: distance_heading_duplicate_yaw,
+    },
+    Scenario {
         name: "distance_heading_anti_windup",
         run: distance_heading_anti_windup,
     },
@@ -303,6 +311,10 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "distance_straight_rest_heading_cw",
         run: distance_straight_rest_heading_cw,
+    },
+    Scenario {
+        name: "distance_straight_rest_heading_tight_tolerance",
+        run: distance_straight_rest_heading_tight_tolerance,
     },
     Scenario {
         name: "distance_straight_rest_heading_ccw",
@@ -2084,7 +2096,7 @@ fn distance_travel_rest_yaw() -> Result<(), &'static str> {
     ]);
     let mut body = body_table(&[(1_150, true), (1_200, false)]);
     let run = run_drive_sim_body(params, START_MS, |now| {
-        let yaw_deg = if now >= 1_150 { 10.4 } else { 10.0 };
+        let yaw_deg = if now >= 1_150 { 10.1 } else { 10.0 };
         (encoder(now), Some(sample(now, yaw_deg)), body(now))
     })?;
 
@@ -2117,7 +2129,7 @@ fn distance_travel_rest_yaw() -> Result<(), &'static str> {
         return Err("unexpected rest-yaw end time");
     }
     expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 550)?;
-    expect_distance_yaws(&run, 10.0, 10.4)
+    expect_distance_yaws(&run, 10.0, 10.1)
 }
 
 /// A target inside the tolerance finishes on the first step, with no motor command.
@@ -2714,7 +2726,7 @@ fn distance_heading_deadband_hold() -> Result<(), &'static str> {
     if !run.track_commands.contains(&(68, 52)) {
         return Err("large error did not activate the correction");
     }
-    if run.last_two[1] != Some(set_tracks(63, 57)) {
+    if run.last_two[1] != Some(set_tracks(61, 59)) {
         return Err("small error did not hold the integral correction");
     }
     Ok(())
@@ -2775,6 +2787,129 @@ fn distance_heading_integral_bias() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The filtered yaw-rate damping opposes a returning heading error: the drive
+/// holding +2° commands a larger differential than the one returning at
+/// 0.1° per 20 ms sample at the same filter state.
+fn distance_heading_damping() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let mut holding = Intent::new(params, START_MS);
+    let mut returning = Intent::new(params, START_MS);
+    let first_observation = Observation {
+        now_ms: START_MS,
+        encoder: None,
+        yaw: Some(sample(START_MS, 0.0)),
+        body_motion: None,
+    };
+    if holding.step(&first_observation).action != set_tracks(60, 60)
+        || returning.step(&first_observation).action != set_tracks(60, 60)
+    {
+        return Err("unexpected start action");
+    }
+    let baseline = Observation {
+        now_ms: 1_020,
+        encoder: encoder(500, 500, 1_020),
+        yaw: Some(sample(1_020, 0.0)),
+        body_motion: None,
+    };
+    if holding.step(&baseline).action != wait(1_040) || returning.step(&baseline).action != wait(1_040) {
+        return Err("unexpected baseline wait");
+    }
+
+    let mut holding_action = set_tracks(60, 60);
+    let mut returning_action = set_tracks(60, 60);
+    for tick in 0..=14_u32 {
+        let now_ms = 1_040 + 20 * u64::from(tick);
+        let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+        let holding_yaw = 2.0;
+        let returning_yaw = if tick < 10 {
+            2.0
+        } else {
+            2.0 - 0.1 * f32::from(u8::try_from(tick - 9).unwrap_or(u8::MAX))
+        };
+        holding_action = holding
+            .step(&Observation {
+                now_ms,
+                encoder: encoder(counts, counts, now_ms),
+                yaw: Some(sample(now_ms, holding_yaw)),
+                body_motion: None,
+            })
+            .action;
+        returning_action = returning
+            .step(&Observation {
+                now_ms,
+                encoder: encoder(counts, counts, now_ms),
+                yaw: Some(sample(now_ms, returning_yaw)),
+                body_motion: None,
+            })
+            .action;
+    }
+    if holding_action != set_tracks(64, 56) {
+        return Err("holding heading did not build the expected correction");
+    }
+    if returning_action != set_tracks(62, 58) {
+        return Err("returning heading was not damped below the holding correction");
+    }
+    Ok(())
+}
+
+/// Duplicate yaw timestamps do not advance the filter, integrator or damping:
+/// a changed yaw value with a stale timestamp leaves the saturated correction
+/// in place.
+fn distance_heading_duplicate_yaw() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let mut intent = Intent::new(params, START_MS);
+    let start_observation = Observation {
+        now_ms: START_MS,
+        encoder: None,
+        yaw: Some(sample(START_MS, 0.0)),
+        body_motion: None,
+    };
+    if intent.step(&start_observation).action != set_tracks(60, 60) {
+        return Err("unexpected start action");
+    }
+
+    let baseline = Observation {
+        now_ms: 1_020,
+        encoder: encoder(500, 500, 1_020),
+        yaw: Some(sample(1_020, 0.0)),
+        body_motion: None,
+    };
+    if intent.step(&baseline).action != wait(1_040) {
+        return Err("unexpected baseline wait");
+    }
+
+    let mut last = set_tracks(60, 60);
+    for tick in 0..30_u32 {
+        let now_ms = 1_040 + 20 * u64::from(tick);
+        let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+        let observation = Observation {
+            now_ms,
+            encoder: encoder(counts, counts, now_ms),
+            yaw: Some(sample(now_ms, 5.0)),
+            body_motion: None,
+        };
+        last = intent.step(&observation).action;
+    }
+    if last != set_tracks(68, 52) {
+        return Err("sustained error did not reach the clamp");
+    }
+    for tick in 30..40_u32 {
+        let now_ms = 1_040 + 20 * u64::from(tick);
+        let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+        let observation = Observation {
+            now_ms,
+            encoder: encoder(counts, counts, now_ms),
+            yaw: Some(sample(1_620, -5.0)),
+            body_motion: None,
+        };
+        last = intent.step(&observation).action;
+        if last != set_tracks(68, 52) {
+            return Err("duplicate yaw sample changed the heading correction");
+        }
+    }
+    Ok(())
+}
+
 /// Anti-windup stops the integrator accumulating behind the saturated clamp,
 /// so reversing a large error releases the clamp promptly.
 fn distance_heading_anti_windup() -> Result<(), &'static str> {
@@ -2809,7 +2944,7 @@ fn distance_heading_anti_windup() -> Result<(), &'static str> {
             wait(1_060),
         ],
     )?;
-    if run.last_two[1] != Some(set_tracks(53, 67)) {
+    if run.last_two[1] != Some(set_tracks(52, 68)) {
         return Err("anti-windup did not release the clamp on reversal");
     }
     Ok(())
@@ -3078,7 +3213,7 @@ fn distance_straight_rest_heading_cw() -> Result<(), &'static str> {
         (1_150, 19, 19),
     ]);
     let mut body = body_table(&[(1_150, true), (1_200, false)]);
-    let mut yaw = sampled_table(&[(1_000, 10.0), (1_150, 12.0), (1_570, 11.4), (1_600, 10.2)]);
+    let mut yaw = sampled_table(&[(1_000, 10.0), (1_150, 12.0), (1_570, 11.4), (1_600, 10.1)]);
     let run = run_drive_sim_body(params, START_MS, |now| (encoder(now), yaw(now), body(now)))?;
 
     expect_actions(
@@ -3120,7 +3255,66 @@ fn distance_straight_rest_heading_cw() -> Result<(), &'static str> {
         return Err("unexpected rest heading end time");
     }
     expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770)?;
-    expect_distance_yaws(&run, 10.0, 10.2)
+    expect_distance_yaws(&run, 10.0, 10.1)
+}
+
+/// Straight rest heading tight tolerance: a +0.3° residual that the rotation
+/// tolerance of 0.5° accepts still takes a Correction Step at the straight
+/// landing's 0.2° tolerance and converges at 10.1°.
+fn distance_straight_rest_heading_tight_tolerance() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let mut yaw = sampled_table(&[(1_000, 10.0), (1_150, 10.3), (1_570, 10.15), (1_600, 10.1)]);
+    let run = run_drive_sim_body(params, START_MS, |now| (encoder(now), yaw(now), body(now)))?;
+
+    expect_actions(
+        &run,
+        &[
+            set_tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(15, 15),
+            wait(1_060),
+            set_tracks(15, 15),
+            wait(1_080),
+            set_tracks(15, 15),
+            wait(1_100),
+            IntentAction::BrakeAll,
+            wait(1_150),
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
+            wait(1_350),
+            wait(1_400),
+            wait(1_450),
+            wait(1_500),
+            wait(1_550),
+            correction_step(55, -55),
+            wait(1_555),
+            wait(1_560),
+            wait(1_565),
+            wait(1_570),
+            IntentAction::BrakeAll,
+            wait(1_620),
+            wait(1_670),
+            wait(1_720),
+            wait(1_770),
+            FINISHED,
+        ],
+    )?;
+    if run.end_ms != 1_770 {
+        return Err("unexpected tight-tolerance end time");
+    }
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770)?;
+    expect_distance_yaws(&run, 10.0, 10.1)
 }
 
 /// Straight rest heading counter-clockwise: the -2° residual mirrors the
@@ -3136,7 +3330,7 @@ fn distance_straight_rest_heading_ccw() -> Result<(), &'static str> {
         (1_150, 19, 19),
     ]);
     let mut body = body_table(&[(1_150, true), (1_200, false)]);
-    let mut yaw = sampled_table(&[(1_000, 10.0), (1_150, 8.0), (1_570, 8.6), (1_600, 9.8)]);
+    let mut yaw = sampled_table(&[(1_000, 10.0), (1_150, 8.0), (1_570, 8.6), (1_600, 9.9)]);
     let run = run_drive_sim_body(params, START_MS, |now| (encoder(now), yaw(now), body(now)))?;
 
     expect_track_commands(&run, &[(60, 60), (15, 15), (15, 15), (15, 15), (-55, 55)])?;
@@ -3144,7 +3338,7 @@ fn distance_straight_rest_heading_ccw() -> Result<(), &'static str> {
         return Err("unexpected rest heading end time");
     }
     expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770)?;
-    expect_distance_yaws(&run, 10.0, 9.8)
+    expect_distance_yaws(&run, 10.0, 9.9)
 }
 
 /// Straight rest heading across the ±180° seam: the 2° residual closes clockwise
@@ -3160,7 +3354,7 @@ fn distance_straight_rest_heading_wrap() -> Result<(), &'static str> {
         (1_150, 19, 19),
     ]);
     let mut body = body_table(&[(1_150, true), (1_200, false)]);
-    let mut yaw = sampled_table(&[(1_000, 179.0), (1_150, -179.0), (1_570, 179.6), (1_600, 179.2)]);
+    let mut yaw = sampled_table(&[(1_000, 179.0), (1_150, -179.0), (1_570, 179.6), (1_600, 179.1)]);
     let run = run_drive_sim_body(params, START_MS, |now| (encoder(now), yaw(now), body(now)))?;
 
     expect_track_commands(&run, &[(60, 60), (15, 15), (15, 15), (15, 15), (55, -55)])?;
@@ -3168,7 +3362,7 @@ fn distance_straight_rest_heading_wrap() -> Result<(), &'static str> {
         return Err("unexpected rest heading end time");
     }
     expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770)?;
-    expect_distance_yaws(&run, 179.0, 179.2)
+    expect_distance_yaws(&run, 179.0, 179.1)
 }
 
 /// Straight rest heading exhaustion: no heading step breaks away and the bounded

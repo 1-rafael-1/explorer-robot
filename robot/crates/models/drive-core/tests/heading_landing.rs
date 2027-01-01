@@ -18,6 +18,9 @@ use drive_core::{
     StopModel, YawRateEstimator, YawSample,
 };
 
+/// The rotation landing's shared tolerance (degrees).
+const TOLERANCE_DEG: f32 = 0.5;
+
 /// Clockwise yaw sense.
 const CW: RotationDirection = RotationDirection::Clockwise;
 /// The owning phase starts at this instant.
@@ -62,12 +65,24 @@ fn estimator(samples: &[(u64, f32)]) -> YawRateEstimator {
     estimator
 }
 
-/// A handoff at the default timestamps and deadline.
+/// A handoff at the default timestamps, deadline and rotation tolerance.
 fn handoff(target_yaw_deg: f32, yaw_deg: f32, direction: RotationDirection, estimator: YawRateEstimator) -> Handoff {
+    handoff_with_tolerance(target_yaw_deg, yaw_deg, direction, TOLERANCE_DEG, estimator)
+}
+
+/// A handoff at the default timestamps and deadline with an explicit tolerance.
+fn handoff_with_tolerance(
+    target_yaw_deg: f32,
+    yaw_deg: f32,
+    direction: RotationDirection,
+    tolerance_deg: f32,
+    estimator: YawRateEstimator,
+) -> Handoff {
     Handoff {
         target_yaw_deg,
         yaw_deg,
         direction,
+        tolerance_deg,
         times: HandoffTimes {
             sample_ms: HANDOFF_MS,
             started_at_ms: START_MS,
@@ -183,6 +198,69 @@ fn shared_landing_converges_at_braked_rest_without_a_step() {
     assert_eq!(actions, expected);
     assert_eq!(finished_at, 1_240);
     assert_terminal(terminal, None, -9.8, -0.2, 240);
+}
+
+#[test]
+fn shared_landing_rotation_tolerance_accepts_a_residual_that_a_tighter_landing_rejects() {
+    // The same −0.4° rest residual (resting at −9.6° for the −10° target)
+    // converges without a step under the rotation tolerance of 0.5°, while a
+    // 0.2° tolerance requires a Correction Step from that same handoff and then
+    // converges at −10.1°.
+    let mut rotation = Correction::new(handoff(-10.0, -2.0, CW, estimator(&[(1_020, 0.0), (1_040, -2.0)])));
+    let (actions, finished_at, terminal) = run(&mut rotation, HANDOFF_MS, sampled(&[(1_060, -9.6)]));
+    let mut expected = rest_waits(HANDOFF_MS).to_vec();
+    expected.push(FINISHED);
+    assert_eq!(actions, expected);
+    assert_eq!(finished_at, 1_240);
+    assert_terminal(terminal, None, -9.6, -0.4, 240);
+
+    let mut tight = Correction::new(handoff_with_tolerance(
+        -10.0,
+        -2.0,
+        CW,
+        0.2,
+        estimator(&[(1_020, 0.0), (1_040, -2.0)]),
+    ));
+    let (actions, finished_at, terminal) = run(&mut tight, HANDOFF_MS, sampled(&[(1_060, -9.6), (1_260, -10.1)]));
+    assert_eq!(correction_steps(&actions), vec![(55, -55)]);
+    assert_eq!(finished_at, 1_460);
+    assert_terminal(terminal, None, -10.1, 0.1, 460);
+}
+
+#[test]
+fn shared_landing_tight_tolerance_converges_inside_0_2_deg_and_steps_from_0_3_deg() {
+    // At a 0.2° tolerance a −0.15° rest residual converges without a step.
+    let mut accepts = Correction::new(handoff_with_tolerance(
+        -10.0,
+        -2.0,
+        CW,
+        0.2,
+        estimator(&[(1_020, 0.0), (1_040, -2.0)]),
+    ));
+    let (actions, finished_at, terminal) = run(&mut accepts, HANDOFF_MS, sampled(&[(1_060, -9.85)]));
+    let mut expected = rest_waits(HANDOFF_MS).to_vec();
+    expected.push(FINISHED);
+    assert_eq!(actions, expected);
+    assert_eq!(finished_at, 1_240);
+    assert_terminal(terminal, None, -9.85, -0.15, 240);
+
+    // A −0.3° overshoot (resting at −10.3°) is outside 0.2°, so the landing
+    // reverses with one counter-clockwise step and converges at −10.1°.
+    let mut steps = Correction::new(handoff_with_tolerance(
+        -10.0,
+        -2.0,
+        CW,
+        0.2,
+        estimator(&[(1_020, 0.0), (1_040, -2.0)]),
+    ));
+    let (actions, finished_at, terminal) = run(
+        &mut steps,
+        HANDOFF_MS,
+        sampled(&[(1_060, -10.3), (1_260, -10.1), (1_300, -10.1)]),
+    );
+    assert_eq!(correction_steps(&actions), vec![(-55, 55)]);
+    assert_eq!(finished_at, 1_460);
+    assert_terminal(terminal, None, -10.1, 0.1, 460);
 }
 
 // ── Correction Step effort and stall-retry ladder ─────────────────────────────
@@ -324,6 +402,7 @@ fn shared_landing_fails_with_rotation_timeout_past_the_owning_deadline() {
         target_yaw_deg: -10.0,
         yaw_deg: -2.0,
         direction: CW,
+        tolerance_deg: TOLERANCE_DEG,
         times: HandoffTimes {
             sample_ms: HANDOFF_MS,
             started_at_ms: START_MS,

@@ -34,10 +34,11 @@
 //! it with a proportional heading correction, clamped by the current ramp speed.
 //! On a target straight drive the heading error is low-pass filtered, a
 //! proportional-integral correction with anti-windup carries the steady
-//! left/right differential at zero standing error, the correction change is
-//! rate-limited and a small hysteresis deadband gates the error input while the
-//! held integral correction still applies; the raw yaw and heading error stay in
-//! the trace. A continuous drive keeps the raw proportional law. Without a
+//! left/right differential at zero standing error, filtered yaw-rate damping
+//! opposes the error's rate of change, the correction change is rate-limited
+//! and a small hysteresis deadband gates the error input while the held
+//! integral correction still applies; the raw yaw and heading error stay in the
+//! trace. A continuous drive keeps the raw proportional law. Without a
 //! fresh yaw sample the drive keeps running open-loop on the encoders; there is
 //! no IMU-loss fault. The drive ramps down, hands off short, brakes and lands
 //! its travel through the Travel Landing's Braked Rest, stop measurement and
@@ -91,12 +92,28 @@ const STRAIGHT_IMU_KP: f32 = 2.0;
 /// hardwood capture showed a sustained ~1° standing heading error holding a
 /// ~4-5 % left/right differential (about 3-4 speed units at speed 80) needed to
 /// counter a real drivetrain/traction asymmetry; a proportional-only loop
-/// cannot null that offset. With `KP = 2` the integral time constant is
-/// `KP / KI = 1 s`: a sustained 1° initial offset builds about 2 speed units per
-/// second (about 4 units in 2 s) while the proportional term decays, so the
-/// standing error should settle inside the 0.2°/0.1° deadband in roughly 2-3 s
-/// and leave the rest of the ~7 s 150 cm leg to hold zero error.
-const STRAIGHT_IMU_KI: f32 = 2.0;
+/// cannot null that offset. The first PI capture (`KI = 2`) still oscillated
+/// with the 250 ms error filter and rate limit, so the integral gain is halved
+/// to lengthen the integral time constant to `KP / KI = 2 s`: a sustained 1°
+/// initial offset builds about 1 speed unit per second (about 4 units in 4 s)
+/// while the proportional term decays, damping the oscillation while still
+/// settling the standing error inside the 0.2°/0.1° deadband and holding the
+/// differential for the rest of the ~7 s 150 cm leg.
+const STRAIGHT_IMU_KI: f32 = 1.0;
+/// Derivative gain for the damped straight target-drive heading correction, in
+/// speed units per degree-second.
+///
+/// Provisional: capture-tuned from the straight untethered captures. The
+/// underdamped PI oscillation had about ±0.6° heading error with a ~1.5-2 s
+/// period (yaw rates up to ~4-5 °/s) and a ±3 % differential command. The
+/// derivative acts on the existing filtered yaw-rate estimator (`heading_estimator`,
+/// degrees per millisecond, whose sign is the heading error's rate of change)
+/// and opposes it: a 1 °/s heading rate subtracts 0.5 speed units from the
+/// correction, so a 3 °/s oscillation is damped by about 1.5 speed units while
+/// staying well inside the ±8 correction clamp. The term is gated by the same
+/// heading deadband as the proportional and integral inputs, so yaw-rate noise
+/// at rest or a short yaw burst cannot command differential chatter.
+const STRAIGHT_IMU_KD: f32 = 0.5;
 /// Maximum absolute heading correction (speed units) before scaling.
 const STRAIGHT_IMU_MAX_CORRECTION: f32 = 8.0;
 /// Correction clamp scales with current ramp speed: `min(MAX, speed * SCALE)`.
@@ -159,6 +176,15 @@ const HEADING_REFERENCE_POLL_MS: u64 = 10;
 /// Provisional: bounds the braked rest checks and heading Correction Steps
 /// together, matching the Travel Landing's own bound.
 const HEADING_LANDING_TIMEOUT_MS: u64 = 8_000;
+/// Convergence tolerance of the straight rest heading landing (degrees).
+///
+/// Provisional: capture-tuned. The shared Fine Correction default of 0.5° let a
+/// forward leg rest at +0.407° and hand the reverse leg a reference rotated by
+/// that angle (about 1 cm of cross-track over 150 cm). A 0.2° tolerance bounds
+/// the leg-to-leg reference rotation to `150 cm × sin(0.2°) ≈ 0.52 cm`, inside
+/// the < 1 cm cross-track budget, while remaining achievable with the shared
+/// Correction Step controller's small in-place steps.
+const STRAIGHT_HEADING_TOLERANCE_DEG: f32 = 0.2;
 
 // ── Pure geometry and encoder helpers ────────────────────────────────────────
 
@@ -894,13 +920,28 @@ impl DistanceState {
             0.0
         };
 
+        // Derivative damping from the filtered yaw-rate estimator. The heading
+        // error is `yaw − reference` (wrapped), so its rate of change is the
+        // estimator's absolute yaw rate in degrees per millisecond. A negative
+        // rate (yaw falling, as a positive correction turns it clockwise)
+        // subtracts from the correction. The rate only changes on fresh yaw
+        // samples; duplicate or missing samples leave it where it was. The term
+        // is gated with the error input so a closed deadband applies only the
+        // held integral correction.
+        let yaw_rate_deg_per_s = self.heading_estimator.rate_deg_per_ms().unwrap_or(0.0) * 1000.0;
+        let derivative = if gated_error == 0.0 {
+            0.0
+        } else {
+            STRAIGHT_IMU_KD * yaw_rate_deg_per_s
+        };
+
         // Integrate only while the deadband passes the error, and stop
         // integrating further once the unclamped correction is saturated in the
         // direction the error would push it. The clamp bounds the held value
         // even if the speed-scaled clamp shrinks during ramp-down.
         if gated_error != 0.0 && dt_ms > 0.0 {
             let step = STRAIGHT_IMU_KI * gated_error * dt_ms / 1000.0;
-            let unclamped = STRAIGHT_IMU_KP * gated_error + self.straight_heading_integral;
+            let unclamped = STRAIGHT_IMU_KP * gated_error + self.straight_heading_integral + derivative;
             let into_positive = unclamped >= max_correction && step > 0.0;
             let into_negative = unclamped <= -max_correction && step < 0.0;
             if !into_positive && !into_negative {
@@ -909,8 +950,8 @@ impl DistanceState {
         }
         self.straight_heading_integral = self.straight_heading_integral.clamp(-max_correction, max_correction);
 
-        let target =
-            (STRAIGHT_IMU_KP * gated_error + self.straight_heading_integral).clamp(-max_correction, max_correction);
+        let target = (STRAIGHT_IMU_KP * gated_error + self.straight_heading_integral + derivative)
+            .clamp(-max_correction, max_correction);
         let elapsed_ms = now_ms.saturating_sub(self.straight_heading_correction_ms);
         let max_step = STRAIGHT_IMU_CORRECTION_RATE_PER_100MS * (elapsed_ms as f32) / 100.0;
         let change = (target - self.straight_heading_correction).clamp(-max_step, max_step);
@@ -1046,6 +1087,7 @@ impl DistanceState {
             target_yaw_deg: reference_yaw,
             yaw_deg,
             direction,
+            tolerance_deg: STRAIGHT_HEADING_TOLERANCE_DEG,
             times: HandoffTimes {
                 sample_ms: self.last_yaw_sample_ms,
                 started_at_ms: self.started_at_ms,

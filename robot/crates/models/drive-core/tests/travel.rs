@@ -454,11 +454,12 @@ fn the_approach_ramps_to_end_speed_before_the_handoff() {
 
 #[test]
 fn the_travel_landing_refreshes_yaw_to_the_braked_rest_heading() {
-    // The heading reference is 10.0°; braking adds 0.4° of yaw after the
-    // handoff. The landing refreshes the straight intent's yaw every step, so
-    // completion telemetry, the trace and the held Result Report report the
-    // Braked Rest heading of 10.4° and a +0.4° error rather than freezing at
-    // the 10.0° handoff yaw.
+    // The heading reference is 10.0°; braking adds 0.1° of yaw after the
+    // handoff, inside the straight rest heading landing's 0.2° tolerance. The
+    // landing refreshes the straight intent's yaw every step, so completion
+    // telemetry, the trace and the held Result Report report the Braked Rest
+    // heading of 10.1° and a +0.1° error rather than freezing at the 10.0°
+    // handoff yaw.
     let encoder_table = &[
         (1_020, 0, 0),
         (1_040, 2, 2),
@@ -472,7 +473,7 @@ fn the_travel_landing_refreshes_yaw_to_the_braked_rest_heading() {
     let mut body = sampled_body(body_table);
     let mut intent = Intent::new(straight(2.08, FORWARD, 60), START_MS);
     let (steps, finished_at) = run_recording(&mut intent, START_MS, |now| {
-        let yaw_deg = if now >= 1_150 { 10.4 } else { 10.0 };
+        let yaw_deg = if now >= 1_150 { 10.1 } else { 10.0 };
         Observation {
             now_ms: now,
             encoder: encoder(now),
@@ -485,6 +486,7 @@ fn the_travel_landing_refreshes_yaw_to_the_braked_rest_heading() {
     });
 
     assert_eq!(finished_at, 1_550);
+    assert!(!steps.is_empty(), "the drive emits actions");
     match completed(intent.outcome()) {
         CompletionTelemetry::DriveDistance {
             reference_yaw_deg,
@@ -492,7 +494,7 @@ fn the_travel_landing_refreshes_yaw_to_the_braked_rest_heading() {
             ..
         } => {
             assert_close(reference_yaw_deg.expect("a reference yaw"), 10.0);
-            assert_close(final_yaw_deg.expect("a final yaw"), 10.4);
+            assert_close(final_yaw_deg.expect("a final yaw"), 10.1);
         }
         other => panic!("expected DriveDistance telemetry, got {other:?}"),
     }
@@ -501,8 +503,8 @@ fn the_travel_landing_refreshes_yaw_to_the_braked_rest_heading() {
         let (action, trace) = steps.last().expect("a terminal step");
         assert_eq!(*action, FINISHED);
         let trace = trace.expect("the trace feature is on");
-        assert_close(trace.yaw_deg.expect("a yaw trace"), 10.4);
-        assert_close(trace.heading_error_deg.expect("a heading error trace"), 0.4);
+        assert_close(trace.yaw_deg.expect("a yaw trace"), 10.1);
+        assert_close(trace.heading_error_deg.expect("a heading error trace"), 0.1);
     }
 }
 
@@ -952,7 +954,7 @@ fn a_straight_rest_heading_closes_clockwise_with_a_correction_step() {
     // The reference is 10.0° and braking leaves the rest at 12.0°: a +2° residual
     // that needs a clockwise Correction Step (55, -55). The step moves the yaw to
     // 11.4° at 1 570, where its Predicted Rest reaches the target and brakes; the
-    // post-step Braked Rest lands at 10.2° inside the 0.5° tolerance.
+    // post-step Braked Rest lands at 10.1° inside the 0.2° straight tolerance.
     let encoder_table = &[
         (1_020, 0, 0),
         (1_040, 2, 2),
@@ -962,7 +964,7 @@ fn a_straight_rest_heading_closes_clockwise_with_a_correction_step() {
         (1_150, 19, 19),
     ];
     let body_table = &[(1_150, Body::Moving), (1_200, Body::Still)];
-    let yaw_table = &[(1_000, 10.0), (1_150, 12.0), (1_570, 11.4), (1_600, 10.2)];
+    let yaw_table = &[(1_000, 10.0), (1_150, 12.0), (1_570, 11.4), (1_600, 10.1)];
     let mut encoder = sampled_encoder(encoder_table);
     let mut body = sampled_body(body_table);
     let mut yaw = sampled_yaw(yaw_table);
@@ -1013,7 +1015,7 @@ fn a_straight_rest_heading_closes_clockwise_with_a_correction_step() {
     // Landing's 19 counts per track, while the yaws are the rest heading.
     let telemetry = completed(intent.outcome());
     assert_distance_telemetry(telemetry.clone(), (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770);
-    assert_distance_yaws(telemetry, Some(10.0), Some(10.2));
+    assert_distance_yaws(telemetry, Some(10.0), Some(10.1));
 
     #[cfg(feature = "trace")]
     {
@@ -1046,17 +1048,84 @@ fn a_straight_rest_heading_closes_clockwise_with_a_correction_step() {
         assert_eq!(last.correction_effort, Some(55));
         assert_eq!(last.correction_retry, Some(0));
         assert_eq!(last.correction_stalled, Some(false));
-        assert_close(last.yaw_deg.expect("a terminal yaw"), 10.2);
-        assert_close(last.heading_error_deg.expect("a terminal heading error"), 0.2);
-        assert_close(last.remaining_deg, 0.2);
+        assert_close(last.yaw_deg.expect("a terminal yaw"), 10.1);
+        assert_close(last.heading_error_deg.expect("a terminal heading error"), 0.1);
+        assert_close(last.remaining_deg, 0.1);
         assert_eq!(last.yaw_rate_deg_per_ms, Some(0.0));
-        assert_close(last.predicted_rest_yaw_deg.expect("a Predicted Rest"), 10.2);
-        assert_close(last.correction_rest_delta_deg.expect("a rest delta"), 1.8);
+        assert_close(last.predicted_rest_yaw_deg.expect("a Predicted Rest"), 10.1);
+        assert_close(last.correction_rest_delta_deg.expect("a rest delta"), 1.9);
         assert_close(last.correction_step_target_yaw_deg.expect("a step target"), 10.0);
         assert_close(last.achieved_left_revs, 0.0999);
         assert_close(last.achieved_right_revs, 0.0999);
         assert_close(last.remaining_revs, 0.0095);
     }
+}
+
+#[test]
+fn a_straight_rest_heading_inside_the_rotation_tolerance_takes_a_step() {
+    // The reference is 10.0° and braking leaves the rest at 10.3°: a +0.3°
+    // residual that the shared rotation tolerance of 0.5° used to accept, but
+    // which is now outside the straight landing's tighter 0.2° tolerance. It
+    // therefore takes a clockwise Correction Step (55, -55) and rests at 10.1°
+    // inside tolerance.
+    let encoder_table = &[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ];
+    let body_table = &[(1_150, Body::Moving), (1_200, Body::Still)];
+    let yaw_table = &[(1_000, 10.0), (1_150, 10.3), (1_570, 10.15), (1_600, 10.1)];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut body = sampled_body(body_table);
+    let mut yaw = sampled_yaw(yaw_table);
+    let mut intent = Intent::new(straight(2.08, FORWARD, 60), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, |now| {
+        observation_yaw(now, encoder(now), body(now), yaw(now))
+    });
+
+    assert_eq!(
+        actions,
+        vec![
+            tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            tracks(15, 15),
+            wait(1_060),
+            tracks(15, 15),
+            wait(1_080),
+            tracks(15, 15),
+            wait(1_100),
+            BRAKE,
+            wait(1_150),
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
+            wait(1_350),
+            wait(1_400),
+            wait(1_450),
+            wait(1_500),
+            wait(1_550),
+            IntentAction::CorrectionStep { left: 55, right: -55 },
+            wait(1_555),
+            wait(1_560),
+            wait(1_565),
+            wait(1_570),
+            BRAKE,
+            wait(1_620),
+            wait(1_670),
+            wait(1_720),
+            wait(1_770),
+            FINISHED,
+        ]
+    );
+    assert_eq!(finished_at, 1_770);
+    assert_eq!(correction_steps(&actions), vec![(55, -55)]);
+    let telemetry = completed(intent.outcome());
+    assert_distance_telemetry(telemetry.clone(), (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770);
+    assert_distance_yaws(telemetry, Some(10.0), Some(10.1));
 }
 
 #[test]
@@ -1072,7 +1141,7 @@ fn a_straight_rest_heading_closes_counter_clockwise_with_a_correction_step() {
         (1_150, 19, 19),
     ];
     let body_table = &[(1_150, Body::Moving), (1_200, Body::Still)];
-    let yaw_table = &[(1_000, 10.0), (1_150, 8.0), (1_570, 8.6), (1_600, 9.8)];
+    let yaw_table = &[(1_000, 10.0), (1_150, 8.0), (1_570, 8.6), (1_600, 9.9)];
     let mut encoder = sampled_encoder(encoder_table);
     let mut body = sampled_body(body_table);
     let mut yaw = sampled_yaw(yaw_table);
@@ -1085,14 +1154,14 @@ fn a_straight_rest_heading_closes_counter_clockwise_with_a_correction_step() {
     assert_eq!(finished_at, 1_770);
     let telemetry = completed(intent.outcome());
     assert_distance_telemetry(telemetry.clone(), (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770);
-    assert_distance_yaws(telemetry, Some(10.0), Some(9.8));
+    assert_distance_yaws(telemetry, Some(10.0), Some(9.9));
 }
 
 #[test]
 fn a_straight_rest_heading_closes_across_the_plus_minus_180_seam() {
     // The reference is 179.0° and braking leaves the rest at −179.0° (181.0°),
     // a +2° residual across the seam. The clockwise step (55, -55) moves the yaw
-    // across the seam to 179.6° and rests at 179.2°, inside tolerance.
+    // across the seam to 179.6° and rests at 179.1°, inside tolerance.
     let encoder_table = &[
         (1_020, 0, 0),
         (1_040, 2, 2),
@@ -1102,7 +1171,7 @@ fn a_straight_rest_heading_closes_across_the_plus_minus_180_seam() {
         (1_150, 19, 19),
     ];
     let body_table = &[(1_150, Body::Moving), (1_200, Body::Still)];
-    let yaw_table = &[(1_000, 179.0), (1_150, -179.0), (1_570, 179.6), (1_600, 179.2)];
+    let yaw_table = &[(1_000, 179.0), (1_150, -179.0), (1_570, 179.6), (1_600, 179.1)];
     let mut encoder = sampled_encoder(encoder_table);
     let mut body = sampled_body(body_table);
     let mut yaw = sampled_yaw(yaw_table);
@@ -1115,7 +1184,7 @@ fn a_straight_rest_heading_closes_across_the_plus_minus_180_seam() {
     assert_eq!(finished_at, 1_770);
     let telemetry = completed(intent.outcome());
     assert_distance_telemetry(telemetry.clone(), (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770);
-    assert_distance_yaws(telemetry, Some(179.0), Some(179.2));
+    assert_distance_yaws(telemetry, Some(179.0), Some(179.1));
 }
 
 #[test]

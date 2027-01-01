@@ -1364,9 +1364,9 @@ fn a_straight_drive_holds_the_captured_heading() {
 
 #[test]
 fn heading_error_wraps_across_the_seam() {
-    // 179° → −179° is +2° off the reference, not −358°; a sustained +2°
-    // A sustained +2° across the seam winds P and the integral into the 8-unit
-    // clamp: 68 / 52, while the unmirrored seam would command the opposite sign.
+    // 179° → −179° is +2° off the reference, not −358°. A sustained +2° across
+    // the seam builds P and the integral to a +7.4 correction: 67 / 53, while
+    // the unmirrored seam would command the opposite sign.
     let mut plus = Intent::new(straight(100.0, FORWARD, 60), START_MS);
     assert_eq!(start(&mut plus, 179.0), IntentAction::SetTracks { left: 60, right: 60 });
     assert_eq!(
@@ -1375,7 +1375,7 @@ fn heading_error_wraps_across_the_seam() {
     );
     assert_eq!(
         hold_heading(&mut plus, 1_040, 80, -179.0, 999),
-        IntentAction::SetTracks { left: 68, right: 52 }
+        IntentAction::SetTracks { left: 67, right: 53 }
     );
 
     // −179° → +179° is −2°, the mirrored correction.
@@ -1390,7 +1390,7 @@ fn heading_error_wraps_across_the_seam() {
     );
     assert_eq!(
         hold_heading(&mut minus, 1_040, 80, 179.0, 999),
-        IntentAction::SetTracks { left: 52, right: 68 }
+        IntentAction::SetTracks { left: 53, right: 67 }
     );
 }
 
@@ -1526,10 +1526,11 @@ fn the_straight_heading_deadband_ignores_small_offsets_and_holds_the_integral_co
     );
 
     // A large sustained error activates the correction and builds the integral;
-    // when the filtered error then falls below the 0.1° exit threshold the P and
-    // integrator inputs are gated off but the held integral still applies, so the
-    // loop keeps the ~3 speed-unit differential (63 / 57) instead of returning to
-    // neutral. It then holds that value without a limit cycle.
+    // when the filtered error then falls below the 0.1° exit threshold the P,
+    // derivative and integrator inputs are gated off but the held integral still
+    // applies, so the loop keeps its ~1 speed-unit differential (61 / 59)
+    // instead of returning to neutral. It then holds that value without a limit
+    // cycle.
     let mut large = Intent::new(straight(100.0, FORWARD, 60), START_MS);
     assert_eq!(start(&mut large, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
     assert_eq!(
@@ -1542,12 +1543,108 @@ fn the_straight_heading_deadband_ignores_small_offsets_and_holds_the_integral_co
     );
     assert_eq!(
         hold_heading(&mut large, 1_640, 80, 0.05, 1_029),
-        IntentAction::SetTracks { left: 63, right: 57 }
+        IntentAction::SetTracks { left: 61, right: 59 }
     );
     assert_eq!(
         hold_heading(&mut large, 3_240, 80, 0.05, 1_109),
-        IntentAction::SetTracks { left: 63, right: 57 }
+        IntentAction::SetTracks { left: 61, right: 59 }
     );
+}
+
+#[test]
+fn the_straight_heading_damping_opposes_the_error_rate() {
+    // Two drives build the same +2° filtered error for 10 ticks; then the first
+    // holds 2.0° while the second returns at 0.1° per 20 ms sample. The filtered
+    // yaw rate is negative for the returning drive, so derivative damping lowers
+    // its correction: at 1 320 the holding drive commands 64 / 56 and the
+    // returning drive 62 / 58.
+    let mut holding = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    let mut returning = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    for intent in [&mut holding, &mut returning] {
+        assert_eq!(start(intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+        assert_eq!(
+            step(intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+            IntentAction::WaitUntil { deadline_ms: 1_040 }
+        );
+    }
+
+    let mut holding_action = IntentAction::Finished;
+    let mut returning_action = IntentAction::Finished;
+    for tick in 0..=14_u32 {
+        let now_ms = 1_040 + 20 * u64::from(tick);
+        let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+        let returning_yaw = if tick < 10 {
+            2.0
+        } else {
+            2.0 - 0.1 * f32::from(u8::try_from(tick - 9).unwrap_or(u8::MAX))
+        };
+        holding_action = step(&mut holding, now_ms, enc(counts, counts, now_ms), yaw(2.0, now_ms));
+        returning_action = step(
+            &mut returning,
+            now_ms,
+            enc(counts, counts, now_ms),
+            yaw(returning_yaw, now_ms),
+        );
+    }
+    assert_eq!(holding_action, IntentAction::SetTracks { left: 64, right: 56 });
+    assert_eq!(returning_action, IntentAction::SetTracks { left: 62, right: 58 });
+}
+
+#[test]
+fn the_straight_heading_damping_keeps_the_reverse_sign() {
+    // The reverse mirror of the damping example: at 1 320 the returning +2°
+    // error at −2° per 10 ticks (0.1° per 20 ms sample) has a +2.32 speed-unit
+    // correction on the negative base, so the tracks are −58 / −62.
+    let mut intent = Intent::new(straight(100.0, REVERSE, 60), START_MS);
+    assert_eq!(
+        start(&mut intent, 0.0),
+        IntentAction::SetTracks { left: -60, right: -60 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    let mut action = IntentAction::Finished;
+    for tick in 0..=14_u32 {
+        let now_ms = 1_040 + 20 * u64::from(tick);
+        let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+        let yaw_deg = if tick < 10 {
+            2.0
+        } else {
+            2.0 - 0.1 * f32::from(u8::try_from(tick - 9).unwrap_or(u8::MAX))
+        };
+        action = step(&mut intent, now_ms, enc(counts, counts, now_ms), yaw(yaw_deg, now_ms));
+    }
+    assert_eq!(action, IntentAction::SetTracks { left: -58, right: -62 });
+}
+
+#[test]
+fn duplicate_yaw_samples_do_not_advance_the_heading_loop() {
+    // A sustained +5° error saturates the correction at 8. Then 10 control ticks
+    // carry fresh encoders but a stale duplicate yaw timestamp with a -5° value.
+    // The filter, integrator, rate estimator and damping do not advance, so the
+    // commanded tracks stay 68 / 52.
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    let mut last = IntentAction::Finished;
+    for tick in 0..30_u32 {
+        let now_ms = 1_040 + 20 * u64::from(tick);
+        let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+        last = step(&mut intent, now_ms, enc(counts, counts, now_ms), yaw(5.0, now_ms));
+    }
+    assert_eq!(last, IntentAction::SetTracks { left: 68, right: 52 });
+    for tick in 30..40_u32 {
+        let now_ms = 1_040 + 20 * u64::from(tick);
+        let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+        assert_eq!(
+            step(&mut intent, now_ms, enc(counts, counts, now_ms), yaw(-5.0, 1_620)),
+            IntentAction::SetTracks { left: 68, right: 52 }
+        );
+    }
 }
 
 #[test]
@@ -1600,7 +1697,7 @@ fn the_straight_heading_integral_stops_winding_into_saturation() {
     // A sustained 5° error saturates the 8-unit clamp through the P term alone;
     // the integrator stops accumulating into the clamp instead of winding up
     // behind it. Reversing to −5° therefore releases the clamp promptly: the
-    // correction has fallen to −7.2 (53 / 67) after 40 ticks, whereas an integral
+    // correction has reached −8 (52 / 68) after 40 ticks, whereas an integral
     // wound up behind the clamp would still hold the tracks near neutral.
     assert_eq!(
         hold_heading(&mut intent, 1_040, 80, 5.0, 999),
@@ -1608,7 +1705,7 @@ fn the_straight_heading_integral_stops_winding_into_saturation() {
     );
     assert_eq!(
         hold_heading(&mut intent, 2_640, 40, -5.0, 1_079),
-        IntentAction::SetTracks { left: 53, right: 67 }
+        IntentAction::SetTracks { left: 52, right: 68 }
     );
 }
 

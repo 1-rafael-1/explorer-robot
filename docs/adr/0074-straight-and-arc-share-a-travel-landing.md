@@ -12,7 +12,8 @@ stays a separate shared **Fine Correction** extracted from Rotate Exact.
 
 **Status:** accepted; amended 2027-01-01 (straight rest heading landing); amended 2027-01-01
 (straight in-flight heading loop quieted); amended 2027-01-01 (straight in-flight heading loop
-integral action).
+integral action); amended 2027-01-01 (straight heading damping and per-handoff landing
+tolerance).
 
 **Considered Options**
 
@@ -141,3 +142,28 @@ filter, correction rate limit, speed-scaled clamp, **approach floor** clamp, rev
 no-yaw open-loop behaviour, **continuous drive**'s raw proportional law, the arc curve law, the
 straight rest heading landing and the trace's raw yaw and heading error are unchanged. Constants
 remain provisional capture-tuned values, and there is no wire, Bridge or Remote change.
+
+---
+
+**Amendment (2027-01-01, straight heading damping and per-handoff landing tolerance).** The
+recalibrated hardwood capture after the integral amendment showed the straight target-drive
+heading loop still underdamped: the 250 ms error filter, rate limit and integral action produced
+an in-flight heading error of about ±0.6° SD (range −1.8…+1.0°) with a ±3 % differential
+oscillation. The straight in-flight heading correction now adds derivative damping on the existing
+filtered yaw-rate estimator (degrees per millisecond; its sign is the heading error's rate of
+change) and halves the integral gain (`KI = 1`, `KP = 2`, `KD = 0.5` speed units per degree-second,
+provisional). The derivative is gated by the same hysteresis deadband as the proportional and
+integral error inputs, the estimator ignores stale, duplicate and gapped samples so the damping
+does not advance on missing samples, and anti-windup accounts for the combined proportional,
+integral and derivative command. The proportional term, 250 ms filter, rate limit, deadband-held
+integral, correction clamp, **approach floor** clamp, reverse sign, no-yaw open-loop behaviour,
+trace's raw yaw and heading error and **continuous drive**'s raw proportional law are unchanged.
+
+Separately, the shared **Fine Correction** convergence tolerance is now supplied by each owning
+phase's handoff rather than being a shared constant. **Rotate Exact** passes the existing 0.5°
+tolerance, while the straight rest heading landing passes a tighter provisional 0.2° tolerance
+(`150 cm × sin(0.2°) ≈ 0.52 cm` of cross-track budget at the 150 cm leg), so a leg cannot hand the
+next leg a reference rotated by up to 0.5° (the forward leg had ended at +0.407°, rotating the
+reverse reference by about 1 cm of cross-track). Convergence, completion and iteration entry use
+the handoff tolerance; the shared Correction Step logic, fault labels, Procedure identity and wire
+are unchanged.

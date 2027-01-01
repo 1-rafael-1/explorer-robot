@@ -499,6 +499,7 @@ impl RotationState {
             target_yaw_deg,
             yaw_deg,
             direction: self.frame.direction(),
+            tolerance_deg: TOLERANCE_DEG,
             times: HandoffTimes {
                 sample_ms: sample.timestamp_ms,
                 started_at_ms: self.started_at_ms,
