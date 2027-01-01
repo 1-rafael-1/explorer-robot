@@ -32,9 +32,11 @@
 //!
 //! Straight drives capture a heading reference on the first yaw sample and hold
 //! it with a proportional heading correction, clamped by the current ramp speed.
-//! On a target straight drive the heading error is low-pass filtered, the
-//! correction change is rate-limited and a small hysteresis deadband keeps an
-//! offset under the cross-track budget; the raw yaw and heading error stay in
+//! On a target straight drive the heading error is low-pass filtered, a
+//! proportional-integral correction with anti-windup carries the steady
+//! left/right differential at zero standing error, the correction change is
+//! rate-limited and a small hysteresis deadband gates the error input while the
+//! held integral correction still applies; the raw yaw and heading error stay in
 //! the trace. A continuous drive keeps the raw proportional law. Without a
 //! fresh yaw sample the drive keeps running open-loop on the encoders; there is
 //! no IMU-loss fault. The drive ramps down, hands off short, brakes and lands
@@ -82,6 +84,19 @@ const CURVE_YAW_KP: f32 = 0.5;
 const CURVE_YAW_MAX_CORRECTION: f32 = 0.25;
 /// Proportional gain for IMU heading correction on straight drives.
 const STRAIGHT_IMU_KP: f32 = 2.0;
+/// Integral gain for the quieted straight target-drive heading correction, in
+/// speed units per degree-second.
+///
+/// Provisional: capture-tuned from the straight untethered captures. The
+/// hardwood capture showed a sustained ~1° standing heading error holding a
+/// ~4-5 % left/right differential (about 3-4 speed units at speed 80) needed to
+/// counter a real drivetrain/traction asymmetry; a proportional-only loop
+/// cannot null that offset. With `KP = 2` the integral time constant is
+/// `KP / KI = 1 s`: a sustained 1° initial offset builds about 2 speed units per
+/// second (about 4 units in 2 s) while the proportional term decays, so the
+/// standing error should settle inside the 0.2°/0.1° deadband in roughly 2-3 s
+/// and leave the rest of the ~7 s 150 cm leg to hold zero error.
+const STRAIGHT_IMU_KI: f32 = 2.0;
 /// Maximum absolute heading correction (speed units) before scaling.
 const STRAIGHT_IMU_MAX_CORRECTION: f32 = 8.0;
 /// Correction clamp scales with current ramp speed: `min(MAX, speed * SCALE)`.
@@ -105,16 +120,19 @@ const STRAIGHT_IMU_HEADING_FILTER_TAU_MS: f32 = 250.0;
 const STRAIGHT_IMU_CORRECTION_RATE_PER_100MS: f32 = 2.0;
 /// Straight heading-error deadband entry threshold (degrees).
 ///
-/// Provisional: capture-tuned. Below this filtered error the correction stays
-/// off; a resting error at the threshold offsets a 150 cm straight by
-/// `150 cm × sin(0.2°) ≈ 0.52 cm`, inside the < 1 cm cross-track budget.
+/// Provisional: capture-tuned. Below this filtered error the error input to the
+/// proportional term and the integrator is held off (while the integral's held
+/// correction still applies); a resting error at the threshold offsets a 150 cm
+/// straight by `150 cm × sin(0.2°) ≈ 0.52 cm`, inside the < 1 cm cross-track
+/// budget.
 const STRAIGHT_IMU_DEADBAND_ENTER_DEG: f32 = 0.2;
 /// Straight heading-error deadband exit threshold (degrees).
 ///
 /// Provisional: capture-tuned hysteresis partner of
 /// [`STRAIGHT_IMU_DEADBAND_ENTER_DEG`]. Once correcting, the loop keeps
-/// correcting until the filtered error falls below this, so a corrected drive
-/// rests within `150 cm × sin(0.1°) ≈ 0.26 cm` of its heading reference.
+/// feeding the error to P and the integrator until the filtered error falls
+/// below this (while a held integral correction still applies), so a corrected
+/// drive rests within `150 cm × sin(0.1°) ≈ 0.26 cm` of its heading reference.
 const STRAIGHT_IMU_DEADBAND_EXIT_DEG: f32 = 0.1;
 /// Stall timeout during distance driving (milliseconds).
 const STALL_TIMEOUT_MS: u64 = 1500;
@@ -272,6 +290,9 @@ pub struct DistanceState {
     /// Filtered heading error for the quieted straight target-drive correction
     /// (degrees).
     straight_heading_filtered_error_deg: f32,
+    /// Accumulated integral correction for the quieted straight target-drive
+    /// heading loop (speed units), clamped to the correction clamp.
+    straight_heading_integral: f32,
     /// Yaw sample timestamp last folded into the straight heading filter (ms).
     straight_heading_filter_sample_ms: u64,
     /// Whether the straight heading deadband hysteresis is currently active.
@@ -410,6 +431,7 @@ impl DistanceState {
             curve_accumulated_yaw_deg: 0.0,
             reference_yaw: None,
             straight_heading_filtered_error_deg: 0.0,
+            straight_heading_integral: 0.0,
             straight_heading_filter_sample_ms: 0,
             straight_heading_correction_active: false,
             straight_heading_correction: 0.0,
@@ -564,9 +586,11 @@ impl DistanceState {
     }
 
     /// Reset the quieted straight heading correction when the reference is
-    /// captured: the filter starts at zero error and the correction at zero.
+    /// captured: the filter starts at zero error, the integral at zero
+    /// correction and the commanded correction at zero.
     const fn reset_straight_heading_correction(&mut self, timestamp_ms: u64) {
         self.straight_heading_filtered_error_deg = 0.0;
+        self.straight_heading_integral = 0.0;
         self.straight_heading_filter_sample_ms = timestamp_ms;
         self.straight_heading_correction_active = false;
         self.straight_heading_correction = 0.0;
@@ -826,10 +850,16 @@ impl DistanceState {
     /// tick, in speed units.
     ///
     /// The heading error passes through a one-pole low-pass advanced only by a
-    /// fresh yaw sample's timestamp, then a small hysteresis deadband, then the
-    /// unchanged proportional law and clamp. The commanded correction itself is
-    /// rate-limited so it cannot step. The trace keeps the raw heading error and
-    /// yaw; only this control correction is filtered.
+    /// fresh yaw sample's timestamp, then a small hysteresis deadband that gates
+    /// the error input to both the proportional term and the integrator update.
+    /// The integrator accumulates the gated filtered error over fresh-sample
+    /// time, is clamped to the correction clamp and stops integrating further
+    /// into saturation, so it carries the steady left/right differential at near
+    /// zero error. Its held value still applies while the deadband is closed, so
+    /// the loop does not zero the correction and cannot limit-cycle around the
+    /// threshold. The combined proportional-integral target is clamped and the
+    /// commanded correction is rate-limited so it cannot step. The trace keeps
+    /// the raw heading error and yaw; only this control correction is filtered.
     #[allow(clippy::cast_precision_loss)]
     fn quieted_straight_heading_correction(
         &mut self,
@@ -838,10 +868,13 @@ impl DistanceState {
         max_correction: f32,
         now_ms: u64,
     ) -> f32 {
-        // Missing and duplicate samples do not advance the filter.
+        // Missing and duplicate samples do not advance the filter or the
+        // integrator's clock.
+        let mut dt_ms = 0.0_f32;
         if sample.timestamp_ms > self.straight_heading_filter_sample_ms {
-            let dt_ms = sample.timestamp_ms - self.straight_heading_filter_sample_ms;
-            let alpha = 1.0 - expf(-(dt_ms as f32) / STRAIGHT_IMU_HEADING_FILTER_TAU_MS);
+            let elapsed_sample_ms = sample.timestamp_ms - self.straight_heading_filter_sample_ms;
+            dt_ms = elapsed_sample_ms as f32;
+            let alpha = 1.0 - expf(-dt_ms / STRAIGHT_IMU_HEADING_FILTER_TAU_MS);
             self.straight_heading_filtered_error_deg +=
                 alpha * (heading_error - self.straight_heading_filtered_error_deg);
             self.straight_heading_filter_sample_ms = sample.timestamp_ms;
@@ -861,7 +894,23 @@ impl DistanceState {
             0.0
         };
 
-        let target = (STRAIGHT_IMU_KP * gated_error).clamp(-max_correction, max_correction);
+        // Integrate only while the deadband passes the error, and stop
+        // integrating further once the unclamped correction is saturated in the
+        // direction the error would push it. The clamp bounds the held value
+        // even if the speed-scaled clamp shrinks during ramp-down.
+        if gated_error != 0.0 && dt_ms > 0.0 {
+            let step = STRAIGHT_IMU_KI * gated_error * dt_ms / 1000.0;
+            let unclamped = STRAIGHT_IMU_KP * gated_error + self.straight_heading_integral;
+            let into_positive = unclamped >= max_correction && step > 0.0;
+            let into_negative = unclamped <= -max_correction && step < 0.0;
+            if !into_positive && !into_negative {
+                self.straight_heading_integral += step;
+            }
+        }
+        self.straight_heading_integral = self.straight_heading_integral.clamp(-max_correction, max_correction);
+
+        let target =
+            (STRAIGHT_IMU_KP * gated_error + self.straight_heading_integral).clamp(-max_correction, max_correction);
         let elapsed_ms = now_ms.saturating_sub(self.straight_heading_correction_ms);
         let max_step = STRAIGHT_IMU_CORRECTION_RATE_PER_100MS * (elapsed_ms as f32) / 100.0;
         let change = (target - self.straight_heading_correction).clamp(-max_step, max_step);

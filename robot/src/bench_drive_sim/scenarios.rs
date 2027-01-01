@@ -257,8 +257,24 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: distance_heading_deadband_small_offset,
     },
     Scenario {
-        name: "distance_heading_deadband_release",
-        run: distance_heading_deadband_release,
+        name: "distance_heading_deadband_hold",
+        run: distance_heading_deadband_hold,
+    },
+    Scenario {
+        name: "distance_heading_integral_bias",
+        run: distance_heading_integral_bias,
+    },
+    Scenario {
+        name: "distance_heading_anti_windup",
+        run: distance_heading_anti_windup,
+    },
+    Scenario {
+        name: "distance_heading_integral_reset",
+        run: distance_heading_integral_reset,
+    },
+    Scenario {
+        name: "distance_heading_reverse_sign",
+        run: distance_heading_reverse_sign,
     },
     Scenario {
         name: "distance_heading_approach_floor",
@@ -2669,8 +2685,10 @@ fn distance_heading_deadband_small_offset() -> Result<(), &'static str> {
     Ok(())
 }
 
-/// After a large error activates the correction, a small error releases it.
-fn distance_heading_deadband_release() -> Result<(), &'static str> {
+/// After a large error builds the integral, a small error inside the deadband
+/// gates the error inputs but holds the integral correction instead of zeroing
+/// it.
+fn distance_heading_deadband_hold() -> Result<(), &'static str> {
     let params = straight(100.0, DRIVE_FORWARD, 60)?;
     let run = run_drive_sim_limited(params, START_MS, Some(222), |now| {
         let encoder = match now {
@@ -2696,8 +2714,172 @@ fn distance_heading_deadband_release() -> Result<(), &'static str> {
     if !run.track_commands.contains(&(68, 52)) {
         return Err("large error did not activate the correction");
     }
-    if run.last_two[1] != Some(set_tracks(60, 60)) {
-        return Err("small error did not release the correction");
+    if run.last_two[1] != Some(set_tracks(63, 57)) {
+        return Err("small error did not hold the integral correction");
+    }
+    Ok(())
+}
+
+/// A sustained drivetrain bias converges to near-zero standing heading error
+/// while the integral holds a non-zero steady left/right differential.
+fn distance_heading_integral_bias() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let mut intent = Intent::new(params, START_MS);
+    let start_observation = Observation {
+        now_ms: START_MS,
+        encoder: None,
+        yaw: Some(sample(START_MS, 0.0)),
+        body_motion: None,
+    };
+    let first = intent.step(&start_observation).action;
+    if first != set_tracks(60, 60) {
+        return Err("unexpected start action");
+    }
+
+    // Heading plant: +1°/s of drivetrain bias, countered by 0.25°/s per unit of
+    // left/right differential. A P-only loop would hold a 1° standing error for
+    // the 4-unit differential; the integral carries it at near-zero error.
+    let mut error_deg = 0.0_f32;
+    let mut peak_error_deg = 0.0_f32;
+    let mut counts = 0_u16;
+    let mut tracks = (60_i8, 60_i8);
+    let mut last = first;
+    for tick in 0..350_u32 {
+        let now_ms = 1_020 + 20 * u64::from(tick);
+        error_deg += 0.02 * (1.0 - 0.25 * f32::from(tracks.0 - tracks.1));
+        if error_deg.abs() > peak_error_deg {
+            peak_error_deg = error_deg.abs();
+        }
+        counts = counts.wrapping_add(1);
+        let observation = Observation {
+            now_ms,
+            encoder: encoder(counts, counts, now_ms),
+            yaw: Some(sample(now_ms, error_deg)),
+            body_motion: None,
+        };
+        last = intent.step(&observation).action;
+        if let IntentAction::SetTracks { left, right } = last {
+            tracks = (left, right);
+        }
+    }
+
+    if peak_error_deg <= 0.4 {
+        return Err("bias did not drift the heading");
+    }
+    if error_deg.abs() >= 0.2 {
+        return Err("standing heading error did not decay");
+    }
+    if last != set_tracks(62, 58) {
+        return Err("non-zero steady correction missing");
+    }
+    Ok(())
+}
+
+/// Anti-windup stops the integrator accumulating behind the saturated clamp,
+/// so reversing a large error releases the clamp promptly.
+fn distance_heading_anti_windup() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(242), |now| {
+        let encoder = match now {
+            1_020 => encoder(500, 500, now),
+            now if now >= 1_040 => {
+                let tick = (now - 1_040) / 20;
+                let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+                encoder(counts, counts, now)
+            }
+            _ => None,
+        };
+        let yaw_deg = if now < 1_040 {
+            0.0
+        } else if now < 2_640 {
+            5.0
+        } else {
+            -5.0
+        };
+        (encoder, Some(sample(now, yaw_deg)))
+    })?;
+
+    expect_prefix(
+        &run,
+        &[
+            set_tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(61, 59),
+            wait(1_060),
+        ],
+    )?;
+    if run.last_two[1] != Some(set_tracks(53, 67)) {
+        return Err("anti-windup did not release the clamp on reversal");
+    }
+    Ok(())
+}
+
+/// A late heading-reference capture resets the filter, integral and correction,
+/// so the loop starts clean and only then responds at the rate limit.
+fn distance_heading_integral_reset() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(13), |now| {
+        let encoder = match now {
+            0..1_070 => None,
+            1_070 => encoder(500, 500, now),
+            _ => {
+                let tick = (now - 1_090) / 20;
+                let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+                encoder(counts, counts, now)
+            }
+        };
+        let yaw = if now < 1_070 {
+            None
+        } else if now < 1_110 {
+            Some(sample(now, 5.0))
+        } else {
+            Some(sample(now, 10.0))
+        };
+        (encoder, yaw)
+    })?;
+
+    expect_actions(
+        &run,
+        &[
+            wait(1_010),
+            wait(1_020),
+            wait(1_030),
+            wait(1_040),
+            wait(1_050),
+            set_tracks(60, 60),
+            wait(1_070),
+            wait(1_090),
+            set_tracks(60, 60),
+            wait(1_110),
+            set_tracks(60, 60),
+            wait(1_130),
+            set_tracks(61, 59),
+        ],
+    )
+}
+
+/// The reverse drive keeps the integral correction sign: a +5° error builds a
+/// positive correction on the negative base, −52 / −68 at the clamp.
+fn distance_heading_reverse_sign() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_REVERSE, 60)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(162), |now| {
+        let encoder = match now {
+            1_020 => encoder(500, 500, now),
+            now if now >= 1_040 => {
+                let tick = (now - 1_040) / 20;
+                let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+                encoder(counts, counts, now)
+            }
+            _ => None,
+        };
+        let yaw_deg = if now >= 1_040 { 5.0 } else { 0.0 };
+        (encoder, Some(sample(now, yaw_deg)))
+    })?;
+
+    expect_prefix(&run, &[set_tracks(-60, -60), wait(1_020)])?;
+    if run.last_two[1] != Some(set_tracks(-52, -68)) {
+        return Err("reverse heading correction did not keep the sign");
     }
     Ok(())
 }

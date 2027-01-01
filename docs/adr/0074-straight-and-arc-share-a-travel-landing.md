@@ -11,7 +11,8 @@ and cross-checked by IMU body motion, then travel **Correction Steps**. The fina
 stays a separate shared **Fine Correction** extracted from Rotate Exact.
 
 **Status:** accepted; amended 2027-01-01 (straight rest heading landing); amended 2027-01-01
-(straight in-flight heading loop quieted).
+(straight in-flight heading loop quieted); amended 2027-01-01 (straight in-flight heading loop
+integral action).
 
 **Considered Options**
 
@@ -122,3 +123,21 @@ and biased straight and reverse travel. The trace keeps the raw heading error an
 control correction is filtered. **Continuous drive** keeps its unchanged raw proportional
 heading law. The **Travel Landing**, the **approach floor** clamp and the straight rest
 heading landing are unchanged, and there is no wire, Bridge or Remote change.
+
+---
+
+**Amendment (2027-01-01, straight in-flight heading loop integral action).** The straight
+**target-drive** in-flight heading correction is now proportional-integral on the filtered heading
+error, matching the integral rationale of the arc heading loop in ADR-0073: the hardwood capture
+after the quieting amendment still showed a sustained ~1° standing error in both legs holding a
+~4–5 % left/right differential needed to counter a real drivetrain/traction asymmetry, and that
+~1° over 150 cm is ≈2.6 cm of cross-track drift. The integral term (speed units) accumulates the
+gated filtered error over fresh-sample time and carries the steady differential at near-zero
+error; it is clamped to the correction clamp and stops integrating into saturation, and resets
+when the heading reference is captured. The hysteresis deadband now gates the error input to both
+the proportional term and the integrator update while the integral's held correction still
+applies, so it neither zeroes the held differential nor creates a limit cycle. The low-pass
+filter, correction rate limit, speed-scaled clamp, **approach floor** clamp, reverse sign and
+no-yaw open-loop behaviour, **continuous drive**'s raw proportional law, the arc curve law, the
+straight rest heading landing and the trace's raw yaw and heading error are unchanged. Constants
+remain provisional capture-tuned values, and there is no wire, Bridge or Remote change.
