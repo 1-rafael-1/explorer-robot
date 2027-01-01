@@ -6,13 +6,15 @@
 //!
 //! 1. Load calibration from flash (if available)
 //! 2. Wait five seconds
-//! 3. Drive forward 150 cm at speed 80, brake, Braked Rest 500 ms
-//! 4. Drive in reverse 150 cm at speed 80, brake, Braked Rest 500 ms, coast
+//! 3. Drive forward 150 cm at speed 80; the drive lands at Braked Rest
+//! 4. Drive in reverse 150 cm at speed 80; the drive lands at Braked Rest, coast
 //!
 //! Each direction is its own queue, so the running screen's phase and progress
 //! follow the test and each leg's completion telemetry is reported
-//! independently. The braked rest is a separate queue, so the operator's Stop
-//! cancels the countdown, a leg or a braked rest without raising a completion event.
+//! independently. The straight Drive Distance owns its stop through the shared
+//! Travel Landing and completes at Braked Rest, so the test runs no separate
+//! brake and rest step. The operator's Stop cancels the countdown, a leg or the
+//! final coast without raising a completion event.
 //!
 //! The panel-only live readout names the current phase and progress. On success
 //! the task maps both legs' completion telemetry into the neutral
@@ -27,7 +29,7 @@ use defmt::{error, info, warn};
 use embassy_executor::Spawner;
 use touch_ui::{StraightDriveLegResult, StraightDrivePhase, StraightDriveReadout, StraightDriveSummary};
 
-use super::{build_braked_rest, status_label, submit};
+use super::{status_label, submit};
 use crate::{
     system::{
         event::{Events, raise_event},
@@ -56,16 +58,13 @@ const LEG_SPEED: u8 = 80;
 /// Countdown before the first leg, in milliseconds.
 const COUNTDOWN_MS: u64 = 5_000;
 
-/// Braked rest time after a brake, in milliseconds.
-const BRAKED_REST_MS: u64 = 500;
-
 /// How the Straight Drive run ended.
 enum StraightDriveOutcome {
-    /// Both legs and their braked rests ran, and the final coast was sent.
+    /// Both legs ran and the final coast was sent.
     Complete(StraightDriveSummary),
-    /// The operator stopped during the countdown, a leg or a braked rest.
+    /// The operator stopped during the countdown, a leg or the final coast.
     Stopped,
-    /// A leg or braked rest failed with the reason to show the operator.
+    /// A leg failed with the reason to show the operator.
     Failed(&'static str),
 }
 
@@ -134,25 +133,11 @@ async fn run_straight_drive_test(claim: &Claim) -> StraightDriveOutcome {
         return StraightDriveOutcome::Stopped;
     }
 
-    let forward = match run_leg(
-        claim,
-        DriveDirection::Forward,
-        StraightDrivePhase::Forward,
-        StraightDrivePhase::BrakedRestForward,
-    )
-    .await
-    {
+    let forward = match run_leg(claim, DriveDirection::Forward, StraightDrivePhase::Forward).await {
         Ok(leg) => leg,
         Err(outcome) => return outcome,
     };
-    let reverse = match run_leg(
-        claim,
-        DriveDirection::Reverse,
-        StraightDrivePhase::Reverse,
-        StraightDrivePhase::BrakedRestReverse,
-    )
-    .await
-    {
+    let reverse = match run_leg(claim, DriveDirection::Reverse, StraightDrivePhase::Reverse).await {
         Ok(leg) => leg,
         Err(outcome) => return outcome,
     };
@@ -161,6 +146,9 @@ async fn run_straight_drive_test(claim: &Claim) -> StraightDriveOutcome {
         .with_reverse(reverse);
 
     enter_phase(claim, StraightDrivePhase::Coast).await;
+    if claim.is_stop_requested() {
+        return StraightDriveOutcome::Stopped;
+    }
     send_drive_command(DriveCommand::Drive(DriveAction::Coast)).await;
     if claim.is_stop_requested() {
         return StraightDriveOutcome::Stopped;
@@ -168,16 +156,16 @@ async fn run_straight_drive_test(claim: &Claim) -> StraightDriveOutcome {
     StraightDriveOutcome::Complete(summary)
 }
 
-/// Run one direction's leg and its brake/braked-rest queue.
+/// Run one direction's leg.
 ///
-/// Each leg is its own queue so its completion carries that leg's telemetry; the
-/// braked rest is a separate queue so Stop can cancel it. A failed or cancelled
-/// completion returns the matching outcome instead of running the braked rest.
+/// The leg is its own queue so its completion carries that leg's telemetry. The
+/// straight Drive Distance owns its stop through the shared Travel Landing and
+/// completes at Braked Rest; a failed or cancelled completion returns the
+/// matching outcome.
 async fn run_leg(
     claim: &Claim,
     direction: DriveDirection,
     leg_phase: StraightDrivePhase,
-    rest_phase: StraightDrivePhase,
 ) -> Result<StraightDriveLegResult, StraightDriveOutcome> {
     if claim.is_stop_requested() {
         return Err(StraightDriveOutcome::Stopped);
@@ -190,20 +178,6 @@ async fn run_leg(
     };
     let leg = report_leg(direction, &completion);
     match completion.status {
-        CompletionStatus::Success => {}
-        CompletionStatus::Cancelled => return Err(StraightDriveOutcome::Stopped),
-        CompletionStatus::Failed(reason) => return Err(StraightDriveOutcome::Failed(reason)),
-    }
-    if claim.is_stop_requested() {
-        return Err(StraightDriveOutcome::Stopped);
-    }
-
-    enter_phase(claim, rest_phase).await;
-    let braked_rest = match submit(build_braked_rest(BRAKED_REST_MS)).await {
-        Ok(completion) => completion,
-        Err(reason) => return Err(StraightDriveOutcome::Failed(reason)),
-    };
-    match braked_rest.status {
         CompletionStatus::Success => {}
         CompletionStatus::Cancelled => return Err(StraightDriveOutcome::Stopped),
         CompletionStatus::Failed(reason) => return Err(StraightDriveOutcome::Failed(reason)),

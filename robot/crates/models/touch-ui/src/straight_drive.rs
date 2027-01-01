@@ -15,8 +15,9 @@
 //! # Live readout
 //!
 //! [`StraightDriveReadout`] carries the current [`StraightDrivePhase`], which
-//! names the countdown, either leg, its braked rest and the final coast, and its
-//! progress percentage. The running screen draws the same phase and percent in
+//! names the countdown, either leg and the final coast, and its progress
+//! percentage. Each leg ends at the drive's own Braked Rest, so there is no
+//! separate brake phase. The running screen draws the same phase and percent in
 //! the Activity state and its progress bar.
 //!
 //! # Result Report
@@ -51,14 +52,10 @@ pub const REPORT_ROWS: usize = 11;
 pub enum StraightDrivePhase {
     /// The five-second countdown before the first leg.
     Countdown,
-    /// The forward 150 cm leg.
+    /// The forward 150 cm leg, including its drive-owned Braked Rest landing.
     Forward,
-    /// The brake and braked rest after the forward leg.
-    BrakedRestForward,
-    /// The reverse 150 cm leg.
+    /// The reverse 150 cm leg, including its drive-owned Braked Rest landing.
     Reverse,
-    /// The brake and braked rest after the reverse leg.
-    BrakedRestReverse,
     /// The final coast that leaves the robot freewheel.
     Coast,
 }
@@ -70,9 +67,7 @@ impl StraightDrivePhase {
         match self {
             Self::Countdown => "Countdown",
             Self::Forward => "Forward 150 cm",
-            Self::BrakedRestForward => "Braked rest after forward",
             Self::Reverse => "Reverse 150 cm",
-            Self::BrakedRestReverse => "Braked rest after reverse",
             Self::Coast => "Coasting",
         }
     }
@@ -83,9 +78,7 @@ impl StraightDrivePhase {
         match self {
             Self::Countdown => 0,
             Self::Forward => 20,
-            Self::BrakedRestForward => 40,
             Self::Reverse => 60,
-            Self::BrakedRestReverse => 80,
             Self::Coast => 100,
         }
     }

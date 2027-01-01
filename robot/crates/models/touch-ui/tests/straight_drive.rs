@@ -229,7 +229,8 @@ fn straight_drive_heading_errors_wrap_across_the_boundary() {
 }
 
 /// Test that the live running readout names the current leg/phase and its
-/// progress, and shows placeholders before the run starts.
+/// progress, and shows placeholders before the run starts. The leg ends at the
+/// drive's own Braked Rest, so no separate brake phase is presented.
 #[test]
 fn a_straight_drive_live_readout_shows_the_current_phase_and_progress() {
     assert_eq!(LIVE_ROWS, 2);
@@ -240,9 +241,7 @@ fn a_straight_drive_live_readout_shows_the_current_phase_and_progress() {
     for (phase, label, progress) in [
         (StraightDrivePhase::Countdown, "Countdown", 0),
         (StraightDrivePhase::Forward, "Forward 150 cm", 20),
-        (StraightDrivePhase::BrakedRestForward, "Braked rest after forward", 40),
         (StraightDrivePhase::Reverse, "Reverse 150 cm", 60),
-        (StraightDrivePhase::BrakedRestReverse, "Braked rest after reverse", 80),
         (StraightDrivePhase::Coast, "Coasting", 100),
     ] {
         let readout = StraightDriveReadout::with_phase(phase);
@@ -250,6 +249,10 @@ fn a_straight_drive_live_readout_shows_the_current_phase_and_progress() {
         assert_eq!(readout.row(1).as_str(), format!("Progress  {progress}%"));
         assert_eq!(phase.label(), label);
         assert_eq!(phase.progress_percent(), progress);
+        assert!(
+            !phase.label().to_ascii_lowercase().contains("brak"),
+            "retired brake phase label: {label}"
+        );
     }
 }
 
