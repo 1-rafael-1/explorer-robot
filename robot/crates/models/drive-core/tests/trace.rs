@@ -14,6 +14,7 @@ const fn observation(now_ms: u64, yaw: Option<YawSample>) -> Observation {
         now_ms,
         encoder: None,
         yaw,
+        body_motion: None,
     }
 }
 
@@ -81,7 +82,12 @@ fn straight_intent(start_ms: u64) -> Intent {
 
 /// An observation carrying an optional encoder and yaw sample.
 const fn distance_observation(now_ms: u64, encoder: Option<EncoderSample>, yaw: Option<YawSample>) -> Observation {
-    Observation { now_ms, encoder, yaw }
+    Observation {
+        now_ms,
+        encoder,
+        yaw,
+        body_motion: None,
+    }
 }
 
 #[test]

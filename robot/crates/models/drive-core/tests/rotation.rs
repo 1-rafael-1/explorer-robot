@@ -38,12 +38,18 @@ const fn observation(now_ms: u64, yaw: Option<YawSample>) -> Observation {
         now_ms,
         encoder: None,
         yaw,
+        body_motion: None,
     }
 }
 
 /// An observation carrying encoder and yaw samples.
 const fn observation_with_encoder(now_ms: u64, encoder: Option<EncoderSample>, yaw: Option<YawSample>) -> Observation {
-    Observation { now_ms, encoder, yaw }
+    Observation {
+        now_ms,
+        encoder,
+        yaw,
+        body_motion: None,
+    }
 }
 
 /// A yaw sample stamped at `timestamp_ms`.

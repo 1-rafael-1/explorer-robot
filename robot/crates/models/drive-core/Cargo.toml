@@ -45,6 +45,10 @@ name = "brake_coast"
 required-features = ["std"]
 
 [[test]]
+name = "body_motion"
+required-features = ["std"]
+
+[[test]]
 name = "correction"
 required-features = ["std"]
 

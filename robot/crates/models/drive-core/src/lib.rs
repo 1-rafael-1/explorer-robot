@@ -21,6 +21,7 @@
 #![no_std]
 #![warn(missing_docs)]
 
+mod body_motion;
 mod brake_coast;
 mod correction;
 mod distance;
@@ -33,6 +34,7 @@ mod yaw_rate;
 
 // ── Drive vocabulary ──────────────────────────────────────────────────────────
 
+pub use body_motion::BodyMotion;
 /// The resolved directional encoder scales a distance drive consumes.
 ///
 /// The adapter resolves the pair before constructing the intent, and the model
@@ -165,9 +167,9 @@ pub enum CompletionTelemetry {
 
 /// One model observation: the adapter's clock and the latest sensor samples.
 ///
-/// The adapter maps the encoder task's measurement and the IMU's yaw into this
-/// type; the model does not depend on the sensor task types. Either sample is
-/// absent until its sensor has produced one.
+/// The adapter maps the encoder task's measurement, the IMU's yaw and the IMU's
+/// raw body-motion readings into this type; the model does not depend on the
+/// sensor task types. Every sample is absent until its sensor has produced one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Observation {
     /// Monotonic time for this observation, in milliseconds.
@@ -176,6 +178,8 @@ pub struct Observation {
     pub encoder: Option<EncoderSample>,
     /// Latest yaw sample, if the IMU has produced one.
     pub yaw: Option<YawSample>,
+    /// Latest raw body-motion sample, if the IMU has produced one.
+    pub body_motion: Option<BodyMotionSample>,
 }
 
 /// The absolute counts of both encoder tracks at one instant.
@@ -194,6 +198,25 @@ pub struct EncoderSample {
 pub struct YawSample {
     /// Yaw angle in degrees.
     pub yaw_deg: f32,
+    /// The sample's timestamp, in milliseconds.
+    pub timestamp_ms: u64,
+}
+
+/// One raw body-motion sample from the IMU, before gravity compensation.
+///
+/// The accelerometer has no calibrated form, so both vectors are the raw
+/// readings in the sensor frame. The DMP roll and pitch supply the attitude for
+/// the gravity reference ([`BodyMotion`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyMotionSample {
+    /// Raw accelerometer reading in g, as `[x, y, z]` in the sensor frame.
+    pub accel_g: [f32; 3],
+    /// Raw gyroscope reading in degrees per second, as `[x, y, z]`.
+    pub gyro_dps: [f32; 3],
+    /// DMP roll angle at the sample, in degrees, for gravity compensation.
+    pub roll_deg: f32,
+    /// DMP pitch angle at the sample, in degrees, for gravity compensation.
+    pub pitch_deg: f32,
     /// The sample's timestamp, in milliseconds.
     pub timestamp_ms: u64,
 }

@@ -49,6 +49,7 @@ const fn observation(now_ms: u64, encoder: Option<EncoderSample>) -> Observation
         now_ms,
         encoder,
         yaw: None,
+        body_motion: None,
     }
 }
 

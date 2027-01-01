@@ -93,6 +93,7 @@ pub(super) async fn init(
         now_ms: started_at_ms,
         encoder: None,
         yaw: None,
+        body_motion: None,
     });
     if first.action == IntentAction::Finished {
         finish_without_controller(&model, completion_requested).await;
@@ -194,8 +195,14 @@ async fn build_observation() -> Observation {
         yaw_deg: measurement.orientation.yaw,
         timestamp_ms: measurement.timestamp_ms,
     });
+    let body_motion = feedback::get_latest_body_motion_sample().await;
 
-    Observation { now_ms, encoder, yaw }
+    Observation {
+        now_ms,
+        encoder,
+        yaw,
+        body_motion,
+    }
 }
 
 /// Drain the IMU feedback channel and return its newest sample.

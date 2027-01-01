@@ -39,6 +39,7 @@ const fn observation(now_ms: u64, yaw: Option<YawSample>) -> Observation {
         now_ms,
         encoder: None,
         yaw,
+        body_motion: None,
     }
 }
 

@@ -20,9 +20,13 @@
 //! needed; items used only within the drive task remain reachable only through
 //! the private module path.
 
+use drive_core::BodyMotionSample;
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, mutex::Mutex};
 
-use crate::task::sensors::{encoders::EncoderMeasurement, imu::ImuMeasurement};
+use crate::task::sensors::{
+    encoders::EncoderMeasurement,
+    imu::{self, ImuMeasurement, ImuReadings},
+};
 
 // ── Static channels ───────────────────────────────────────────────────────────
 
@@ -97,4 +101,31 @@ pub async fn get_latest_encoder_measurement() -> Option<EncoderMeasurement> {
 pub async fn clear_encoder_measurement() {
     let mut latest = LATEST_ENCODER_MEASUREMENT.lock().await;
     *latest = None;
+}
+
+/// Get the latest raw body-motion sample from the IMU task's readings.
+///
+/// The sample carries the raw accelerometer and gyro at the same packet as the
+/// DMP orientation, whose roll and pitch supply the gravity reference. Returns
+/// `None` until all three readings exist; freshness is left to the model, which
+/// compares the sample timestamp with the observation clock.
+pub async fn get_latest_body_motion_sample() -> Option<BodyMotionSample> {
+    map_body_motion(&imu::get_latest_readings().await)
+}
+
+/// Map one IMU readings snapshot into the model's raw body-motion sample.
+///
+/// The timestamp is the oldest acquisition time of the three readings, so a
+/// partially updated snapshot cannot look newer than its stalest component.
+fn map_body_motion(readings: &ImuReadings) -> Option<BodyMotionSample> {
+    let orientation = readings.orientation?;
+    let accel = readings.raw_accel?;
+    let gyro = readings.raw_gyro?;
+    Some(BodyMotionSample {
+        accel_g: [accel.value.x, accel.value.y, accel.value.z],
+        gyro_dps: [gyro.value.x, gyro.value.y, gyro.value.z],
+        roll_deg: orientation.value.roll,
+        pitch_deg: orientation.value.pitch,
+        timestamp_ms: accel.at_ms.min(gyro.at_ms).min(orientation.at_ms),
+    })
 }

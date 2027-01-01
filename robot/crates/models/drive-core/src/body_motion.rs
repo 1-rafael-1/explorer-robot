@@ -1,0 +1,103 @@
+//! Gravity-referenced body-motion conversion.
+//!
+//! The drive observation carries a raw inertial sample from the IMU: the raw
+//! accelerometer and gyro readings plus the DMP roll and pitch at that packet.
+//! This module turns the sample into a stillness/motion signal for a drive that
+//! translates independently of its wheels: the accelerometer reading is
+//! compared with the gravity vector implied by roll and pitch (attitude
+//! compensation), and the gyro must be quiet.
+//!
+//! The attitude convention matches the DMP Z-Y-X Euler orientation
+//! `R = Rz(yaw) · Ry(pitch) · Rx(roll)` with the sensor Z axis up at rest, so
+//! the expected accelerometer reading is
+//! `(-sin(pitch), sin(roll)·cos(pitch), cos(roll)·cos(pitch))` in g.
+//!
+//! The conversion is pure: it never reads a clock, starts a sensor or
+//! allocates. Timestamps arrive with the observation.
+
+use libm::{cosf, sinf, sqrtf};
+
+use crate::{BodyMotionSample, Observation};
+
+/// Longest age of a body-motion sample still treated as current, in
+/// milliseconds.
+///
+/// Provisional tuning value; matches the IMU task's stale-reading window.
+const BODY_MOTION_STALE_MS: u64 = 500;
+
+/// Largest gravity-referenced accelerometer residual that still reads as still,
+/// in g.
+///
+/// Provisional tuning value: set from the floor captures, not guessed in
+/// advance.
+const STILL_ACCEL_RESIDUAL_G: f32 = 0.05;
+
+/// Largest raw gyro rate that still reads as quiet, in degrees per second.
+///
+/// Provisional tuning value: set from the floor captures, not guessed in
+/// advance.
+const STILL_GYRO_DPS: f32 = 3.0;
+
+/// The gravity-referenced body-motion measurements for one observation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyMotion {
+    /// Norm of the accelerometer residual after subtracting the expected
+    /// gravity vector, in g.
+    pub accel_residual_g: f32,
+    /// Norm of the raw gyro rate, in degrees per second.
+    pub gyro_rate_dps: f32,
+}
+
+impl BodyMotion {
+    /// Evaluate the observation's body-motion sample.
+    ///
+    /// Returns `None` when the observation has no body-motion sample, when the
+    /// sample is stale (older than `BODY_MOTION_STALE_MS` before `obs.now_ms`),
+    /// or when any component is non-finite. A stale or missing sample is never
+    /// evidence of stillness.
+    #[must_use]
+    pub fn from_observation(obs: &Observation) -> Option<Self> {
+        let sample = obs.body_motion?;
+        if obs.now_ms.saturating_sub(sample.timestamp_ms) > BODY_MOTION_STALE_MS {
+            return None;
+        }
+        if !sample_is_finite(sample) {
+            return None;
+        }
+        let roll = sample.roll_deg.to_radians();
+        let pitch = sample.pitch_deg.to_radians();
+        let (sin_roll, cos_roll) = (sinf(roll), cosf(roll));
+        let (sin_pitch, cos_pitch) = (sinf(pitch), cosf(pitch));
+        let expected_gravity_g = [-sin_pitch, sin_roll * cos_pitch, cos_roll * cos_pitch];
+        let accel_residual_g = norm3([
+            sample.accel_g[0] - expected_gravity_g[0],
+            sample.accel_g[1] - expected_gravity_g[1],
+            sample.accel_g[2] - expected_gravity_g[2],
+        ]);
+        Some(Self {
+            accel_residual_g,
+            gyro_rate_dps: norm3(sample.gyro_dps),
+        })
+    }
+
+    /// Whether the body is still: both the gravity-referenced accelerometer
+    /// residual and the raw gyro rate are inside their thresholds.
+    #[must_use]
+    pub fn is_still(self) -> bool {
+        self.accel_residual_g <= STILL_ACCEL_RESIDUAL_G && self.gyro_rate_dps <= STILL_GYRO_DPS
+    }
+}
+
+/// Whether every component of `sample` is finite.
+fn sample_is_finite(sample: BodyMotionSample) -> bool {
+    sample.accel_g.iter().all(|component| component.is_finite())
+        && sample.gyro_dps.iter().all(|component| component.is_finite())
+        && sample.roll_deg.is_finite()
+        && sample.pitch_deg.is_finite()
+}
+
+/// Euclidean norm of a three-axis vector.
+#[allow(clippy::suboptimal_flops)]
+fn norm3(vector: [f32; 3]) -> f32 {
+    sqrtf((vector[0] * vector[0]) + (vector[1] * vector[1]) + (vector[2] * vector[2]))
+}

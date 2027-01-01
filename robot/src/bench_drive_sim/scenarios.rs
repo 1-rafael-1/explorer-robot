@@ -282,6 +282,7 @@ fn run_sim(
         now_ms: start_ms,
         encoder: None,
         yaw: None,
+        body_motion: None,
     };
     run_sim_inner(
         params,
@@ -291,6 +292,7 @@ fn run_sim(
             now_ms,
             encoder: None,
             yaw: sample_at(now_ms),
+            body_motion: None,
         },
         None,
     )
@@ -324,6 +326,7 @@ fn run_drive_sim_limited(
         now_ms: start_ms,
         encoder,
         yaw,
+        body_motion: None,
     };
     run_sim_inner(
         params,
@@ -331,7 +334,12 @@ fn run_drive_sim_limited(
         initial,
         move |now_ms| {
             let (encoder, yaw) = observe(now_ms);
-            Observation { now_ms, encoder, yaw }
+            Observation {
+                now_ms,
+                encoder,
+                yaw,
+                body_motion: None,
+            }
         },
         action_limit,
     )

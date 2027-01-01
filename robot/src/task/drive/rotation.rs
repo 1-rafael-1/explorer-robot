@@ -105,6 +105,7 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
         now_ms: Instant::now().as_millis(),
         encoder: None,
         yaw: None,
+        body_motion: None,
     };
     let mut guard = ActionGuard::new();
     #[cfg(feature = "telemetry_logs")]
@@ -198,6 +199,7 @@ async fn build_observation(started_at_ms: u64) -> Observation {
             timestamp_ms: measurement.timestamp_ms,
         });
     let sample = drain_latest_imu_since(started_at_ms);
+    let body_motion = feedback::get_latest_body_motion_sample().await;
 
     Observation {
         now_ms,
@@ -206,6 +208,7 @@ async fn build_observation(started_at_ms: u64) -> Observation {
             yaw_deg: measurement.orientation.yaw,
             timestamp_ms: measurement.timestamp_ms,
         }),
+        body_motion,
     }
 }
 

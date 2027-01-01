@@ -111,7 +111,14 @@ fn curve_with_scale(
 
 /// One step of the adapter contract.
 fn step(intent: &mut Intent, now_ms: u64, encoder: Option<EncoderSample>, yaw: Option<YawSample>) -> IntentAction {
-    intent.step(&Observation { now_ms, encoder, yaw }).action
+    intent
+        .step(&Observation {
+            now_ms,
+            encoder,
+            yaw,
+            body_motion: None,
+        })
+        .action
 }
 
 /// The deadline of a `WaitUntil`, or a failed assertion.
@@ -1249,6 +1256,7 @@ fn the_decision_trace_is_present_only_with_the_trace_feature() {
         now_ms: START_MS,
         encoder: None,
         yaw: yaw(0.0, START_MS),
+        body_motion: None,
     });
 
     #[cfg(feature = "trace")]

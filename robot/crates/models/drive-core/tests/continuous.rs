@@ -42,7 +42,14 @@ const fn yaw(yaw_deg: f32, timestamp_ms: u64) -> Option<YawSample> {
 
 /// One step of the adapter contract.
 fn step(intent: &mut Intent, now_ms: u64, encoder: Option<EncoderSample>, yaw: Option<YawSample>) -> IntentAction {
-    intent.step(&Observation { now_ms, encoder, yaw }).action
+    intent
+        .step(&Observation {
+            now_ms,
+            encoder,
+            yaw,
+            body_motion: None,
+        })
+        .action
 }
 
 /// The deadline of a `WaitUntil`, or a failed assertion.

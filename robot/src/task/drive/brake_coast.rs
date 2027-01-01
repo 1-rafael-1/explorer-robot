@@ -150,5 +150,6 @@ async fn build_observation(watch_encoder: bool) -> Observation {
         now_ms,
         encoder,
         yaw: None,
+        body_motion: None,
     }
 }
