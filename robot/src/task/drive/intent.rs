@@ -78,11 +78,12 @@ pub(super) async fn apply_completion(
     telemetry: types::CompletionTelemetry,
 ) {
     // Extract completion_requested and teardown before taking the intent.
+    let completed = matches!(status, CompletionStatus::Success);
     let (completion_requested, teardown) = loop_state
         .active_intent
         .as_ref()
         .map_or((false, IntentTeardown::None), |i| {
-            (i.completion_requested(), i.teardown())
+            (i.completion_requested(), i.teardown(completed))
         });
 
     execute_intent_teardown(teardown).await;

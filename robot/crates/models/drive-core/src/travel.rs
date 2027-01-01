@@ -44,8 +44,13 @@ use crate::{
 // ── Travel Landing constants ──────────────────────────────────────────────────
 
 /// Distance drive ramp-down begins when remaining revolutions drop below this
-/// value.
-const RAMP_DOWN_START_REVS: f32 = 0.25;
+/// value (about 14.3 cm at the nominal sprocket circumference).
+///
+/// Provisional: tuned from the straight untethered captures. The original 0.25
+/// rev window handed off while still at 43-69 % commanded speed; 0.75 rev gives
+/// the approach room to reach [`APPROACH_END_SPEED`] before the Undershoot
+/// Handoff.
+const RAMP_DOWN_START_REVS: f32 = 0.75;
 /// Low rolling speed held at the end of the approach ramp (0-100 %).
 ///
 /// Provisional: tuned from the straight untethered captures. The drivetrain is
@@ -116,15 +121,12 @@ pub fn should_handoff(remaining_revs: f32, rate_revs_per_ms: Option<f32>, stop_m
 // ── Pure track progress helpers ───────────────────────────────────────────────
 
 /// Which track-progress measure the Travel Landing closes.
-#[allow(
-    dead_code,
-    reason = "the arc intent uses Centerline once it migrates to the shared landing"
-)]
+///
+/// Straight and arc both close the centreline mean of the two tracks, matching
+/// the midpoint counts convention the Distance Calibration scale uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgressMeasure {
-    /// The limiting (smaller) track, as a straight drive has always used.
-    LimitingTrack,
-    /// The centreline mean of both tracks, for an arc.
+    /// The centreline mean of both tracks.
     Centerline,
 }
 
@@ -132,13 +134,6 @@ impl ProgressMeasure {
     /// Combine the two tracks' accumulated revolutions into travel progress.
     const fn progress(self, left_revs: f32, right_revs: f32) -> f32 {
         match self {
-            Self::LimitingTrack => {
-                if left_revs < right_revs {
-                    left_revs
-                } else {
-                    right_revs
-                }
-            }
             Self::Centerline => left_revs.midpoint(right_revs),
         }
     }

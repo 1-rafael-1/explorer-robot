@@ -297,7 +297,7 @@ fn an_unmeasured_direction_uses_the_nominal_scale_not_the_other_direction() {
 }
 
 #[test]
-fn the_speed_ramps_down_inside_a_quarter_revolution() {
+fn the_speed_ramps_down_over_the_lengthened_window() {
     let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
     assert_eq!(
@@ -305,17 +305,28 @@ fn the_speed_ramps_down_inside_a_quarter_revolution() {
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
 
-    // 960 counts leave 0.2104 revolutions: round(60 × 0.2104 / 0.25) = 50.
+    // The 0.75 rev window starts well before the old quarter-revolution one:
+    // 960 counts leave 0.2104 rev, round(60 × 0.2104 / 0.75) = 17.
     assert_eq!(
         step(&mut intent, 1_040, enc(1_460, 1_460, 1_040), yaw(0.0, 1_040)),
-        IntentAction::SetTracks { left: 50, right: 50 }
+        IntentAction::SetTracks { left: 17, right: 17 }
+    );
+    // Two more counts leave 0.1999 rev: round(60 × 0.1999 / 0.75) = 16.
+    assert_eq!(
+        step(&mut intent, 1_060, enc(1_462, 1_462, 1_060), yaw(0.0, 1_060)),
+        IntentAction::SetTracks { left: 16, right: 16 }
+    );
+    // Two more leave 0.1894 rev: round(60 × 0.1894 / 0.75) = 15.
+    assert_eq!(
+        step(&mut intent, 1_080, enc(1_464, 1_464, 1_080), yaw(0.0, 1_080)),
+        IntentAction::SetTracks { left: 15, right: 15 }
     );
 }
 
 #[test]
 fn the_ramp_holds_the_approach_end_speed_floor() {
     // 2.1 cm is 21 counts. After 15 counts, 6 counts (0.0316 rev) remain: the
-    // scale term round(100 × 0.0316 / 0.25) = 13 is floored to the low rolling
+    // scale term round(100 × 0.0316 / 0.75) = 4 is floored to the low rolling
     // approach speed of 15 %, not the retired 40 % floor.
     let mut intent = Intent::new(straight(2.1, FORWARD, 100), START_MS);
     assert_eq!(

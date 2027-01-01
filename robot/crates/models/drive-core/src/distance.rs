@@ -501,7 +501,7 @@ impl DistanceState {
         let base_speed = match self.mode {
             Mode::Target => match self.kind {
                 DriveDistanceKind::Straight { .. } => {
-                    let remaining = self.target_inner_revs - self.inner_progress();
+                    let remaining = self.target_inner_revs - self.progress_revs();
                     if travel::should_handoff(remaining, self.travel_estimator.rate_per_ms(), self.travel_stop_model) {
                         self.drain_imu(obs.yaw);
                         self.begin_travel_landing(now_ms);
@@ -510,7 +510,7 @@ impl DistanceState {
                     travel::approach_speed(self.base_speed, remaining.max(0.0))
                 }
                 DriveDistanceKind::CurveArc { .. } => {
-                    let remaining = (self.target_inner_revs - self.inner_progress()).max(0.0);
+                    let remaining = (self.target_inner_revs - self.progress_revs()).max(0.0);
                     if remaining <= TOLERANCE_REVS {
                         // The terminal observation's yaw is the controller's final
                         // heading even though no further correction is commanded.
@@ -593,7 +593,7 @@ impl DistanceState {
         self.accumulated_right_counts = self.accumulated_right_counts.saturating_add(u32::from(right_delta));
 
         if self.mode == Mode::Target && matches!(self.kind, DriveDistanceKind::Straight { .. }) {
-            let progress = self.inner_progress();
+            let progress = self.progress_revs();
             self.travel_estimator.update(progress, measurement.timestamp_ms);
         }
 
@@ -675,7 +675,7 @@ impl DistanceState {
     fn begin_travel_landing(&mut self, now_ms: u64) {
         let seed = TravelTrackSeed {
             counts_per_rev: self.counts_per_rev,
-            measure: ProgressMeasure::LimitingTrack,
+            measure: ProgressMeasure::Centerline,
             left_revs: self.accumulated_left_revs,
             right_revs: self.accumulated_right_revs,
             left_counts: i32::try_from(self.accumulated_left_counts).unwrap_or(i32::MAX),
@@ -698,6 +698,9 @@ impl DistanceState {
 
     /// Advance the Travel Landing and publish its terminal outcome.
     fn travel_step(&mut self, obs: &Observation) -> Step {
+        // Keep the reported and traced heading on the newest resting yaw while
+        // the landing brakes, so completion reports the Braked Rest heading.
+        self.drain_imu(obs.yaw);
         let Some(travel) = self.travel.as_mut() else {
             return self.fail(DriveFault::TravelTimeout, obs.now_ms);
         };
@@ -740,10 +743,14 @@ impl DistanceState {
         }
     }
 
-    /// Compute inner-track progress (the limiting track for completion).
-    const fn inner_progress(&self) -> f32 {
+    /// Compute travel progress for completion, the handoff and the trace.
+    ///
+    /// A straight drive uses the centreline mean of both tracks, matching the
+    /// midpoint counts the Distance Calibration scale is measured with. A curve
+    /// closes its inner track.
+    const fn progress_revs(&self) -> f32 {
         match self.kind {
-            DriveDistanceKind::Straight { .. } => self.accumulated_left_revs.min(self.accumulated_right_revs),
+            DriveDistanceKind::Straight { .. } => self.accumulated_left_revs.midpoint(self.accumulated_right_revs),
             DriveDistanceKind::CurveArc { .. } => match self.inner_left {
                 Some(true) => self.accumulated_left_revs,
                 Some(false) => self.accumulated_right_revs,
@@ -806,7 +813,7 @@ impl DistanceState {
                 let rate = self.travel_estimator.rate_per_ms();
                 let predicted = self
                     .travel_stop_model
-                    .predicted_rest_position(self.inner_progress(), rate);
+                    .predicted_rest_position(self.progress_revs(), rate);
                 (rate, Some(predicted))
             }
             None => (None, None),
@@ -822,7 +829,7 @@ impl DistanceState {
             },
             remaining_deg: 0.0,
             remaining_revs: match self.mode {
-                Mode::Target => (self.target_inner_revs - self.inner_progress()).max(0.0),
+                Mode::Target => (self.target_inner_revs - self.progress_revs()).max(0.0),
                 Mode::Continuous => 0.0,
             },
             achieved_left_revs: self.accumulated_left_revs,

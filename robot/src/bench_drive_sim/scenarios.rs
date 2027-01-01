@@ -161,6 +161,18 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: distance_straight_reverse,
     },
     Scenario {
+        name: "distance_straight_centreline",
+        run: distance_straight_centreline,
+    },
+    Scenario {
+        name: "distance_travel_approach_handoff",
+        run: distance_travel_approach_handoff,
+    },
+    Scenario {
+        name: "distance_travel_rest_yaw",
+        run: distance_travel_rest_yaw,
+    },
+    Scenario {
         name: "distance_short_early_finish",
         run: distance_short_early_finish,
     },
@@ -761,6 +773,28 @@ fn expect_completed_without_telemetry(run: &RunResult) -> Result<(), &'static st
     match run.outcome.as_ref() {
         Some(DriveOutcome::Completed { telemetry }) if *telemetry == CompletionTelemetry::None => Ok(()),
         _ => Err("unexpected completion"),
+    }
+}
+
+/// Assert a completed distance run reported the worked-example yaws.
+fn expect_distance_yaws(run: &RunResult, reference: f32, final_yaw: f32) -> Result<(), &'static str> {
+    match run.outcome.as_ref() {
+        Some(DriveOutcome::Completed {
+            telemetry:
+                CompletionTelemetry::DriveDistance {
+                    reference_yaw_deg,
+                    final_yaw_deg,
+                    ..
+                },
+        }) => match (reference_yaw_deg, final_yaw_deg) {
+            (Some(actual_reference), Some(actual_final))
+                if close(*actual_reference, reference) && close(*actual_final, final_yaw) =>
+            {
+                Ok(())
+            }
+            _ => Err("unexpected yaw telemetry"),
+        },
+        _ => Err("expected DriveDistance telemetry"),
     }
 }
 
@@ -1706,11 +1740,11 @@ fn distance_straight_forward() -> Result<(), &'static str> {
             set_tracks(60, 60),
             wait(1_020),
             wait(1_040),
-            set_tracks(24, 24),
+            set_tracks(15, 15),
             wait(1_060),
-            set_tracks(21, 21),
+            set_tracks(15, 15),
             wait(1_080),
-            set_tracks(19, 19),
+            set_tracks(15, 15),
             wait(1_100),
             IntentAction::BrakeAll,
             wait(1_150),
@@ -1725,6 +1759,114 @@ fn distance_straight_forward() -> Result<(), &'static str> {
         return Err("unexpected handoff end time");
     }
     expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 350)
+}
+
+/// Straight centreline progress: a 3:1 track split does not bias the handoff or
+/// completion tolerance.
+fn distance_straight_centreline() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 3, 1),
+        (1_060, 6, 2),
+        (1_080, 9, 3),
+        (1_100, 12, 4),
+        (1_150, 24, 18),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let run = run_drive_sim_body(params, START_MS, |now| {
+        (encoder(now), Some(sample(now, 0.0)), body(now))
+    })?;
+
+    expect_actions(
+        &run,
+        &[
+            set_tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(15, 15),
+            wait(1_060),
+            set_tracks(15, 15),
+            wait(1_080),
+            set_tracks(15, 15),
+            wait(1_100),
+            IntentAction::BrakeAll,
+            wait(1_150),
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
+            wait(1_350),
+            FINISHED,
+        ],
+    )?;
+    if run.end_ms != 1_350 {
+        return Err("unexpected centreline end time");
+    }
+    expect_distance_completed(&run, (0.1262, 0.0947), (24, 18), (0.1094, 0.1094), 350)
+}
+
+/// The lengthened approach ramp reaches the end speed before the Predicted Rest
+/// handoff.
+fn distance_travel_approach_handoff() -> Result<(), &'static str> {
+    let params = straight(20.0, DRIVE_FORWARD, 80)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 162, 162),
+        (1_060, 164, 164),
+        (1_080, 166, 166),
+        (1_100, 168, 168),
+        (1_120, 170, 170),
+        (1_140, 172, 172),
+        (1_160, 174, 174),
+        (1_180, 176, 176),
+        (1_200, 178, 178),
+        (1_220, 180, 180),
+        (1_240, 182, 182),
+        (1_260, 184, 184),
+        (1_280, 186, 186),
+        (1_300, 188, 188),
+    ]);
+    let run = run_drive_sim_limited(params, START_MS, Some(30), |now| (encoder(now), Some(sample(now, 0.0))))?;
+
+    expect_actions(
+        &run,
+        &[
+            set_tracks(80, 80),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(21, 21),
+            wait(1_060),
+            set_tracks(20, 20),
+            wait(1_080),
+            set_tracks(19, 19),
+            wait(1_100),
+            set_tracks(18, 18),
+            wait(1_120),
+            set_tracks(17, 17),
+            wait(1_140),
+            set_tracks(16, 16),
+            wait(1_160),
+            set_tracks(15, 15),
+            wait(1_180),
+            set_tracks(15, 15),
+            wait(1_200),
+            set_tracks(15, 15),
+            wait(1_220),
+            set_tracks(15, 15),
+            wait(1_240),
+            set_tracks(15, 15),
+            wait(1_260),
+            set_tracks(15, 15),
+            wait(1_280),
+            set_tracks(15, 15),
+            wait(1_300),
+            IntentAction::BrakeAll,
+        ],
+    )?;
+    if run.end_ms != 1_300 {
+        return Err("unexpected approach handoff end time");
+    }
+    Ok(())
 }
 
 /// Straight reverse: the same Travel Landing with negative track commands.
@@ -1749,11 +1891,11 @@ fn distance_straight_reverse() -> Result<(), &'static str> {
             set_tracks(-60, -60),
             wait(1_020),
             wait(1_040),
-            set_tracks(-24, -24),
+            set_tracks(-15, -15),
             wait(1_060),
-            set_tracks(-21, -21),
+            set_tracks(-15, -15),
             wait(1_080),
-            set_tracks(-19, -19),
+            set_tracks(-15, -15),
             wait(1_100),
             IntentAction::BrakeAll,
             wait(1_150),
@@ -1770,6 +1912,52 @@ fn distance_straight_reverse() -> Result<(), &'static str> {
     expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 350)
 }
 
+/// The travel landing refreshes yaw so completion reports the Braked Rest
+/// heading rather than the handoff heading.
+fn distance_travel_rest_yaw() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let run = run_drive_sim_body(params, START_MS, |now| {
+        let yaw_deg = if now >= 1_150 { 10.4 } else { 10.0 };
+        (encoder(now), Some(sample(now, yaw_deg)), body(now))
+    })?;
+
+    expect_actions(
+        &run,
+        &[
+            set_tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(15, 15),
+            wait(1_060),
+            set_tracks(15, 15),
+            wait(1_080),
+            set_tracks(15, 15),
+            wait(1_100),
+            IntentAction::BrakeAll,
+            wait(1_150),
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
+            wait(1_350),
+            FINISHED,
+        ],
+    )?;
+    if run.end_ms != 1_350 {
+        return Err("unexpected rest-yaw end time");
+    }
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 350)?;
+    expect_distance_yaws(&run, 10.0, 10.4)
+}
+
 /// A target inside the tolerance finishes on the first step, with no motor command.
 fn distance_short_early_finish() -> Result<(), &'static str> {
     let params = straight(0.1, DRIVE_FORWARD, 60)?;
@@ -1779,17 +1967,32 @@ fn distance_short_early_finish() -> Result<(), &'static str> {
     expect_distance_completed(&run, (0.0, 0.0), (0, 0), (0.0053, 0.0053), 0)
 }
 
-/// The speed ramps down inside the final quarter revolution.
+/// The speed ramps down over the lengthened 0.75 rev window.
 fn distance_ramp_down() -> Result<(), &'static str> {
-    let params = straight(2.08, DRIVE_FORWARD, 60)?;
-    let mut encoder = encoder_table(&[(1_020, 0, 0), (1_040, 2, 2)]);
-    let run = run_drive_sim_with_body_limited(params, START_MS, Some(4), |now| {
-        (encoder(now), Some(sample(now, 0.0)), None)
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let run = run_drive_sim_with_body_limited(params, START_MS, Some(8), |now| {
+        let encoder = match now {
+            1_020 => encoder(500, 500, now),
+            1_040 => encoder(1_460, 1_460, now),
+            1_060 => encoder(1_462, 1_462, now),
+            1_080 => encoder(1_464, 1_464, now),
+            _ => None,
+        };
+        (encoder, Some(sample(now, 0.0)), None)
     })?;
 
     expect_actions(
         &run,
-        &[set_tracks(60, 60), wait(1_020), wait(1_040), set_tracks(24, 24)],
+        &[
+            set_tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(17, 17),
+            wait(1_060),
+            set_tracks(16, 16),
+            wait(1_080),
+            set_tracks(15, 15),
+        ],
     )
 }
 
@@ -1844,11 +2047,11 @@ fn distance_wrap() -> Result<(), &'static str> {
             set_tracks(60, 60),
             wait(1_020),
             wait(1_040),
-            set_tracks(24, 24),
+            set_tracks(15, 15),
             wait(1_060),
-            set_tracks(21, 21),
+            set_tracks(15, 15),
             wait(1_080),
-            set_tracks(19, 19),
+            set_tracks(15, 15),
             wait(1_100),
             IntentAction::BrakeAll,
             wait(1_150),
@@ -2082,7 +2285,7 @@ fn distance_travel_correction_step() -> Result<(), &'static str> {
         (encoder(now), Some(sample(now, 0.0)), body(now))
     })?;
 
-    expect_track_commands(&run, &[(60, 60), (24, 24), (21, 21), (19, 19), (55, 55)])?;
+    expect_track_commands(&run, &[(60, 60), (15, 15), (15, 15), (15, 15), (55, 55)])?;
     if run.end_ms != 1_730 {
         return Err("unexpected correction-step end time");
     }
@@ -2110,7 +2313,7 @@ fn distance_travel_reversal() -> Result<(), &'static str> {
         (encoder(now), Some(sample(now, 0.0)), body(now))
     })?;
 
-    expect_track_commands(&run, &[(60, 60), (24, 24), (21, 21), (19, 19), (55, 55), (-55, -55)])?;
+    expect_track_commands(&run, &[(60, 60), (15, 15), (15, 15), (15, 15), (55, 55), (-55, -55)])?;
     if run.end_ms != 1_880 {
         return Err("unexpected reversal end time");
     }
@@ -2137,9 +2340,9 @@ fn distance_travel_stall_exhausted() -> Result<(), &'static str> {
         &run,
         &[
             (60, 60),
-            (24, 24),
-            (21, 21),
-            (19, 19),
+            (15, 15),
+            (15, 15),
+            (15, 15),
             (55, 55),
             (65, 65),
             (75, 75),

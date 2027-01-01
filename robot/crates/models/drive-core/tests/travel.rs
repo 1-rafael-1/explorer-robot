@@ -269,11 +269,11 @@ fn a_straight_drive_ramps_down_and_handoffs_on_predicted_rest() {
         tracks(60, 60),
         wait(1_020),
         wait(1_040),
-        tracks(24, 24),
+        tracks(15, 15),
         wait(1_060),
-        tracks(21, 21),
+        tracks(15, 15),
         wait(1_080),
-        tracks(19, 19),
+        tracks(15, 15),
         wait(1_100),
         BRAKE,
     ];
@@ -288,6 +288,187 @@ fn a_straight_drive_ramps_down_and_handoffs_on_predicted_rest() {
         (0.1094, 0.1094),
         350,
     );
+}
+
+#[test]
+fn a_straight_drive_uses_the_centreline_mean_of_both_tracks() {
+    // The tracks split 3:1 while advancing 2 centreline counts per 20 ms. At
+    // 1 100 the centreline is 8 counts (0.0421 rev) with rate 0.000526 rev/ms,
+    // so Predicted Rest puts the remaining 0.0252 rev inside the 0.03 rev
+    // margin and the drive brakes. The limiting track would only be at 4 counts
+    // (0.0210 rev) with half the rate and would not hand off there. The brake
+    // coasts to L=24, R=18: the centreline 21 counts (0.1105 rev) is inside the
+    // 0.01 rev tolerance of the 0.1094 rev target, while the limiting track
+    // would still be 0.0147 rev short.
+    let encoder_table = &[
+        (1_020, 0, 0),
+        (1_040, 3, 1),
+        (1_060, 6, 2),
+        (1_080, 9, 3),
+        (1_100, 12, 4),
+        (1_150, 24, 18),
+    ];
+    let body_table = &[(1_150, Body::Moving), (1_200, Body::Still)];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut body = sampled_body(body_table);
+    let mut intent = Intent::new(straight(2.08, FORWARD, 60), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, |now| observation(now, encoder(now), body(now)));
+
+    assert_eq!(
+        actions,
+        vec![
+            tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            tracks(15, 15),
+            wait(1_060),
+            tracks(15, 15),
+            wait(1_080),
+            tracks(15, 15),
+            wait(1_100),
+            BRAKE,
+            wait(1_150),
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
+            wait(1_350),
+            FINISHED,
+        ]
+    );
+    assert_eq!(finished_at, 1_350);
+    assert_distance_telemetry(
+        completed(intent.outcome()),
+        (0.1262, 0.0947),
+        (24, 18),
+        (0.1094, 0.1094),
+        350,
+    );
+}
+
+#[test]
+fn the_approach_ramps_to_end_speed_before_the_handoff() {
+    // 20 cm is 200 counts (1.0521 rev) and the base speed is 80 %. The first
+    // progress sample jumps to 162 counts (0.8522 rev), leaving 0.1999 rev, so
+    // the 0.75 rev ramp starts at round(80 × 0.1999 / 0.75) = 21 %. The feed
+    // then advances 2 counts per 20 ms (0.000526 rev/ms), so the 80 ms default
+    // Predicted Rest is 0.0421 rev and the handoff margin is 0.03 rev.
+    // The ramp reaches the 15 % floor at 174 counts (0.1368 rev remaining) and
+    // holds it for seven ticks before 188 counts (0.0631 rev remaining), where
+    // the predicted remaining 0.0210 rev triggers the Undershoot Handoff;
+    // 186 counts would still be 0.0316 rev, just outside the margin.
+    let encoder_table = &[
+        (1_020, 0, 0),
+        (1_040, 162, 162),
+        (1_060, 164, 164),
+        (1_080, 166, 166),
+        (1_100, 168, 168),
+        (1_120, 170, 170),
+        (1_140, 172, 172),
+        (1_160, 174, 174),
+        (1_180, 176, 176),
+        (1_200, 178, 178),
+        (1_220, 180, 180),
+        (1_240, 182, 182),
+        (1_260, 184, 184),
+        (1_280, 186, 186),
+        (1_300, 188, 188),
+    ];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut intent = Intent::new(straight(20.0, FORWARD, 80), START_MS);
+    let mut now_ms = START_MS;
+    let mut actions = Vec::new();
+    loop {
+        let action = intent.step(&observation(now_ms, encoder(now_ms), None)).action;
+        actions.push(action);
+        match action {
+            IntentAction::WaitUntil { deadline_ms } => now_ms = deadline_ms,
+            IntentAction::BrakeAll => break,
+            IntentAction::Finished => panic!("finished before the handoff"),
+            _ => {}
+        }
+        assert!(actions.len() < 200, "the approach never handed off");
+    }
+    assert_eq!(now_ms, 1_300);
+    let speeds: Vec<(i8, i8)> = actions
+        .iter()
+        .filter_map(|action| match action {
+            IntentAction::SetTracks { left, right } => Some((*left, *right)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        speeds,
+        vec![
+            (80, 80),
+            (21, 21),
+            (20, 20),
+            (19, 19),
+            (18, 18),
+            (17, 17),
+            (16, 16),
+            (15, 15),
+            (15, 15),
+            (15, 15),
+            (15, 15),
+            (15, 15),
+            (15, 15),
+            (15, 15),
+        ]
+    );
+}
+
+#[test]
+fn the_travel_landing_refreshes_yaw_to_the_braked_rest_heading() {
+    // The heading reference is 10.0°; braking adds 0.4° of yaw after the
+    // handoff. The landing refreshes the straight intent's yaw every step, so
+    // completion telemetry, the trace and the held Result Report report the
+    // Braked Rest heading of 10.4° and a +0.4° error rather than freezing at
+    // the 10.0° handoff yaw.
+    let encoder_table = &[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ];
+    let body_table = &[(1_150, Body::Moving), (1_200, Body::Still)];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut body = sampled_body(body_table);
+    let mut intent = Intent::new(straight(2.08, FORWARD, 60), START_MS);
+    let (steps, finished_at) = run_recording(&mut intent, START_MS, |now| {
+        let yaw_deg = if now >= 1_150 { 10.4 } else { 10.0 };
+        Observation {
+            now_ms: now,
+            encoder: encoder(now),
+            yaw: Some(YawSample {
+                yaw_deg,
+                timestamp_ms: now,
+            }),
+            body_motion: body(now),
+        }
+    });
+
+    assert_eq!(finished_at, 1_350);
+    match completed(intent.outcome()) {
+        CompletionTelemetry::DriveDistance {
+            reference_yaw_deg,
+            final_yaw_deg,
+            ..
+        } => {
+            assert_close(reference_yaw_deg.expect("a reference yaw"), 10.0);
+            assert_close(final_yaw_deg.expect("a final yaw"), 10.4);
+        }
+        other => panic!("expected DriveDistance telemetry, got {other:?}"),
+    }
+    #[cfg(feature = "trace")]
+    {
+        let (action, trace) = steps.last().expect("a terminal step");
+        assert_eq!(*action, FINISHED);
+        let trace = trace.expect("the trace feature is on");
+        assert_close(trace.yaw_deg.expect("a yaw trace"), 10.4);
+        assert_close(trace.heading_error_deg.expect("a heading error trace"), 0.4);
+    }
 }
 
 #[test]
@@ -352,11 +533,11 @@ fn braked_rest_requires_body_stillness_not_encoder_silence() {
         tracks(60, 60),
         wait(1_020),
         wait(1_040),
-        tracks(24, 24),
+        tracks(15, 15),
         wait(1_060),
-        tracks(21, 21),
+        tracks(15, 15),
         wait(1_080),
-        tracks(19, 19),
+        tracks(15, 15),
         wait(1_100),
         BRAKE,
     ];
@@ -672,11 +853,11 @@ fn a_reverse_straight_drive_lands_with_negative_track_commands() {
             tracks(-60, -60),
             wait(1_020),
             wait(1_040),
-            tracks(-24, -24),
+            tracks(-15, -15),
             wait(1_060),
-            tracks(-21, -21),
+            tracks(-15, -15),
             wait(1_080),
-            tracks(-19, -19),
+            tracks(-15, -15),
             wait(1_100),
             BRAKE,
             wait(1_150),

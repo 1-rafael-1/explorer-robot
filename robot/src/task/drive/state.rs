@@ -97,9 +97,15 @@ impl DriveLoop {
 
 impl ActiveIntent {
     /// Return the `IntentTeardown` descriptor for this active intent.
-    pub(super) const fn teardown(&self) -> super::types::IntentTeardown {
+    ///
+    /// `completed` is true only for a successful completion. A completed
+    /// distance drive stops its sensors without touching the motors so the
+    /// Braked Rest Short Brake stays latched; failures and interrupts keep the
+    /// safety motor stop.
+    pub(super) const fn teardown(&self, completed: bool) -> super::types::IntentTeardown {
         match self {
             Self::RotateExact { .. } => super::types::IntentTeardown::RotationImu,
+            Self::DriveDistance { .. } if completed => super::types::IntentTeardown::DistanceImu,
             Self::DriveDistance { .. } | Self::DriveContinuous { .. } => {
                 super::types::IntentTeardown::DistanceImuAndMotors
             }

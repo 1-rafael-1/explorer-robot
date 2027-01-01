@@ -209,7 +209,12 @@ pub(super) enum IntentTeardown {
     /// Stop rotation IMU streaming (and rotation encoder sampling under
     /// `telemetry_logs`).
     RotationImu,
-    /// Stop distance IMU + motors.
+    /// Stop distance IMU streaming and encoder sampling without touching the
+    /// motors, so a drive that completed at Braked Rest keeps its Short Brake
+    /// latched until the next track command.
+    DistanceImu,
+    /// Stop distance IMU streaming, encoder sampling and the motors with a
+    /// safety stop, for a failed or cancelled distance intent.
     DistanceImuAndMotors,
     /// Stop encoder sampling.
     EncoderSettle,

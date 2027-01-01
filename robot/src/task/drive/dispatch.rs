@@ -291,7 +291,7 @@ impl DriveLoop {
         // Cancel and resolve the active intent using teardown descriptors.
         if let Some(intent) = self.active_intent.take() {
             let completion_requested = intent.completion_requested();
-            let teardown = intent.teardown();
+            let teardown = intent.teardown(false);
             let telemetry = intent.cancellation_telemetry();
 
             execute_intent_teardown(teardown).await;
@@ -351,6 +351,9 @@ pub(super) async fn execute_intent_teardown(teardown: IntentTeardown) {
             #[cfg(not(feature = "telemetry_logs"))]
             lifecycle::stop_rotation_imu();
         }
+        IntentTeardown::DistanceImu => {
+            stop_distance_sensors().await;
+        }
         IntentTeardown::DistanceImuAndMotors => {
             // Stop motors first (safety: covers failure paths where the controller
             // returned early without stopping motors, e.g. encoder timeout/stall).
@@ -361,14 +364,19 @@ pub(super) async fn execute_intent_teardown(teardown: IntentTeardown) {
             })
             .await;
             motion::set_track_speeds(0, 0).await;
-            lifecycle::stop_encoder_sampling().await;
-            lifecycle::stop_distance_imu(&types::DriveDistanceKind::Straight { distance_cm: 0.0 });
+            stop_distance_sensors().await;
         }
         IntentTeardown::EncoderSettle => {
             lifecycle::stop_encoder_sampling().await;
         }
         IntentTeardown::None => {}
     }
+}
+
+/// Stop the distance intent's encoder sampling and IMU stream.
+async fn stop_distance_sensors() {
+    lifecycle::stop_encoder_sampling().await;
+    lifecycle::stop_distance_imu(&types::DriveDistanceKind::Straight { distance_cm: 0.0 });
 }
 
 /// Send the completion for a failed pre-flight.
