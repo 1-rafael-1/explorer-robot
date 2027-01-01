@@ -92,12 +92,17 @@ const MAX_IMU_INTEGRATION_GAP_MS: u64 = 200;
 // ── Shared approach helpers ───────────────────────────────────────────────────
 
 /// Compute the ramp-down speed for a travel drive approaching its target.
+///
+/// The ramp end speed is the low rolling approach speed, raised to the loaded
+/// calibration floor when that floor is higher so the slowest approach keeps
+/// the Motor Calibration Curve and Direction Speed Trim in force.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub fn approach_speed(base_speed: u8, remaining_revs: f32) -> u8 {
+pub fn approach_speed(base_speed: u8, remaining_revs: f32, approach_floor: u8) -> u8 {
     if remaining_revs <= RAMP_DOWN_START_REVS {
         let factor = (remaining_revs / RAMP_DOWN_START_REVS).clamp(0.0, 1.0);
         let scaled = roundf(f32::from(base_speed) * factor) as u8;
-        scaled.clamp(APPROACH_END_SPEED, MAX_SPEED)
+        let end_speed = APPROACH_END_SPEED.max(approach_floor).min(MAX_SPEED);
+        scaled.clamp(end_speed, MAX_SPEED)
     } else {
         base_speed.min(MAX_SPEED)
     }

@@ -159,6 +159,7 @@ fn the_straight_approach_does_not_read_the_body_motion_sample() {
         direction: DriveDirection::Forward,
         speed: 60,
         scale: DirectionalDistanceScale::new(Some(scale), Some(scale)),
+        approach_floor: 0,
     };
     let with_motion = observation(
         START_MS,

@@ -78,6 +78,9 @@ pub(super) async fn init(
     completion_requested: bool,
 ) -> Option<ActiveIntent> {
     let scales = drive_scales(direction).await;
+    let approach_floor = calibration::get_motor_curve()
+        .await
+        .map_or(0, |curve| curve.floor_percent());
     let started_at_ms = Instant::now().as_millis();
     let mut model = Intent::new(
         IntentParams::DriveDistance {
@@ -85,6 +88,7 @@ pub(super) async fn init(
             direction,
             speed,
             scale: scales,
+            approach_floor,
         },
         started_at_ms,
     );

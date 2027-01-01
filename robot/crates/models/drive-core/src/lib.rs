@@ -340,6 +340,10 @@ pub enum IntentParams {
         /// The resolved directional encoder scales; the travel direction's
         /// scale is used for both target and reported distance.
         scale: DirectionalDistanceScale,
+        /// Calibration Floor of the loaded Motor Calibration Curve, in whole
+        /// percent (0 when no curve is loaded). The approach end speed and the
+        /// heading-corrected track magnitudes are held at or above it.
+        approach_floor: u8,
     },
     /// Drive at a speed and hold a heading until interrupted.
     ///
@@ -535,8 +539,14 @@ impl Intent {
                 direction,
                 speed,
                 scale,
+                approach_floor,
             } => IntentState::DriveDistance(distance::DistanceState::new_target(
-                kind, direction, speed, scale, now_ms,
+                kind,
+                direction,
+                speed,
+                scale,
+                approach_floor,
+                now_ms,
             )),
             IntentParams::DriveContinuous { direction, speed } => {
                 IntentState::DriveContinuous(distance::DistanceState::new_continuous(direction, speed, now_ms))

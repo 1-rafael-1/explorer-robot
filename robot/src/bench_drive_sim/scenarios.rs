@@ -181,6 +181,10 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: distance_ramp_down,
     },
     Scenario {
+        name: "distance_approach_floor",
+        run: distance_approach_floor,
+    },
+    Scenario {
         name: "distance_tolerance_completion",
         run: distance_tolerance_completion,
     },
@@ -191,6 +195,14 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "distance_stale_sample",
         run: distance_stale_sample,
+    },
+    Scenario {
+        name: "distance_asymmetric_start_grace",
+        run: distance_asymmetric_start_grace,
+    },
+    Scenario {
+        name: "distance_single_zero_progress",
+        run: distance_single_zero_progress,
     },
     Scenario {
         name: "distance_encoder_timeout",
@@ -205,6 +217,18 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: distance_encoder_anomaly,
     },
     Scenario {
+        name: "distance_anomaly_both_zero_keeps_window",
+        run: distance_anomaly_both_zero_keeps_window,
+    },
+    Scenario {
+        name: "distance_anomaly_sample_timestamp_window",
+        run: distance_anomaly_sample_timestamp_window,
+    },
+    Scenario {
+        name: "distance_dead_encoder_after_grace",
+        run: distance_dead_encoder_after_grace,
+    },
+    Scenario {
         name: "distance_curve_left",
         run: distance_curve_left,
     },
@@ -215,6 +239,10 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "distance_heading_correction",
         run: distance_heading_correction,
+    },
+    Scenario {
+        name: "distance_heading_approach_floor",
+        run: distance_heading_approach_floor,
     },
     Scenario {
         name: "distance_no_imu",
@@ -275,6 +303,10 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "continuous_encoder_timeout",
         run: continuous_encoder_timeout,
+    },
+    Scenario {
+        name: "continuous_single_zero_progress",
+        run: continuous_single_zero_progress,
     },
     Scenario {
         name: "continuous_anomaly",
@@ -598,11 +630,22 @@ fn scale() -> Result<DirectionalDistanceScale, &'static str> {
 
 /// A straight distance parameter set.
 fn straight(distance_cm: f32, direction: DriveDirection, speed: u8) -> Result<IntentParams, &'static str> {
+    straight_with_floor(distance_cm, direction, speed, 0)
+}
+
+/// A straight distance parameter set with an explicit calibration floor.
+fn straight_with_floor(
+    distance_cm: f32,
+    direction: DriveDirection,
+    speed: u8,
+    approach_floor: u8,
+) -> Result<IntentParams, &'static str> {
     Ok(IntentParams::DriveDistance {
         kind: DriveDistanceKind::Straight { distance_cm },
         direction,
         speed,
         scale: scale()?,
+        approach_floor,
     })
 }
 
@@ -623,6 +666,7 @@ fn curve(
         direction,
         speed,
         scale: scale()?,
+        approach_floor: 0,
     })
 }
 
@@ -2078,6 +2122,25 @@ fn distance_ramp_down() -> Result<(), &'static str> {
     )
 }
 
+/// The approach ramp holds the loaded Calibration Floor instead of the 15 % end
+/// speed.
+fn distance_approach_floor() -> Result<(), &'static str> {
+    let params = straight_with_floor(2.1, DRIVE_FORWARD, 100, 50)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(4), |now| {
+        let encoder = match now {
+            1_020 => encoder(500, 500, now),
+            1_040 => encoder(515, 515, now),
+            _ => None,
+        };
+        (encoder, Some(sample(now, 0.0)))
+    })?;
+
+    expect_actions(
+        &run,
+        &[set_tracks(100, 100), wait(1_020), wait(1_040), set_tracks(50, 50)],
+    )
+}
+
 /// A moving sample inside tolerance brakes for Braked Rest instead of completing.
 fn distance_tolerance_completion() -> Result<(), &'static str> {
     let params = straight(2.08, DRIVE_FORWARD, 60)?;
@@ -2186,6 +2249,61 @@ fn distance_stale_sample() -> Result<(), &'static str> {
     expect_track_commands(&run, &[(60, 60), (60, 60)])
 }
 
+/// An asymmetric start inside the startup grace is accepted as progress.
+fn distance_asymmetric_start_grace() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(6), |now| {
+        let encoder = match now {
+            1_020 => encoder(100, 100, now),
+            1_040 => encoder(100, 200, now),
+            1_060 => encoder(200, 260, now),
+            _ => None,
+        };
+        (encoder, Some(sample(now, 0.0)))
+    })?;
+
+    expect_actions(
+        &run,
+        &[
+            set_tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(60, 60),
+            wait(1_060),
+            set_tracks(60, 60),
+        ],
+    )
+}
+
+/// A single zero-delta sample after both tracks started is accepted as progress.
+fn distance_single_zero_progress() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(8), |now| {
+        let encoder = match now {
+            1_020 => encoder(100, 100, now),
+            1_040 => encoder(200, 200, now),
+            1_060 => encoder(200, 300, now),
+            1_080 => encoder(300, 300, now),
+            _ => None,
+        };
+        (encoder, Some(sample(now, 0.0)))
+    })?;
+
+    expect_actions(
+        &run,
+        &[
+            set_tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(60, 60),
+            wait(1_060),
+            set_tracks(60, 60),
+            wait(1_080),
+            set_tracks(60, 60),
+        ],
+    )
+}
+
 /// No fresh encoder sample fails with the encoder-timeout label.
 fn distance_encoder_timeout() -> Result<(), &'static str> {
     let params = straight(100.0, DRIVE_FORWARD, 60)?;
@@ -2224,14 +2342,19 @@ fn distance_stall() -> Result<(), &'static str> {
     expect_distance_failed(&run, DriveFault::Stall, (0.0, 0.0), (0, 0), (5.2604, 5.2604), 1_500)
 }
 
-/// One moving track after both tracks started fails as an encoder anomaly.
+/// One track held still for the sustained window while the other moves fails as
+/// an encoder anomaly.
 fn distance_encoder_anomaly() -> Result<(), &'static str> {
     let params = straight(100.0, DRIVE_FORWARD, 60)?;
     let run = run_drive_sim(params, START_MS, |now| {
         let encoder = match now {
             1_020 => encoder(100, 100, now),
             1_040 => encoder(200, 200, now),
-            1_060 => encoder(200, 300, now),
+            _ if now >= 1_060 => {
+                let steps = (now - 1_060) / 20 + 1;
+                let right = 200 + 10 * u16::try_from(steps).unwrap_or(u16::MAX);
+                encoder(200, right, now)
+            }
             _ => None,
         };
         (encoder, Some(sample(now, 0.0)))
@@ -2240,10 +2363,92 @@ fn distance_encoder_anomaly() -> Result<(), &'static str> {
     expect_distance_failed(
         &run,
         DriveFault::EncoderAnomaly,
-        (0.5260, 0.5260),
-        (100, 100),
+        (0.5260, 1.0521),
+        (100, 200),
         (5.2604, 5.2604),
-        60,
+        260,
+    )
+}
+
+/// A both-zero sample does not reset the still window.
+fn distance_anomaly_both_zero_keeps_window() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let mut right = 210_u16;
+    let run = run_drive_sim(params, START_MS, move |now| {
+        let encoder = match now {
+            1_020 => encoder(100, 100, now),
+            1_040 => encoder(200, 200, now),
+            1_060 | 1_080 => encoder(200, 210, now),
+            _ if (1_100..=1_260).contains(&now) => {
+                right += 10;
+                encoder(200, right, now)
+            }
+            _ => None,
+        };
+        (encoder, Some(sample(now, 0.0)))
+    })?;
+
+    expect_distance_failed(
+        &run,
+        DriveFault::EncoderAnomaly,
+        (0.5260, 0.9995),
+        (100, 190),
+        (5.2604, 5.2604),
+        260,
+    )
+}
+
+/// Duplicate and missing samples do not advance the sample-timestamp window; a
+/// fresh sample 200 ms after the stamp faults.
+fn distance_anomaly_sample_timestamp_window() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let run = run_drive_sim(params, START_MS, |now| {
+        let encoder = match now {
+            1_020 => encoder(100, 100, now),
+            1_040 => encoder(200, 200, now),
+            1_060 => encoder(200, 300, now),
+            1_080 | 1_100 | 1_140..=1_280 => encoder(200, 300, 1_060),
+            1_300 => encoder(200, 400, 1_260),
+            _ => None,
+        };
+        (encoder, Some(sample(now, 0.0)))
+    })?;
+
+    expect_distance_failed(
+        &run,
+        DriveFault::EncoderAnomaly,
+        (0.5260, 1.0521),
+        (100, 200),
+        (5.2604, 5.2604),
+        300,
+    )
+}
+
+/// A track that never starts faults as an anomaly at the end of the grace, well
+/// before `Stall` or `EncoderTimeout`.
+fn distance_dead_encoder_after_grace() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let run = run_drive_sim(params, START_MS, |now| {
+        let encoder = match now {
+            1_020 => encoder(100, 100, now),
+            _ if (1_040..=1_480).contains(&now) && now % 20 == 0 => {
+                let steps = (now - 1_040) / 20 + 1;
+                let right = 100 + 10 * u16::try_from(steps).unwrap_or(u16::MAX);
+                encoder(100, right, now)
+            }
+            1_500 => encoder(100, 340, 1_500),
+            _ => None,
+        };
+        (encoder, Some(sample(now, 0.0)))
+    })?;
+
+    expect_distance_failed(
+        &run,
+        DriveFault::EncoderAnomaly,
+        (0.0, 1.210),
+        (0, 230),
+        (5.2604, 5.2604),
+        500,
     )
 }
 
@@ -2319,6 +2524,26 @@ fn distance_heading_correction() -> Result<(), &'static str> {
     expect_actions(
         &run,
         &[set_tracks(60, 60), wait(1_020), wait(1_040), set_tracks(68, 52)],
+    )
+}
+
+/// Heading correction raises the outer track to hold the loaded Calibration
+/// Floor at the approach base speed.
+fn distance_heading_approach_floor() -> Result<(), &'static str> {
+    let params = straight_with_floor(100.0, DRIVE_FORWARD, 50, 50)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(4), |now| {
+        let encoder = match now {
+            1_020 => encoder(500, 500, now),
+            1_040 => encoder(1_000, 1_000, now),
+            _ => None,
+        };
+        let yaw_deg = if now == 1_040 { 3.0 } else { 0.0 };
+        (encoder, Some(sample(now, yaw_deg)))
+    })?;
+
+    expect_actions(
+        &run,
+        &[set_tracks(50, 50), wait(1_020), wait(1_040), set_tracks(62, 50)],
     )
 }
 
@@ -2852,12 +3077,46 @@ fn continuous_encoder_timeout() -> Result<(), &'static str> {
     expect_failed_without_telemetry(&run, DriveFault::EncoderTimeout)
 }
 
-/// A continuous drive fails on a single-motor-zero anomaly without telemetry.
+/// A continuous drive accepts a single zero-delta sample as progress.
+fn continuous_single_zero_progress() -> Result<(), &'static str> {
+    let run = run_drive_sim_limited(continuous(60), START_MS, Some(8), |now| {
+        let encoder = match now {
+            1_020 => encoder(100, 100, now),
+            1_040 => encoder(200, 200, now),
+            1_060 => encoder(200, 300, now),
+            1_080 => encoder(300, 300, now),
+            _ => None,
+        };
+        (encoder, Some(sample(now, 0.0)))
+    })?;
+
+    expect_actions(
+        &run,
+        &[
+            set_tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(60, 60),
+            wait(1_060),
+            set_tracks(60, 60),
+            wait(1_080),
+            set_tracks(60, 60),
+        ],
+    )
+}
+
+/// A continuous drive fails on a sustained one-track-still anomaly without
+/// telemetry.
 fn continuous_anomaly() -> Result<(), &'static str> {
     let run = run_drive_sim(continuous(60), START_MS, |now| {
         let encoder = match now {
             1_020 => encoder(100, 100, now),
-            1_040 => encoder(100, 200, now),
+            1_040 => encoder(200, 200, now),
+            _ if now >= 1_060 => {
+                let steps = (now - 1_060) / 20 + 1;
+                let right = 200 + 10 * u16::try_from(steps).unwrap_or(u16::MAX);
+                encoder(200, right, now)
+            }
             _ => None,
         };
         (encoder, Some(sample(now, 0.0)))

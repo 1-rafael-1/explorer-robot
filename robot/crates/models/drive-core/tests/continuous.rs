@@ -205,7 +205,7 @@ fn a_continuous_drive_fails_on_encoder_timeout_without_telemetry() {
 }
 
 #[test]
-fn a_continuous_drive_fails_on_a_single_motor_zero_after_both_tracks_started() {
+fn a_continuous_drive_accepts_a_single_motor_zero_after_both_tracks_started() {
     let mut intent = Intent::new(continuous(60), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
     assert_eq!(
@@ -219,8 +219,48 @@ fn a_continuous_drive_fails_on_a_single_motor_zero_after_both_tracks_started() {
         IntentAction::SetTracks { left: 60, right: 60 }
     );
 
+    // A single zero delta on one track is accepted as progress.
     assert_eq!(
         step(&mut intent, 1_060, enc(200, 300, 1_060), yaw(0.0, 1_060)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_080, enc(300, 300, 1_080), yaw(0.0, 1_080)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+    assert_eq!(intent.outcome(), None);
+}
+
+#[test]
+fn a_continuous_drive_fails_on_a_sustained_motor_zero_after_the_window() {
+    let mut intent = Intent::new(continuous(60), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    // Both tracks move once, closing the startup grace.
+    assert_eq!(
+        step(&mut intent, 1_040, enc(200, 200, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    // The left track stands still from 1 060 while the right keeps moving.
+    let mut now_ms = 1_060;
+    let mut right = 200_u16;
+    while now_ms < 1_260 {
+        right += 10;
+        assert_eq!(
+            step(&mut intent, now_ms, enc(200, right, now_ms), yaw(0.0, now_ms)),
+            IntentAction::SetTracks { left: 60, right: 60 }
+        );
+        now_ms += 20;
+    }
+
+    right += 10;
+    assert_eq!(
+        step(&mut intent, 1_260, enc(200, right, 1_260), None),
         IntentAction::Finished
     );
 

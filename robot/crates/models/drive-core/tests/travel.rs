@@ -31,11 +31,17 @@ fn scale() -> DirectionalDistanceScale {
 
 /// A straight distance parameter set.
 fn straight(distance_cm: f32, direction: DriveDirection, speed: u8) -> IntentParams {
+    straight_with_floor(distance_cm, direction, speed, 0)
+}
+
+/// A straight distance parameter set with an explicit calibration floor.
+fn straight_with_floor(distance_cm: f32, direction: DriveDirection, speed: u8, approach_floor: u8) -> IntentParams {
     IntentParams::DriveDistance {
         kind: DriveDistanceKind::Straight { distance_cm },
         direction,
         speed,
         scale: scale(),
+        approach_floor,
     }
 }
 

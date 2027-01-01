@@ -91,6 +91,13 @@ const STALL_TIMEOUT_MS: u64 = 1500;
 /// 500 ms is about twice that plus breakaway margin, and one third of the
 /// 1500 ms stall timeout.
 const STARTUP_GRACE_MS: u64 = 500;
+/// Sustained one-track-still window for the Encoder Anomaly (milliseconds).
+///
+/// Provisional: capture-tuned from the low-speed approach captures. At a slow
+/// rolling speed a single zero delta on one track is normal encoder
+/// quantisation, so only a track held still for this sample-timestamp window
+/// while the other moves is a genuine anomaly.
+const ENCODER_ANOMALY_WINDOW_MS: u64 = 200;
 /// Upper bound on the initial heading-reference wait (milliseconds).
 const HEADING_REFERENCE_WAIT_MS: u64 = 50;
 /// Poll interval inside the heading-reference wait (milliseconds).
@@ -178,7 +185,7 @@ enum Phase {
 
 /// What one encoder read produced.
 enum EncoderRead {
-    /// A fresh, non-zero delta on both tracks was accumulated.
+    /// A fresh sample with at least one moving track was accumulated.
     Progress,
     /// No fresh sample, a stale one, or a zero delta: no motor update this tick.
     NoUpdate,
@@ -196,6 +203,9 @@ pub struct DistanceState {
     direction: DriveDirection,
     /// Base speed magnitude (0-100).
     base_speed: u8,
+    /// Calibration Floor of the loaded Motor Calibration Curve, in whole
+    /// percent; zero when no curve is loaded.
+    approach_floor: u8,
     /// Target revolutions for the left track sprocket.
     target_left_revs: f32,
     /// Target revolutions for the right track sprocket.
@@ -240,6 +250,10 @@ pub struct DistanceState {
     last_encoder_measurement: Option<EncoderSample>,
     /// Absolute time of the first track command, for the startup grace.
     startup_grace_started_ms: Option<u64>,
+    /// Sample timestamp of the first zero left delta in the current still run.
+    left_zero_since_ms: Option<u64>,
+    /// Sample timestamp of the first zero right delta in the current still run.
+    right_zero_since_ms: Option<u64>,
     /// Whether the left track has produced a non-zero delta since that command.
     left_moved_since_start: bool,
     /// Whether the right track has produced a non-zero delta since that command.
@@ -274,6 +288,7 @@ impl DistanceState {
         direction: DriveDirection,
         base_speed: u8,
         scales: DirectionalDistanceScale,
+        approach_floor: u8,
         started_at_ms: u64,
     ) -> Self {
         // Both tracks in one leg share the travel direction's scale; an
@@ -334,6 +349,7 @@ impl DistanceState {
             kind,
             direction,
             base_speed,
+            approach_floor,
             target_left_revs,
             target_right_revs,
             inner_left,
@@ -355,6 +371,8 @@ impl DistanceState {
             last_encoder_seen_ms: started_at_ms,
             last_encoder_measurement: None,
             startup_grace_started_ms: None,
+            left_zero_since_ms: None,
+            right_zero_since_ms: None,
             left_moved_since_start: false,
             right_moved_since_start: false,
             started_at_ms,
@@ -381,6 +399,7 @@ impl DistanceState {
             direction,
             base_speed,
             DirectionalDistanceScale::nominal(),
+            0,
             started_at_ms,
         );
         state.mode = Mode::Continuous;
@@ -539,7 +558,7 @@ impl DistanceState {
                         self.begin_travel_landing(now_ms);
                         return self.make_step(IntentAction::BrakeAll);
                     }
-                    travel::approach_speed(self.base_speed, remaining.max(0.0))
+                    travel::approach_speed(self.base_speed, remaining.max(0.0), self.approach_floor)
                 }
                 DriveDistanceKind::CurveArc { .. } => {
                     let remaining = (self.target_inner_revs - self.progress_revs()).max(0.0);
@@ -552,7 +571,7 @@ impl DistanceState {
                         self.phase = Phase::Stopping;
                         return self.make_step(IntentAction::SetTracks { left: 0, right: 0 });
                     }
-                    travel::approach_speed(self.base_speed, remaining)
+                    travel::approach_speed(self.base_speed, remaining, self.approach_floor)
                 }
             },
             // No target: run at the commanded speed until an interrupt arrives.
@@ -593,6 +612,23 @@ impl DistanceState {
         let right_delta = calculate_delta_u16(measurement.right, previous.right);
         self.last_encoder_measurement = Some(measurement);
 
+        // The anomaly window is keyed on the encoder sample timestamp, not the
+        // control tick: duplicate and missing samples do not advance it.
+        if left_delta == 0 {
+            if self.left_zero_since_ms.is_none() {
+                self.left_zero_since_ms = Some(measurement.timestamp_ms);
+            }
+        } else {
+            self.left_zero_since_ms = None;
+        }
+        if right_delta == 0 {
+            if self.right_zero_since_ms.is_none() {
+                self.right_zero_since_ms = Some(measurement.timestamp_ms);
+            }
+        } else {
+            self.right_zero_since_ms = None;
+        }
+
         let both_started = self.left_moved_since_start && self.right_moved_since_start;
         let grace_open = !both_started
             && self
@@ -608,8 +644,20 @@ impl DistanceState {
 
         // Exactly one track has a zero delta. During the Start Ramp the tracks
         // can break away a sample apart; fault only once the grace has ended.
+        // Once the grace is closed, a single zero sample is normal quantisation
+        // at low rolling speed; fault only after the still track has been held
+        // for the sustained window while the other track moves.
         if (left_delta == 0 || right_delta == 0) && !grace_open {
-            return EncoderRead::Failed(DriveFault::EncoderAnomaly);
+            let zero_since = if left_delta == 0 {
+                self.left_zero_since_ms
+            } else {
+                self.right_zero_since_ms
+            };
+            let sustained = zero_since
+                .is_some_and(|since| measurement.timestamp_ms.saturating_sub(since) >= ENCODER_ANOMALY_WINDOW_MS);
+            if sustained {
+                return EncoderRead::Failed(DriveFault::EncoderAnomaly);
+            }
         }
 
         if left_delta != 0 {
@@ -699,10 +747,38 @@ impl DistanceState {
             let correction = (STRAIGHT_IMU_KP * heading_error).clamp(-max_correction, max_correction);
             let corrected_left = (roundf(f32::from(left_speed) + correction) as i8).clamp(-100, 100);
             let corrected_right = (roundf(f32::from(right_speed) - correction) as i8).clamp(-100, 100);
-            return (corrected_left, corrected_right);
+            return self.clamp_approach_floor(corrected_left, corrected_right);
         }
 
-        (left_speed, right_speed)
+        self.clamp_approach_floor(left_speed, right_speed)
+    }
+
+    /// Hold both corrected track magnitudes at or above the approach floor.
+    ///
+    /// The lower bound is the smaller of the intent's requested base speed and
+    /// the loaded calibration floor, so a drive requested below the floor is not
+    /// lifted to it. When heading correction pushes the slower track below the
+    /// bound, both tracks are raised by the shortfall: the slower track reaches
+    /// the floor and the faster track rises with it, preserving the heading
+    /// correction differential. The ±100 bounds still apply.
+    #[allow(clippy::cast_possible_wrap)]
+    fn clamp_approach_floor(&self, left: i8, right: i8) -> (i8, i8) {
+        if self.mode != Mode::Target || self.approach_floor == 0 {
+            return (left, right);
+        }
+        let floor = self.approach_floor.min(self.base_speed).min(MAX_SPEED);
+        let left_magnitude = left.unsigned_abs();
+        let right_magnitude = right.unsigned_abs();
+        let min_magnitude = left_magnitude.min(right_magnitude);
+        if min_magnitude >= floor {
+            return (left, right);
+        }
+        let deficit = floor - min_magnitude;
+        let left_target = left_magnitude.saturating_add(deficit).min(MAX_SPEED) as i8;
+        let right_target = right_magnitude.saturating_add(deficit).min(MAX_SPEED) as i8;
+        let left_target = if left < 0 { -left_target } else { left_target };
+        let right_target = if right < 0 { -right_target } else { right_target };
+        (left_target, right_target)
     }
 
     /// Seed the shared Travel Landing from the straight Undershoot Handoff.

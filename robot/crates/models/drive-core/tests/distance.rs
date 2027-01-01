@@ -69,12 +69,30 @@ fn straight_with_scale(
     speed: u8,
     scale: DirectionalDistanceScale,
 ) -> IntentParams {
+    straight_with_scale_and_floor(distance_cm, direction, speed, scale, 0)
+}
+
+/// A straight distance parameter set with an explicit directional pair and
+/// calibration floor.
+fn straight_with_scale_and_floor(
+    distance_cm: f32,
+    direction: DriveDirection,
+    speed: u8,
+    scale: DirectionalDistanceScale,
+    approach_floor: u8,
+) -> IntentParams {
     IntentParams::DriveDistance {
         kind: DriveDistanceKind::Straight { distance_cm },
         direction,
         speed,
         scale,
+        approach_floor,
     }
+}
+
+/// A straight distance parameter set with an explicit calibration floor.
+fn straight_with_floor(distance_cm: f32, direction: DriveDirection, speed: u8, approach_floor: u8) -> IntentParams {
+    straight_with_scale_and_floor(distance_cm, direction, speed, scale(), approach_floor)
 }
 
 /// A curve-arc parameter set with the shared ten-counts-per-cm pair.
@@ -97,6 +115,20 @@ fn curve_with_scale(
     speed: u8,
     scale: DirectionalDistanceScale,
 ) -> IntentParams {
+    curve_with_scale_and_floor(radius_cm, arc_length_cm, turn, direction, speed, scale, 0)
+}
+
+/// A curve-arc parameter set with an explicit directional pair and calibration
+/// floor.
+fn curve_with_scale_and_floor(
+    radius_cm: f32,
+    arc_length_cm: f32,
+    turn: TurnDirection,
+    direction: DriveDirection,
+    speed: u8,
+    scale: DirectionalDistanceScale,
+    approach_floor: u8,
+) -> IntentParams {
     IntentParams::DriveDistance {
         kind: DriveDistanceKind::CurveArc {
             radius_cm,
@@ -106,6 +138,7 @@ fn curve_with_scale(
         direction,
         speed,
         scale,
+        approach_floor,
     }
 }
 
@@ -345,6 +378,46 @@ fn the_ramp_holds_the_approach_end_speed_floor() {
 }
 
 #[test]
+fn the_ramp_holds_the_calibration_floor_above_the_approach_end_speed() {
+    // The same 6-count remainder with a loaded 50 % Calibration Floor: the
+    // scaled 4 % is raised to the 50 % floor instead of the 15 % approach floor.
+    let mut intent = Intent::new(straight_with_floor(2.1, FORWARD, 100, 50), START_MS);
+    assert_eq!(
+        start(&mut intent, 0.0),
+        IntentAction::SetTracks { left: 100, right: 100 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    assert_eq!(
+        step(&mut intent, 1_040, enc(515, 515, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 50, right: 50 }
+    );
+}
+
+#[test]
+fn a_low_calibration_floor_keeps_the_approach_end_speed() {
+    // A 10 % Calibration Floor is below the 15 % approach floor, so the end
+    // speed stays 15 %.
+    let mut intent = Intent::new(straight_with_floor(2.1, FORWARD, 100, 10), START_MS);
+    assert_eq!(
+        start(&mut intent, 0.0),
+        IntentAction::SetTracks { left: 100, right: 100 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    assert_eq!(
+        step(&mut intent, 1_040, enc(515, 515, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 15, right: 15 }
+    );
+}
+
+#[test]
 fn a_distance_inside_the_tolerance_finishes_on_the_first_step() {
     // 0.1 cm is 0.0053 revolutions, inside the 0.01 tolerance: no motor command.
     let mut intent = Intent::new(straight(0.1, FORWARD, 60), START_MS);
@@ -552,7 +625,7 @@ fn an_asymmetric_start_within_the_grace_is_not_a_fault() {
 }
 
 #[test]
-fn a_single_motor_zero_after_both_tracks_started_faults() {
+fn a_single_motor_zero_after_both_tracks_started_is_accepted_as_progress() {
     let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
     assert_eq!(
@@ -566,9 +639,61 @@ fn a_single_motor_zero_after_both_tracks_started_faults() {
         IntentAction::SetTracks { left: 60, right: 60 }
     );
 
-    // Now a single track standing still is a genuine anomaly.
+    // A single zero delta on one track is normal quantisation at low rolling
+    // speed: accept the sample and accumulate the moving track's counts.
     assert_eq!(
         step(&mut intent, 1_060, enc(200, 300, 1_060), yaw(0.0, 1_060)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_080, enc(300, 300, 1_080), yaw(0.0, 1_080)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    assert_eq!(intent.outcome(), None);
+    assert_distance_telemetry(
+        intent.cancellation_telemetry(1_080),
+        (1.0521, 1.0521),
+        (200, 200),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        80,
+    );
+}
+
+#[test]
+fn a_sustained_single_motor_zero_faults_after_the_window() {
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    // Both tracks move once, closing the startup grace.
+    assert_eq!(
+        step(&mut intent, 1_040, enc(200, 200, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    // The left track stands still from 1 060 while the right advances 10 counts
+    // every sample. The moving samples through 1 240 are accepted as progress.
+    let mut now_ms = 1_060;
+    let mut right = 200_u16;
+    while now_ms < 1_260 {
+        right += 10;
+        assert_eq!(
+            step(&mut intent, now_ms, enc(200, right, now_ms), yaw(0.0, now_ms)),
+            IntentAction::SetTracks { left: 60, right: 60 }
+        );
+        now_ms += 20;
+    }
+
+    // At 1 260 the zero stamp held for 200 ms: the sustained window faults
+    // before the sample is accumulated.
+    right += 10;
+    assert_eq!(
+        step(&mut intent, 1_260, enc(200, right, 1_260), None),
         IntentAction::Finished
     );
 
@@ -577,11 +702,128 @@ fn a_single_motor_zero_after_both_tracks_started_faults() {
     assert_eq!(fault.label(), "EncoderAnomaly");
     assert_distance_telemetry(
         telemetry,
-        (0.5260, 0.5260),
-        (100, 100),
+        (0.5260, 1.0521),
+        (100, 200),
         (5.2604, 5.2604),
         (Some(0.0), Some(0.0)),
-        60,
+        260,
+    );
+}
+
+#[test]
+fn a_both_zero_sample_does_not_reset_the_still_window() {
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_040, enc(200, 200, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    // The left track stops at 1 060; the right advances once, then a both-zero
+    // sample arrives at 1 080. That sample must not clear the left still stamp.
+    assert_eq!(
+        step(&mut intent, 1_060, enc(200, 210, 1_060), yaw(0.0, 1_060)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_080, enc(200, 210, 1_080), yaw(0.0, 1_080)),
+        IntentAction::WaitUntil { deadline_ms: 1_100 }
+    );
+
+    let mut now_ms = 1_100;
+    let mut right = 210_u16;
+    while now_ms < 1_260 {
+        right += 10;
+        assert_eq!(
+            step(&mut intent, now_ms, enc(200, right, now_ms), yaw(0.0, now_ms)),
+            IntentAction::SetTracks { left: 60, right: 60 }
+        );
+        now_ms += 20;
+    }
+
+    // 200 ms after the first zero at 1 060, not 200 ms after the both-zero
+    // sample at 1 080: the window was not reset.
+    right += 10;
+    assert_eq!(
+        step(&mut intent, 1_260, enc(200, right, 1_260), None),
+        IntentAction::Finished
+    );
+
+    let (fault, telemetry) = failed(intent.outcome());
+    assert_eq!(fault, DriveFault::EncoderAnomaly);
+    assert_distance_telemetry(
+        telemetry,
+        (0.5260, 0.9995),
+        (100, 190),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        260,
+    );
+}
+
+#[test]
+fn a_duplicate_or_missing_sample_does_not_advance_the_still_window() {
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_040, enc(200, 200, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    // The left track stops at 1 060; the right advances once.
+    assert_eq!(
+        step(&mut intent, 1_060, enc(200, 300, 1_060), yaw(0.0, 1_060)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    // Duplicate sample timestamps and a missing sample do not advance the
+    // sample-timestamp window even as the control clock passes 1 260.
+    assert_eq!(
+        step(&mut intent, 1_080, enc(200, 300, 1_060), yaw(0.0, 1_080)),
+        IntentAction::WaitUntil { deadline_ms: 1_100 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_100, enc(200, 300, 1_060), yaw(0.0, 1_100)),
+        IntentAction::WaitUntil { deadline_ms: 1_120 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_120, None, yaw(0.0, 1_120)),
+        IntentAction::WaitUntil { deadline_ms: 1_140 }
+    );
+    let mut now_ms = 1_140;
+    while now_ms <= 1_280 {
+        assert_eq!(
+            step(&mut intent, now_ms, enc(200, 300, 1_060), yaw(0.0, now_ms)),
+            IntentAction::WaitUntil {
+                deadline_ms: now_ms + 20
+            }
+        );
+        now_ms += 20;
+    }
+
+    // A new sample timestamp 200 ms after the zero stamp faults promptly.
+    assert_eq!(
+        step(&mut intent, 1_300, enc(200, 400, 1_260), None),
+        IntentAction::Finished
+    );
+
+    let (fault, telemetry) = failed(intent.outcome());
+    assert_eq!(fault, DriveFault::EncoderAnomaly);
+    assert_distance_telemetry(
+        telemetry,
+        (0.5260, 1.0521),
+        (100, 200),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        300,
     );
 }
 
@@ -665,7 +907,7 @@ fn one_track_never_starting_faults_after_the_grace() {
 }
 
 #[test]
-fn a_mid_leg_single_motor_zero_still_faults() {
+fn a_mid_leg_single_motor_zero_is_accepted_as_progress() {
     let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
     assert_eq!(
@@ -689,9 +931,73 @@ fn a_mid_leg_single_motor_zero_still_faults() {
         now_ms += 20;
     }
 
-    // A single-track zero mid-leg is not a start asymmetry and still faults.
+    // A single-track zero mid-leg is accepted as progress, then both move again.
     assert_eq!(
-        step(&mut intent, 2_020, enc(counts, counts + 10, 2_020), None),
+        step(&mut intent, 2_020, enc(counts, counts + 10, 2_020), yaw(0.0, 2_020)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+    assert_eq!(
+        step(
+            &mut intent,
+            2_040,
+            enc(counts + 10, counts + 20, 2_040),
+            yaw(0.0, 2_040)
+        ),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    assert_eq!(intent.outcome(), None);
+    assert_distance_telemetry(
+        intent.cancellation_telemetry(2_040),
+        (2.6302, 2.6828),
+        (500, 510),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        1_040,
+    );
+}
+
+#[test]
+fn a_mid_leg_dead_track_faults_before_stall_and_encoder_timeout() {
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_040, enc(110, 110, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    let mut now_ms = 1_060;
+    let mut counts = 110;
+    while now_ms <= 2_000 {
+        counts += 10;
+        assert_eq!(
+            step(&mut intent, now_ms, enc(counts, counts, now_ms), yaw(0.0, now_ms)),
+            IntentAction::SetTracks { left: 60, right: 60 }
+        );
+        now_ms += 20;
+    }
+
+    // The left track dies mid-leg while fresh samples keep arriving and the
+    // right track keeps moving; the sustained window fails at 2 220 (200 ms),
+    // far before the 1 500 ms Stall and with no 300 ms EncoderTimeout.
+    let mut now_ms = 2_020;
+    let mut right = counts;
+    while now_ms < 2_220 {
+        right += 10;
+        assert_eq!(
+            step(&mut intent, now_ms, enc(590, right, now_ms), yaw(0.0, now_ms)),
+            IntentAction::SetTracks { left: 60, right: 60 }
+        );
+        now_ms += 20;
+    }
+
+    right += 10;
+    assert_eq!(
+        step(&mut intent, 2_220, enc(590, right, 2_220), None),
         IntentAction::Finished
     );
 
@@ -700,11 +1006,11 @@ fn a_mid_leg_single_motor_zero_still_faults() {
     assert_eq!(fault.label(), "EncoderAnomaly");
     assert_distance_telemetry(
         telemetry,
-        (2.5776, 2.5776),
-        (490, 490),
+        (2.5776, 3.1036),
+        (490, 590),
         (5.2604, 5.2604),
         (Some(0.0), Some(0.0)),
-        1_020,
+        1_220,
     );
 }
 
@@ -925,6 +1231,95 @@ fn a_reverse_curve_negates_the_expected_yaw() {
 }
 
 // ── Straight-line IMU heading hold ──────────────────────────────────────────
+
+#[test]
+fn the_heading_correction_holds_the_calibration_floor_at_base_speed() {
+    // 3° at the 50 % base with a 50 % floor: correction 6 gives 56 / 44. The
+    // slower track is raised to the 50 % floor and the outer track rises by the
+    // same 6-unit shortfall, keeping the 12-unit differential: 62 / 50.
+    let mut intent = Intent::new(straight_with_floor(100.0, FORWARD, 50, 50), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 50, right: 50 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    assert_eq!(
+        step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(3.0, 1_040)),
+        IntentAction::SetTracks { left: 62, right: 50 }
+    );
+}
+
+#[test]
+fn the_heading_correction_holds_the_calibration_floor_above_base_speed() {
+    // 3° at 55 % with a 50 % floor: correction 6 gives 61 / 49; the 1-unit
+    // shortfall raises both to 62 / 50.
+    let mut intent = Intent::new(straight_with_floor(100.0, FORWARD, 55, 50), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 55, right: 55 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    assert_eq!(
+        step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(3.0, 1_040)),
+        IntentAction::SetTracks { left: 62, right: 50 }
+    );
+}
+
+#[test]
+fn the_heading_correction_does_not_lift_a_base_below_the_floor() {
+    // 5° at a 40 % base with a 50 % floor: the correction clamp is 6, giving
+    // 46 / 34. The effective floor is min(40, 50) = 40, so the 6-unit shortfall
+    // raises both to 52 / 40 rather than lifting both to the 50 % floor.
+    let mut intent = Intent::new(straight_with_floor(100.0, FORWARD, 40, 50), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 40, right: 40 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    assert_eq!(
+        step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(5.0, 1_040)),
+        IntentAction::SetTracks { left: 52, right: 40 }
+    );
+}
+
+#[test]
+fn the_heading_correction_has_no_floor_without_a_loaded_curve() {
+    // With no curve loaded (floor 0) the 3° correction at 50 % stays 56 / 44.
+    let mut intent = Intent::new(straight(100.0, FORWARD, 50), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 50, right: 50 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    assert_eq!(
+        step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(3.0, 1_040)),
+        IntentAction::SetTracks { left: 56, right: 44 }
+    );
+}
+
+#[test]
+fn the_heading_correction_holds_the_calibration_floor_in_reverse() {
+    // The reverse mirror: 3° at −50 % gives −44 / −56, raised by the 6-unit
+    // shortfall to −50 / −62 with the same 12-unit differential.
+    let mut intent = Intent::new(straight_with_floor(100.0, REVERSE, 50, 50), START_MS);
+    assert_eq!(
+        start(&mut intent, 0.0),
+        IntentAction::SetTracks { left: -50, right: -50 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    assert_eq!(
+        step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(3.0, 1_040)),
+        IntentAction::SetTracks { left: -50, right: -62 }
+    );
+}
 
 #[test]
 fn a_straight_drive_holds_the_captured_heading() {

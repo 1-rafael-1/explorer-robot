@@ -81,6 +81,7 @@ fn straight_intent(start_ms: u64) -> Intent {
             direction: DriveDirection::Forward,
             speed: 60,
             scale: DirectionalDistanceScale::new(Some(scale), Some(scale)),
+            approach_floor: 0,
         },
         start_ms,
     )
