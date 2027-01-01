@@ -89,8 +89,8 @@
 //! - [`sensors::control`]: IMU and encoder start/stop helpers.
 //!
 //! ## Calibration
-//! - [`calibration`]: Calibration controller and the motor, DMP compass and
-//!   distance procedures.
+//! - [`calibration`]: Calibration controller and the motor, DMP compass,
+//!   Attitude Zero, distance and Drive Tuning procedures.
 
 // ── Loop orchestration ────────────────────────────────────────────────────────
 mod dispatch;

@@ -81,8 +81,9 @@ pub(super) async fn init(
     let approach_floor = calibration::get_motor_curve()
         .await
         .map_or(0, |curve| curve.floor_percent());
+    let tuning = calibration::get_drive_tuning().await;
     let started_at_ms = Instant::now().as_millis();
-    let mut model = Intent::new(
+    let mut model = Intent::new_with_tuning(
         IntentParams::DriveDistance {
             kind,
             direction,
@@ -90,6 +91,7 @@ pub(super) async fn init(
             scale: scales,
             approach_floor,
         },
+        tuning,
         started_at_ms,
     );
 
@@ -122,8 +124,13 @@ pub(super) async fn init(
 /// [`init`], but has no trivial-distance early exit because it never completes.
 /// Only an interrupt or a fault can end it.
 pub(super) async fn init_continuous(direction: DriveDirection, speed: u8, completion_requested: bool) -> ActiveIntent {
+    let tuning = calibration::get_drive_tuning().await;
     let started_at_ms = Instant::now().as_millis();
-    let model = Intent::new(IntentParams::DriveContinuous { direction, speed }, started_at_ms);
+    let model = Intent::new_with_tuning(
+        IntentParams::DriveContinuous { direction, speed },
+        tuning,
+        started_at_ms,
+    );
 
     start_sensors(&DriveDistanceKind::Straight { distance_cm: 0.0 }).await;
 

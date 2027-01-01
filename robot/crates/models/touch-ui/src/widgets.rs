@@ -21,6 +21,7 @@ use crate::{
     basic_motor::{BasicMotorReadout, BasicMotorSummary, SUMMARY_TABLE_ROWS},
     buffer::{TEXT_BUF_LEN, TextBuf},
     distance_cal::{DistanceCalibrationResult, REPORT_ROWS as DISTANCE_CALIBRATION_REPORT_ROWS},
+    drive_tuning::{DriveTuningResult, REPORT_ROWS as DRIVE_TUNING_REPORT_ROWS},
     geometry::{
         BUTTON_BORDER_W, BUTTON_PAD, DIVIDER_H, FB_W, HEADER_H, LINK_INFO_ROWS, PANEL_BORDER, SCROLL_MIN_THUMB_H,
         SCROLL_W, basic_motor_label_rect, basic_motor_readout_area, basic_motor_summary_area,
@@ -378,6 +379,7 @@ where
             Readout::TurnsTest(readout) => draw_row_readout(d, readout)?,
             Readout::TurnsTestSummary(summary) => draw_row_readout(d, summary)?,
             Readout::DistanceCalibration(result) => draw_row_readout(d, result)?,
+            Readout::DriveTuning(result) => draw_row_readout(d, result)?,
         }
     } else {
         // With a bar, the body sits in the space above it so the two cannot overlap.
@@ -725,6 +727,15 @@ impl RowReadout for StraightDriveSummary {
 impl RowReadout for DistanceCalibrationResult {
     const BAND: RowBand = RowBand::Full;
     const ROWS: usize = DISTANCE_CALIBRATION_REPORT_ROWS;
+
+    fn row_text(&self, index: usize) -> TextBuf {
+        Self::row(self, index)
+    }
+}
+
+impl RowReadout for DriveTuningResult {
+    const BAND: RowBand = RowBand::Full;
+    const ROWS: usize = DRIVE_TUNING_REPORT_ROWS;
 
     fn row_text(&self, index: usize) -> TextBuf {
         Self::row(self, index)

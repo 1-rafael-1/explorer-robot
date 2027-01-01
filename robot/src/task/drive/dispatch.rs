@@ -256,7 +256,7 @@ impl DriveLoop {
         // An explicit idle disarms the pair: the robot is parked, and the next
         // movement re-arms it through the Floor-Drop Gate.
         crate::task::sensors::rangefinder::disable().await;
-        self.active_intent = Some(brake_coast::init_idle(duration_ms, completion_requested));
+        self.active_intent = Some(brake_coast::init_idle(duration_ms, completion_requested).await);
     }
 
     /// Handle a `Standby` command.

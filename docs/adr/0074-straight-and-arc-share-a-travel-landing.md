@@ -14,7 +14,7 @@ stays a separate shared **Fine Correction** extracted from Rotate Exact.
 (straight in-flight heading loop quieted); amended 2027-01-01 (straight in-flight heading loop
 integral action); amended 2027-01-01 (straight heading damping and per-handoff landing
 tolerance); amended 2027-01-01 (straight fine landing resolution, fallback and short-step
-stopping).
+stopping); amended 2027-01-01 (per-robot drive tuning calibration).
 
 **Considered Options**
 
@@ -95,9 +95,11 @@ runtime captures cannot answer a question.
   duplicated.
 - Position is never verified at rest: the delivery is a better prediction and a local correction
   loop, not a ground-truth measurement; the floor gates remain external.
-- No new calibration Procedure or IMU or deceleration calibration is introduced; the pure model
-  keeps every floor-dependent value and learned state explicit so a calibration can be added later
-  only if floor evidence requires a stable constant.
+- No new calibration Procedure, IMU calibration or deceleration calibration is introduced by this
+  decision; the pure model keeps every floor-dependent value and learned state explicit. ADR-0075
+  later adds a panel-only **Drive Tuning Calibration** for robot-intrinsic tuning only; the Travel
+  Landing's local stop learning, the floor-dependent distance scales and the no-stored-profile
+  rule below are unchanged.
 - Robot package version bumps with the implementation; no Link Protocol, Bridge or Remote change.
 
 ---
@@ -203,3 +205,18 @@ The cross-track trade-off is deliberate and bounded: the 0.2° target remains (`
 ≈ 0.52 cm`), while the worst-case accepted fallback of 0.5° is `150 cm × sin(0.5°) ≈ 1.3 cm` of
 cross-track over 150 cm, and is accepted only when the step quantum prevents a finer landing
 (typical expected error ≤0.3°, about 0.8 cm). No wire, Bridge or Remote change is introduced.
+
+---
+
+**Amendment (2027-01-01, per-robot drive tuning calibration).** ADR-0075 adds a panel-only
+**Drive Tuning Calibration** and a versioned per-robot **Drive Tuning record** for the
+robot-intrinsic control-law tuning (static stillness thresholds and rest delta, stop-time and
+stop-observation gates, motion-onset gates, the motor-floor-derived Correction Step effort ladder
+and the straight heading gains), so the compiled `tuning.rs` values become hardwired starting
+defaults used only when no valid record is loaded. This amends only the "no new calibration
+Procedure" consequence above and leaves this decision's Travel Landing, local per-stop learning
+and exclusions intact: there is still no geometry calibration, no per-floor table, no stored
+stop/deceleration profile and no accelerometer calibration, and the floor-dependent Directional
+Distance Scale + Direction Speed Trim stay with Distance Calibration on the floor in use. The
+Drive Tuning Calibration is panel-only with no wire `ProcedureId`, Catalogue, Link Protocol,
+Bridge or Remote change.

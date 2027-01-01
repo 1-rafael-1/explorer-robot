@@ -14,8 +14,8 @@
 //! Rest reaches the target, crosses it, or times out strictly after `S + 400`.
 
 use drive_core::{
-    Correction, CorrectionTerminal, DriveFault, FineLandingPolicy, Handoff, HandoffTimes, IntentAction, Observation,
-    RotationDirection, StopModel, YawRateEstimator, YawSample,
+    Correction, CorrectionTerminal, DriveFault, DriveTuning, FineLandingPolicy, Handoff, HandoffTimes, IntentAction,
+    Observation, RotationDirection, StopModel, YawRateEstimator, YawSample,
 };
 
 /// The rotation landing's shared tolerance (degrees).
@@ -134,6 +134,7 @@ fn handoff_with_policy_and_stop(
         },
         estimator,
         stop_model,
+        tuning: DriveTuning::DEFAULT,
     }
 }
 
@@ -465,6 +466,7 @@ fn shared_landing_fails_with_rotation_timeout_past_the_owning_deadline() {
         },
         estimator: estimator(&[(1_020, 0.0), (1_040, -2.0)]),
         stop_model: StopModel::new(),
+        tuning: DriveTuning::DEFAULT,
     });
     let (actions, finished_at, terminal) = run(&mut correction, HANDOFF_MS, sampled(&[(1_060, -9.8)]));
 

@@ -100,6 +100,8 @@ pub enum InfoPage {
     Dmp,
     /// The Attitude Zero calibration.
     Attitude,
+    /// The per-robot Drive Tuning record and applied tuning.
+    DriveTuning,
     /// Uptime and reset cause.
     Runtime,
     /// The sensor states.
@@ -118,6 +120,7 @@ impl InfoPage {
             Self::Distance => "Distance",
             Self::Dmp => "DMP",
             Self::Attitude => "Attitude",
+            Self::DriveTuning => "Drive Tuning",
             Self::Runtime => "Runtime",
             Self::Sensors => "Sensors",
         }
@@ -125,12 +128,12 @@ impl InfoPage {
 
     /// The screen Back returns to.
     ///
-    /// The five calibration pages return to the calibration submenu; every other
+    /// The six calibration pages return to the calibration submenu; every other
     /// page returns to the section menu.
     #[must_use]
     pub const fn parent(self) -> Screen {
         match self {
-            Self::MotorCal | Self::MotorCurve | Self::Distance | Self::Dmp | Self::Attitude => {
+            Self::MotorCal | Self::MotorCurve | Self::Distance | Self::Dmp | Self::Attitude | Self::DriveTuning => {
                 Screen::SystemInfoCalibration
             }
             Self::Firmware | Self::Power | Self::Runtime | Self::Sensors => Screen::SystemInfo,
@@ -145,6 +148,10 @@ impl InfoPage {
             Self::MotorCal => 8,
             Self::Distance => 10,
             Self::Attitude => 3,
+            // The Drive Tuning page carries the status and applied source, the
+            // record identity, the stillness and stop-derived values, the
+            // motion-onset gate and the straight heading gains.
+            Self::DriveTuning => 12,
             // The Motor Curve table has eleven rows. The DMP page also needs eleven:
             // status and snapshot version plus nine bias words, one per row, because
             // three unrestricted `i32`s do not fit the value column on one row.
@@ -168,6 +175,7 @@ impl InfoPage {
             Self::Distance => distance_row(info, index),
             Self::Dmp => dmp_row(info, index),
             Self::Attitude => attitude_row(info, index),
+            Self::DriveTuning => drive_tuning_row(info, index),
             Self::Runtime => runtime_row(info, index),
             Self::Sensors => sensors_row(info, index),
         }
@@ -367,6 +375,74 @@ fn attitude_row(info: &SystemInfo, index: usize) -> InfoRow {
         1 => info_row("Pitch", degrees_text(attitude.pitch_deg)),
         2 => info_row("Roll", degrees_text(attitude.roll_deg)),
         _ => placeholder_row(),
+    }
+}
+
+/// Build the Drive Tuning page's row `index`.
+///
+/// The page shows the applied status, where the applied tuning came from
+/// (record, compiled defaults or a stale source motor calibration), the record
+/// identity and the derived robot-intrinsic values the drive reads.
+fn drive_tuning_row(info: &SystemInfo, index: usize) -> InfoRow {
+    let drive_tuning = &info.calibration.drive_tuning;
+    match index {
+        0 => info_row("Status", status_text(info.drive_tuning_calibration)),
+        1 => info_row("Applied", drive_tuning_source_text(drive_tuning.source)),
+        2 => info_row("Record ver", number_text(drive_tuning.record_version.map(u32::from))),
+        3 => info_row("Run id", number_text(drive_tuning.run_id)),
+        4 => info_row("Motor run", number_text(drive_tuning.source_motor_run_id)),
+        5 => info_row("Motor floor", percent_text(drive_tuning.source_motor_floor_percent)),
+        6 => info_row(
+            "Still acc",
+            drive_tuning.tuning.map_or_else(unknown, |tuning| {
+                text(format_args!("{:.3} g", tuning.still_accel_residual_g))
+            }),
+        ),
+        7 => info_row(
+            "Still gyro",
+            drive_tuning
+                .tuning
+                .map_or_else(unknown, |tuning| text(format_args!("{:.2} dps", tuning.still_gyro_dps))),
+        ),
+        8 => info_row(
+            "Rest delta",
+            drive_tuning
+                .tuning
+                .map_or_else(unknown, |tuning| text(format_args!("{:.3} deg", tuning.rest_delta_deg))),
+        ),
+        9 => info_row(
+            "Stop time",
+            drive_tuning.tuning.map_or_else(unknown, |tuning| {
+                text(format_args!("{:.0} ms", tuning.default_stop_time_ms))
+            }),
+        ),
+        10 => info_row(
+            "Onset",
+            drive_tuning.tuning.map_or_else(unknown, |tuning| {
+                text(format_args!("{:.4} deg/ms", tuning.motion_onset_rate_deg_per_ms))
+            }),
+        ),
+        11 => info_row(
+            "Heading PID",
+            drive_tuning.tuning.map_or_else(unknown, |tuning| {
+                text(format_args!(
+                    "{:.2} {:.2} {:.2}",
+                    tuning.straight_imu_kp, tuning.straight_imu_ki, tuning.straight_imu_kd
+                ))
+            }),
+        ),
+        _ => placeholder_row(),
+    }
+}
+
+/// The applied Drive Tuning source label, or the unknown marker before any
+/// resolution.
+fn drive_tuning_source_text(source: Option<drive_core::drive_tuning::DriveTuningSource>) -> TextBuf {
+    match source {
+        Some(drive_core::drive_tuning::DriveTuningSource::Record) => text(format_args!("Record")),
+        Some(drive_core::drive_tuning::DriveTuningSource::Defaults) => text(format_args!("Defaults")),
+        Some(drive_core::drive_tuning::DriveTuningSource::StaleMotorCalibration) => text(format_args!("Stale motor")),
+        None => unknown(),
     }
 }
 

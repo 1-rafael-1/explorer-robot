@@ -18,6 +18,7 @@ use crate::{
     basic_motor::{BasicMotorReadout, BasicMotorSummary},
     buffer::TextBuf,
     distance_cal::DistanceCalibrationResult,
+    drive_tuning::DriveTuningResult,
     imu::ImuReadout,
     info_page::{InfoPage, InfoSection},
     rangefinder::RangefinderTestReadout,
@@ -200,10 +201,10 @@ impl Submenu {
 
 /// A unit of work the Panel can start.
 ///
-/// Fourteen are modelled: motor, DMP compass, Attitude Zero and the two
-/// direction-keyed distance calibrations; coast-and-avoid; the seven test modes
-/// beside the deferred attempt-straight. Every one is listed on its submenu
-/// today.
+/// Fifteen are modelled: motor, DMP compass, Attitude Zero, the two
+/// direction-keyed distance calibrations and Drive Tuning; coast-and-avoid; the
+/// seven test modes beside the deferred attempt-straight. Every one is listed on
+/// its submenu today.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Procedure {
     /// Calibrate: motor calibration, opening the running screen.
@@ -227,6 +228,12 @@ pub enum Procedure {
     /// Calibrate: `Distance Rev`, the Reverse distance-calibration flow
     /// (full title **Distance Calibration (Reverse)**).
     DistanceCalibrationReverse,
+    /// Calibrate: the Drive Tuning Calibration, opening the running screen.
+    ///
+    /// It is hands-on and panel-only, with no wire `ProcedureId`, Catalogue
+    /// entry or Link change; the firmware publishes its held Result Report
+    /// through the panel-only drive test readout leaf.
+    DriveTuning,
     /// Drive Mode: coast-and-avoid, opening the running screen.
     CoastAndAvoid,
     /// Drive Mode: the attempt-straight value screen, not started yet.
@@ -257,6 +264,7 @@ impl Procedure {
             Self::Attitude => "Attitude",
             Self::DistanceCalibration => "Distance Fwd",
             Self::DistanceCalibrationReverse => "Distance Rev",
+            Self::DriveTuning => "Drive Tuning",
             Self::CoastAndAvoid => "Coast & Avoid",
             Self::AttemptStraight => "Attempt Straight",
             Self::BasicMotor => "Basic Motor Test",
@@ -280,6 +288,7 @@ impl Procedure {
             Self::Attitude => "Attitude Zero Calibration",
             Self::DistanceCalibration => "Distance Calibration (Forward)",
             Self::DistanceCalibrationReverse => "Distance Calibration (Reverse)",
+            Self::DriveTuning => "Drive Tuning Calibration",
             _ => self.label(),
         }
     }
@@ -300,6 +309,7 @@ impl Procedure {
             Self::DmpCompassCalibration | Self::Attitude => Screen::Prompt,
             Self::MotorCalibration
             | Self::CoastAndAvoid
+            | Self::DriveTuning
             | Self::BasicMotor
             | Self::Turns
             | Self::StraightDrive
@@ -323,7 +333,8 @@ impl Procedure {
             | Self::DmpCompassCalibration
             | Self::Attitude
             | Self::DistanceCalibration
-            | Self::DistanceCalibrationReverse => Some(Screen::Calibrate),
+            | Self::DistanceCalibrationReverse
+            | Self::DriveTuning => Some(Screen::Calibrate),
             Self::CoastAndAvoid | Self::AttemptStraight => Some(Screen::DriveMode),
             Self::BasicMotor | Self::Turns | Self::StraightDrive | Self::ArcDrive | Self::Imu6Axis | Self::Imu9Axis => {
                 Some(Screen::TestMode)
@@ -356,6 +367,7 @@ impl Procedure {
                 | Self::Attitude
                 | Self::DistanceCalibration
                 | Self::DistanceCalibrationReverse
+                | Self::DriveTuning
         )
     }
 
@@ -365,9 +377,9 @@ impl Procedure {
     /// This is the firmware's one availability rule
     /// (`procedure::is_startable(_, ClaimOrigin::Remote)`), which reads this set
     /// rather than keeping a second copy: motor, DMP compass and distance
-    /// calibration, the Attitude Zero Calibration, the basic-motor test, the
-    /// Rangefinder Test and attempt-straight. A Procedure left out of this set is
-    /// Remote-startable.
+    /// calibration, the Attitude Zero Calibration, Drive Tuning, the basic-motor
+    /// test, the Rangefinder Test and attempt-straight. A Procedure left out of
+    /// this set is Remote-startable.
     #[must_use]
     pub const fn is_hands_on(self) -> bool {
         matches!(
@@ -377,6 +389,7 @@ impl Procedure {
                 | Self::Attitude
                 | Self::DistanceCalibration
                 | Self::DistanceCalibrationReverse
+                | Self::DriveTuning
                 | Self::BasicMotor
                 | Self::RangefinderTest
                 | Self::AttemptStraight
@@ -456,14 +469,16 @@ const MAIN_MENU_ITEMS: [Item; 5] = [
 /// The Calibrate submenu's entries, in display order.
 ///
 /// `DMP Mag` is the only magnetometer calibration. `Attitude` is the Attitude
-/// Zero Calibration and the two distance directions stay grouped at the end,
-/// Forward then Reverse.
-const CALIBRATE_ITEMS: [Item; 5] = [
+/// Zero Calibration, the two distance directions stay grouped next, Forward
+/// then Reverse, and `Drive Tuning` follows them in calibration order: Motor,
+/// Distance, Drive Tuning.
+const CALIBRATE_ITEMS: [Item; 6] = [
     Item::Procedure(Procedure::MotorCalibration),
     Item::Procedure(Procedure::DmpCompassCalibration),
     Item::Procedure(Procedure::Attitude),
     Item::Procedure(Procedure::DistanceCalibration),
     Item::Procedure(Procedure::DistanceCalibrationReverse),
+    Item::Procedure(Procedure::DriveTuning),
 ];
 
 /// The Drive Mode submenu's entries, in display order.
@@ -497,12 +512,13 @@ const INFO_SECTION_ITEMS: [Item; 5] = [
 ];
 
 /// The System Info calibration submenu's entries, in display order.
-const INFO_CALIBRATION_ITEMS: [Item; 5] = [
+const INFO_CALIBRATION_ITEMS: [Item; 6] = [
     Item::InfoPage(InfoPage::MotorCal),
     Item::InfoPage(InfoPage::MotorCurve),
     Item::InfoPage(InfoPage::Distance),
     Item::InfoPage(InfoPage::Dmp),
     Item::InfoPage(InfoPage::Attitude),
+    Item::InfoPage(InfoPage::DriveTuning),
 ];
 
 /// Which menu screen the UI is showing.
@@ -523,8 +539,8 @@ pub enum Screen {
     SystemInfo,
     /// The System Info calibration submenu.
     ///
-    /// It lists Motor Cal, Motor Curve, Distance, DMP and Attitude; each opens a
-    /// detail page whose Back returns here.
+    /// It lists Motor Cal, Motor Curve, Distance, DMP, Attitude and Drive
+    /// Tuning; each opens a detail page whose Back returns here.
     SystemInfoCalibration,
     /// A full, non-scrolling System Info detail page.
     InfoPage(InfoPage),
@@ -710,13 +726,13 @@ impl ValueFlow {
 
 /// The typed readout a running screen shows instead of its body line.
 ///
-/// The IMU tests, the Rangefinder Test, the Basic Motor Test, Straight Drive and
-/// Turns Test each fill the status panel with their own telemetry, so the view
-/// carries which readout it is rather than assuming one. A Procedure that shows
-/// no readout leaves [`StatusView::readout`] empty. The Basic Motor Test,
-/// Straight Drive and Turns Test use their live variants while running and their
-/// summary variants once completed, so the finished Result Report draws the held
-/// report.
+/// The IMU tests, the Rangefinder Test, the Basic Motor Test, Straight Drive,
+/// Turns Test and the Distance and Drive Tuning calibrations each fill the
+/// status panel with their own telemetry or Result Report, so the view carries
+/// which readout it is rather than assuming one. A Procedure that shows no
+/// readout leaves [`StatusView::readout`] empty. The Basic Motor Test, Straight
+/// Drive and Turns Test use their live variants while running and their summary
+/// variants once completed, so the finished Result Report draws the held report.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Readout {
     /// An IMU Test Readout.
@@ -737,6 +753,8 @@ pub enum Readout {
     TurnsTestSummary(TurnsTestSummary),
     /// A completed Distance Calibration's held Result Report.
     DistanceCalibration(DistanceCalibrationResult),
+    /// A completed Drive Tuning Calibration's held Result Report.
+    DriveTuning(DriveTuningResult),
 }
 
 /// The neutral content of a running/status screen.

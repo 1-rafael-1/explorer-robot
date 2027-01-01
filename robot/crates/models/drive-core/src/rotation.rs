@@ -31,9 +31,10 @@ use crate::{
     RotationMotion, Step, YawRateEstimator, YawSample,
     correction::{Correction, FineLandingPolicy, Handoff, HandoffTimes},
     tuning::{
-        CORRECTION_DEADBAND_DEG, CORRECTION_MAX_FLIPS, CORRECTION_TIMEOUT_MS, HANDOFF_MARGIN_DEG, IMU_WAIT_TIMEOUT_MS,
-        MAIN_STALL_MOVE_DEG, MAIN_STALL_WINDOW_MS, RAMP_DOWN_START_DEG, ROTATION_CONTROL_INTERVAL_MS, SPEED_DIFF_MAX,
-        SPEED_MAX, SPEED_MIN, STATIONARY_SPEED_MIN, STATIONARY_STALL_SPEED, TIMEOUT_MS, TOLERANCE_DEG,
+        CORRECTION_DEADBAND_DEG, CORRECTION_MAX_FLIPS, CORRECTION_TIMEOUT_MS, DriveTuning, HANDOFF_MARGIN_DEG,
+        IMU_WAIT_TIMEOUT_MS, MAIN_STALL_MOVE_DEG, MAIN_STALL_WINDOW_MS, RAMP_DOWN_START_DEG,
+        ROTATION_CONTROL_INTERVAL_MS, SPEED_DIFF_MAX, SPEED_MAX, SPEED_MIN, STATIONARY_SPEED_MIN,
+        STATIONARY_STALL_SPEED, TIMEOUT_MS, TOLERANCE_DEG,
     },
     turn_frame::{TrackTravel, TurnFrame},
     yaw_rate::{StopModel, rate_toward_target},
@@ -131,6 +132,8 @@ pub struct RotationState {
     estimator: YawRateEstimator,
     /// Observed stop behaviour used for Predicted Rest.
     stop_model: StopModel,
+    /// Resolved robot-intrinsic drive tuning carried into Fine Correction.
+    tuning: DriveTuning,
     /// Where the step machine is between adapter actions.
     phase: Phase,
     /// The provisional post-stop correction, present once a stationary turn
@@ -174,6 +177,7 @@ impl RotationState {
         direction: RotationDirection,
         motion: RotationMotion,
         directional_distance_scale: DirectionalDistanceScale,
+        tuning: DriveTuning,
         started_at_ms: u64,
     ) -> Self {
         let base_speed = match motion {
@@ -193,8 +197,9 @@ impl RotationState {
             correction_started_at_ms: None,
             last_error_sign: 0,
             started_at_ms,
-            estimator: YawRateEstimator::new(),
-            stop_model: StopModel::new(),
+            estimator: YawRateEstimator::new_with_tuning(tuning),
+            stop_model: StopModel::new_with_tuning(tuning),
+            tuning,
             phase: Phase::Start,
             correction: None,
             pending_outcome: None,
@@ -475,6 +480,7 @@ impl RotationState {
             },
             estimator: self.estimator,
             stop_model: self.stop_model,
+            tuning: self.tuning,
         }));
         self.phase = Phase::Correction;
         self.make_step(IntentAction::BrakeAll)

@@ -758,13 +758,16 @@ async fn hold_or_leave_calibration(ui: &mut Ui, generation: u32) {
                 ui.show_status(status_view(&snapshot, None));
             } else if matches!(
                 procedure,
-                Procedure::MotorCalibration | Procedure::DistanceCalibration | Procedure::DistanceCalibrationReverse
+                Procedure::MotorCalibration
+                    | Procedure::DistanceCalibration
+                    | Procedure::DistanceCalibrationReverse
+                    | Procedure::DriveTuning
             ) && matches!(snapshot.stage, Stage::Complete | Stage::Failed)
             {
-                // The Motor Calibration and Distance Calibration hold their
-                // Result Report on success and on a measured or save failure. The
-                // summary is panel-only, so it is read here and attached before the
-                // first draw. A structural abort published none, and the failure
+                // The Motor Calibration, Distance Calibration and Drive Tuning hold
+                // their Result Report on success and on a measured or save failure.
+                // The summary is panel-only, so it is read here and attached before
+                // the first draw. A structural abort published none, and the failure
                 // reason keeps the panel instead.
                 ui.set_status(status_view(&snapshot, procedure_readout(&snapshot).await));
             } else if snapshot.stage == Stage::Failed {
@@ -896,11 +899,15 @@ fn status_view(snapshot: &Snapshot, readout: Option<Readout>) -> StatusView {
         },
         // A Distance Calibration holds its per-run Result Report on success and
         // on a rejection or save failure; a fast refusal (no motor curve) has no
-        // summary, so its reason stays on the panel.
-        Some(Procedure::DistanceCalibration | Procedure::DistanceCalibrationReverse) => match snapshot.stage {
-            Stage::Complete | Stage::Failed => readout.map_or(view, |result| view.with_readout(result)),
-            Stage::Running => view,
-        },
+        // summary, so its reason stays on the panel. A Drive Tuning Calibration
+        // holds its Result Report the same way; a precondition refusal has no
+        // summary and keeps its reason.
+        Some(Procedure::DistanceCalibration | Procedure::DistanceCalibrationReverse | Procedure::DriveTuning) => {
+            match snapshot.stage {
+                Stage::Complete | Stage::Failed => readout.map_or(view, |result| view.with_readout(result)),
+                Stage::Running => view,
+            }
+        }
         Some(procedure) => ImuReadoutKind::for_procedure(procedure).map_or(view, |kind| {
             view.with_readout(readout.unwrap_or_else(|| Readout::Imu(ImuReadout::waiting(kind))))
         }),
@@ -1055,7 +1062,8 @@ async fn procedure_readout(snapshot: &Snapshot) -> Option<Readout> {
                     Some(Readout::StraightDriveSummary(summary))
                 }
                 drive_test_readout::DriveTestSummary::TurnsTest(_)
-                | drive_test_readout::DriveTestSummary::DistanceCalibration(_) => None,
+                | drive_test_readout::DriveTestSummary::DistanceCalibration(_)
+                | drive_test_readout::DriveTestSummary::DriveTuning(_) => None,
             })
         }
         Some(Procedure::DistanceCalibration | Procedure::DistanceCalibrationReverse)
@@ -1066,7 +1074,16 @@ async fn procedure_readout(snapshot: &Snapshot) -> Option<Readout> {
                     Some(Readout::DistanceCalibration(result))
                 }
                 drive_test_readout::DriveTestSummary::StraightDrive(_)
-                | drive_test_readout::DriveTestSummary::TurnsTest(_) => None,
+                | drive_test_readout::DriveTestSummary::TurnsTest(_)
+                | drive_test_readout::DriveTestSummary::DriveTuning(_) => None,
+            })
+        }
+        Some(Procedure::DriveTuning) if snapshot.stage != Stage::Running => {
+            drive_test_readout::summary().await.and_then(|summary| match summary {
+                drive_test_readout::DriveTestSummary::DriveTuning(result) => Some(Readout::DriveTuning(result)),
+                drive_test_readout::DriveTestSummary::StraightDrive(_)
+                | drive_test_readout::DriveTestSummary::TurnsTest(_)
+                | drive_test_readout::DriveTestSummary::DistanceCalibration(_) => None,
             })
         }
         Some(Procedure::StraightDrive) if snapshot.stage == Stage::Running => {
@@ -1079,7 +1096,8 @@ async fn procedure_readout(snapshot: &Snapshot) -> Option<Readout> {
             drive_test_readout::summary().await.and_then(|summary| match summary {
                 drive_test_readout::DriveTestSummary::TurnsTest(summary) => Some(Readout::TurnsTestSummary(summary)),
                 drive_test_readout::DriveTestSummary::StraightDrive(_)
-                | drive_test_readout::DriveTestSummary::DistanceCalibration(_) => None,
+                | drive_test_readout::DriveTestSummary::DistanceCalibration(_)
+                | drive_test_readout::DriveTestSummary::DriveTuning(_) => None,
             })
         }
         Some(Procedure::Turns) if snapshot.stage == Stage::Running => {
@@ -1096,7 +1114,8 @@ async fn procedure_readout(snapshot: &Snapshot) -> Option<Readout> {
             | Procedure::StraightDrive
             | Procedure::MotorCalibration
             | Procedure::DistanceCalibration
-            | Procedure::DistanceCalibrationReverse,
+            | Procedure::DistanceCalibrationReverse
+            | Procedure::DriveTuning,
         ) => None,
         Some(procedure) if ImuReadoutKind::for_procedure(procedure).is_some() => {
             imu_test::snapshot().await.map(Readout::Imu)
@@ -1176,12 +1195,13 @@ async fn read_system_info() -> SystemInfo {
     let battery = power::get_battery_snapshot().await;
     let compensation = battery.compensation;
 
-    let (motor, distance, dmp, calibration_summary) = {
+    let (motor, distance, dmp, drive_tuning, calibration_summary) = {
         let state = calibration::CALIBRATION_STATE.lock().await;
         (
             state.motor_cal_status,
             state.distance_cal_status,
             state.dmp_cal_status,
+            state.drive_tuning_cal_status,
             state.calibration_summary,
         )
     };
@@ -1219,6 +1239,7 @@ async fn read_system_info() -> SystemInfo {
         distance_calibration: calibration::ui_status(distance),
         dmp_calibration: calibration::ui_status(dmp),
         attitude_calibration: calibration::ui_status(attitude),
+        drive_tuning_calibration: calibration::ui_status(drive_tuning),
         calibration: calibration_summary,
         uptime_ms,
         reset_cause: ResetCause::from_flags(ResetFlags {

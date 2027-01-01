@@ -32,7 +32,34 @@ additive.
   current image ([Robot](components/robot.md), [Bridge](components/bridge.md)).
   Calibration is stored on the robot; if the Calibration pages report Missing,
   run the Calibrate entries first (Motor, DMP Mag, Attitude, Distance Fwd,
-  Distance Rev).
+  Distance Rev, Drive Tuning).
+
+### Calibrate in order: Motor → Distance → Drive Tuning
+
+The drive calibrations are ordered and gated. Run **Motor** first (tracks
+free), then **Distance Fwd** and **Distance Rev** on the floor in use (the
+operator measures each leg's real travel and enters it), then **Drive Tuning**.
+Distance scales remain floor-dependent, so re-run the distance calibration on a
+different surface; Drive Tuning itself is robot-intrinsic and is measured on a
+clean **reference surface** (hardwood is close to ideal) and validated on the
+other surfaces.
+
+**Drive Tuning** needs a loaded Motor Calibration Curve and both Distance
+Scales; without them it refuses with a clear reason. It is a hands-on,
+panel-only Procedure (`Calibrate → Drive Tuning`, titled **Drive Tuning
+Calibration**). Place the robot on the reference surface with clear space to
+roll and an operator at the panel, then start it and stay clear: it captures a
+short still window, gives two brief in-place brake pulses and two brief
+breakaway pulses, rolls two shallow arcs to identify the heading plant, runs a
+short 25 cm verification drive, and auto-saves the versioned record with flash
+confirmation. The held **Result Report** lists the record identity and derived
+values with `Saved` (or the failure/unconfirmed reason) and holds until Back;
+`System Info → Calibration → Drive Tuning` shows the applied record, its
+source motor run/floor and whether the drive is using `Record`, `Defaults` or
+`Stale motor` values. Stopping or failing restores the previously applied tuning
+and writes nothing; re-running Motor Calibration makes the stored Drive Tuning
+record stale until Drive Tuning is run again, which falls back to the compiled
+defaults with a visible `Missing` state.
 
 ## 1. Power on and check the link on the panel
 

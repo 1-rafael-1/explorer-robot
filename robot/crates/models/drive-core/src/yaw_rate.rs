@@ -16,10 +16,7 @@ use drive_geometry::angle::normalize_angle_deg;
 
 use crate::{
     RotationDirection, YawSample,
-    tuning::{
-        DEFAULT_STOP_TIME_MS, MAX_SAMPLE_GAP_MS, MAX_STOP_TIME_MS, MIN_STOP_OBSERVE_RATE_DEG_PER_MS,
-        MIN_STOP_OBSERVE_RATE_REVS_PER_MS, MIN_STOP_TIME_MS, RATE_FILTER_TAU_MS, STOP_OBSERVE_ALPHA,
-    },
+    tuning::{DriveTuning, MAX_SAMPLE_GAP_MS, RATE_FILTER_TAU_MS, STOP_OBSERVE_ALPHA},
 };
 
 // ── Filtered yaw-rate estimator ──────────────────────────────────────────────
@@ -54,6 +51,17 @@ impl YawRateEstimator {
             filter_tau_ms: RATE_FILTER_TAU_MS,
             restart_filter: false,
         }
+    }
+
+    /// Create an estimator with no samples for a resolved drive tuning.
+    ///
+    /// Rate-filter time constants are fixed design policy today, so the tuning
+    /// is accepted for constructor parity and the estimator reads no field of
+    /// it yet; calibrated filter parameters can join without changing callers.
+    #[must_use]
+    #[allow(clippy::needless_pass_by_value)]
+    pub const fn new_with_tuning(_tuning: DriveTuning) -> Self {
+        Self::new()
     }
 
     /// Create an estimator with a different filter time constant (milliseconds).
@@ -164,12 +172,24 @@ pub struct PositionRateEstimator {
 
 impl PositionRateEstimator {
     /// Create an estimator with no samples.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             last_sample: None,
             filtered_rate: None,
             restart_filter: false,
         }
+    }
+
+    /// Create an estimator with no samples for a resolved drive tuning.
+    ///
+    /// Rate-filter time constants are fixed design policy today, so the tuning
+    /// is accepted for constructor parity and the estimator reads no field of
+    /// it yet; calibrated filter parameters can join without changing callers.
+    #[must_use]
+    #[allow(clippy::needless_pass_by_value)]
+    pub const fn new_with_tuning(_tuning: DriveTuning) -> Self {
+        Self::new()
     }
 
     /// Feed one position sample in revolutions.
@@ -214,6 +234,12 @@ impl PositionRateEstimator {
     }
 }
 
+impl Default for PositionRateEstimator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // ── Observed stop model ───────────────────────────────────────────────────────
 
 /// The observed stopping behaviour used to compute **Predicted Rest**.
@@ -222,18 +248,40 @@ impl PositionRateEstimator {
 /// current yaw rate would have to coast to produce the stopping angle seen after
 /// a brake. It starts at a provisional default and blends in every trusted stop
 /// observed during the turn.
+#[allow(clippy::struct_field_names)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StopModel {
     /// Effective stopping time in milliseconds.
     stop_time_ms: f32,
+    /// Smallest stopping time accepted from an observed stop (ms).
+    min_stop_time_ms: f32,
+    /// Largest stopping time accepted from an observed stop (ms).
+    max_stop_time_ms: f32,
+    /// Minimum brake-time yaw rate for a trusted rotation stop observation
+    /// (degrees per millisecond).
+    min_stop_observe_rate_deg_per_ms: f32,
+    /// Minimum brake-time linear rate for a trusted travel stop observation
+    /// (revolutions per millisecond).
+    min_stop_observe_rate_revs_per_ms: f32,
 }
 
 impl StopModel {
-    /// Create a stop model with the provisional default stopping time.
+    /// Create a stop model with the compiled default stopping time and gates.
     #[must_use]
     pub const fn new() -> Self {
+        Self::new_with_tuning(DriveTuning::DEFAULT)
+    }
+
+    /// Create a stop model seeded with the resolved tuning's default stopping
+    /// time, limits and observe gates.
+    #[must_use]
+    pub const fn new_with_tuning(tuning: DriveTuning) -> Self {
         Self {
-            stop_time_ms: DEFAULT_STOP_TIME_MS,
+            stop_time_ms: tuning.default_stop_time_ms,
+            min_stop_time_ms: tuning.min_stop_time_ms,
+            max_stop_time_ms: tuning.max_stop_time_ms,
+            min_stop_observe_rate_deg_per_ms: tuning.min_stop_observe_rate_deg_per_ms,
+            min_stop_observe_rate_revs_per_ms: tuning.min_stop_observe_rate_revs_per_ms,
         }
     }
 
@@ -268,12 +316,8 @@ impl StopModel {
     /// non-finite observation is ignored; a trusted one is clamped to the
     /// plausible band and blended with [`STOP_OBSERVE_ALPHA`].
     pub fn observe_stop(&mut self, brake_yaw_deg: f32, brake_rate_deg_per_ms: Option<f32>, rest_yaw_deg: f32) {
-        self.observe_stop_with_min_rate(
-            brake_yaw_deg,
-            brake_rate_deg_per_ms,
-            rest_yaw_deg,
-            MIN_STOP_OBSERVE_RATE_DEG_PER_MS,
-        );
+        let min_rate = self.min_stop_observe_rate_deg_per_ms;
+        self.observe_stop_with_min_rate(brake_yaw_deg, brake_rate_deg_per_ms, rest_yaw_deg, min_rate);
     }
 
     /// Blend one observed yaw stop into the stopping-time estimate using an
@@ -300,7 +344,8 @@ impl StopModel {
     /// position unit (sprocket revolutions for the travel landing).
     pub fn observe_stop_position(&mut self, brake_position: f32, brake_rate_per_ms: Option<f32>, rest_position: f32) {
         let delta = rest_position - brake_position;
-        self.observe_stop_delta(delta, brake_rate_per_ms, MIN_STOP_OBSERVE_RATE_REVS_PER_MS);
+        let min_rate = self.min_stop_observe_rate_revs_per_ms;
+        self.observe_stop_delta(delta, brake_rate_per_ms, min_rate);
     }
 
     /// Blend one signed stop delta into the stopping-time estimate.
@@ -315,7 +360,7 @@ impl StopModel {
         if !measured.is_finite() || measured <= 0.0 {
             return;
         }
-        let clamped = measured.clamp(MIN_STOP_TIME_MS, MAX_STOP_TIME_MS);
+        let clamped = measured.clamp(self.min_stop_time_ms, self.max_stop_time_ms);
         self.stop_time_ms += STOP_OBSERVE_ALPHA * (clamped - self.stop_time_ms);
     }
 }

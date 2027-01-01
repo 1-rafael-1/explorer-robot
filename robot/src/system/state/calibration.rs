@@ -2,7 +2,8 @@
 //!
 //! Holds calibration status flags, the applied Motor Calibration Curve and the
 //! directional distance scales that came with it, the applied Attitude Zero
-//! rotation, and exposes helpers for initialization checks.
+//! rotation, the stored Drive Tuning record and its resolved applied tuning, and
+//! exposes helpers for initialization checks.
 //!
 //! The curve and the directional scales are stored here once and read by both
 //! the motor driver (when it resolves `SetTracks`) and the drive path (when it
@@ -11,8 +12,12 @@
 //! Calibration has run; overall Distance calibration is Loaded only when both
 //! directions are measured. The
 //! Attitude Zero rotation is stored here once and read by the IMU orientation
-//! conversion on every DMP packet. All values are `Copy`, so an accessor returns
-//! them by value and the lock is never held across another state access.
+//! conversion on every DMP packet. The Drive Tuning record is resolved against
+//! the loaded Motor Calibration run id and floor through the model's
+//! `resolve_drive_tuning`, so the drive adapters read one applied `DriveTuning`
+//! and a missing, corrupt or stale record falls back to the compiled defaults.
+//! All values are `Copy`, so an accessor returns them by value and the lock is
+//! never held across another state access.
 //!
 //! Lock order (when multiple state mutexes are needed):
 //! 1) power state mutex (use power module accessors)
@@ -25,6 +30,10 @@
 //! Every accessor here takes only `CALIBRATION_STATE`.
 
 use attitude_cal::AttitudeZero;
+use drive_core::{
+    DriveTuning,
+    drive_tuning::{DriveTuningRecord, DriveTuningSource, ResolvedDriveTuning, resolve_drive_tuning},
+};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
 use motor_cal::{Curve, DirectionSpeedTrim, DirectionalDistanceScale};
 use touch_ui::CalibrationSummary;
@@ -37,10 +46,17 @@ pub static CALIBRATION_STATE: Mutex<CriticalSectionRawMutex, CalibrationState> =
     distance_cal_status: CalibrationStatus::NotLoaded,
     dmp_cal_status: CalibrationStatus::NotLoaded,
     attitude_cal_status: CalibrationStatus::NotLoaded,
+    drive_tuning_cal_status: CalibrationStatus::NotLoaded,
     motor_curve: None,
     distance_scales: DirectionalDistanceScale::nominal(),
     motor_run_id: 0,
     attitude_zero: AttitudeZero::identity(),
+    drive_tuning_record: None,
+    drive_tuning: ResolvedDriveTuning {
+        tuning: DriveTuning::DEFAULT,
+        source: DriveTuningSource::Defaults,
+    },
+    drive_tuning_override: None,
     calibration_summary: CalibrationSummary::empty(),
 });
 
@@ -62,6 +78,13 @@ pub struct CalibrationState {
     /// an absent, corrupt or rejected record. A missing or not-yet-loaded zero is
     /// always the identity correction.
     pub attitude_cal_status: CalibrationStatus,
+    /// Drive Tuning calibration status.
+    ///
+    /// `NotLoaded` means the boot query has not run yet; `Loaded` means a valid
+    /// stored record matches the loaded Motor Calibration run id and is the
+    /// applied tuning; `NotAvailable` covers an absent, corrupt, rejected or
+    /// stale record, where the compiled defaults are applied.
+    pub drive_tuning_cal_status: CalibrationStatus,
     /// The loaded Motor Calibration Curve.
     ///
     /// `None` is the identity curve: `SetTracks` passes the requested magnitude
@@ -92,13 +115,32 @@ pub struct CalibrationState {
     /// zero is missing, corrupt or rejected, so a missing calibration never
     /// blocks or distorts orientation.
     pub attitude_zero: AttitudeZero,
+    /// The stored Drive Tuning record, or `None` when none is loaded or valid.
+    ///
+    /// The record carries its own Calibration Run Id, source Motor Calibration
+    /// Run Id and source floor; it is resolved against the loaded Motor
+    /// Calibration identity and floor every time either side changes, so a
+    /// motor recalibration makes the record stale without rewriting flash.
+    pub drive_tuning_record: Option<DriveTuningRecord>,
+    /// The applied drive tuning and where it came from.
+    ///
+    /// It is the resolved stored record or the compiled-default fallback with
+    /// the loaded motor floor's step ladder.
+    pub drive_tuning: ResolvedDriveTuning,
+    /// A temporary candidate tuning applied by the Drive Tuning Calibration
+    /// procedure for its verification run, or `None`.
+    ///
+    /// It is applied only by the running procedure and cleared on success,
+    /// failure or stop; it is never persisted and never changes the summary.
+    pub drive_tuning_override: Option<DriveTuning>,
     /// The compact calibration summary the System Info pages read.
     ///
     /// It is published at boot load and on a successful save, so the UI tick
     /// copies a retained leaf rather than reading flash. The motor and distance
     /// parts come from the applied Motor Calibration record, the DMP part from
-    /// the DMP Bias Snapshot, and the Attitude Zero part from the Attitude Zero
-    /// record.
+    /// the DMP Bias Snapshot, the Attitude Zero part from the Attitude Zero
+    /// record, and the Drive Tuning part from the stored record resolved
+    /// against the loaded Motor Calibration identity and floor.
     pub calibration_summary: CalibrationSummary,
 }
 
@@ -107,12 +149,40 @@ impl CalibrationState {
     ///
     /// Each query must have settled: `NotLoaded` still means Unknown and waits,
     /// while `Loaded` and `NotAvailable` both count as complete. A Missing
-    /// Attitude Zero therefore never gates boot or a test-mode gate.
+    /// Attitude Zero therefore never gates boot or a test-mode gate, and a
+    /// missing or stale Drive Tuning record falls back to the compiled defaults.
     pub fn is_initialized(&self) -> bool {
         self.motor_cal_status != CalibrationStatus::NotLoaded
             && self.distance_cal_status != CalibrationStatus::NotLoaded
             && self.dmp_cal_status != CalibrationStatus::NotLoaded
             && self.attitude_cal_status != CalibrationStatus::NotLoaded
+            && self.drive_tuning_cal_status != CalibrationStatus::NotLoaded
+    }
+
+    /// Re-resolve the applied Drive Tuning from the stored record against the
+    /// loaded Motor Calibration identity and floor, and republish the Drive
+    /// Tuning part of the retained summary.
+    ///
+    /// A settled status is updated to `Loaded` only when the applied tuning
+    /// came from a matching record; before the boot query settles it stays
+    /// `NotLoaded`. Returns the resolved source so callers can log the outcome.
+    fn refresh_drive_tuning(&mut self) -> DriveTuningSource {
+        let motor_run_id = (self.motor_run_id != 0).then_some(self.motor_run_id);
+        let motor_floor = self.motor_curve.as_ref().map(Curve::floor_percent);
+        let resolved = resolve_drive_tuning(self.drive_tuning_record.as_ref(), motor_run_id, motor_floor);
+        self.drive_tuning = resolved;
+        if self.drive_tuning_cal_status != CalibrationStatus::NotLoaded {
+            self.drive_tuning_cal_status = match resolved.source {
+                DriveTuningSource::Record => CalibrationStatus::Loaded,
+                DriveTuningSource::Defaults | DriveTuningSource::StaleMotorCalibration => {
+                    CalibrationStatus::NotAvailable
+                }
+            };
+        }
+        self.calibration_summary =
+            self.calibration_summary
+                .with_drive_tuning(self.drive_tuning_record.as_ref(), motor_run_id, motor_floor);
+        resolved.source
     }
 }
 
@@ -134,6 +204,7 @@ pub async fn set_motor_calibration(curve: Option<&Curve>, scales: DirectionalDis
         CalibrationStatus::NotAvailable
     };
     state.distance_cal_status = distance_status(scales);
+    state.refresh_drive_tuning();
 }
 
 /// The overall Distance calibration status for a directional scale pair.
@@ -194,7 +265,9 @@ pub async fn get_motor_run_id() -> u32 {
 /// Publishing it after the curve keeps a failed write from inventing a run that
 /// the curve leaf does not match.
 pub async fn set_motor_run_id(run_id: u32) {
-    CALIBRATION_STATE.lock().await.motor_run_id = run_id;
+    let mut state = CALIBRATION_STATE.lock().await;
+    state.motor_run_id = run_id;
+    state.refresh_drive_tuning();
 }
 
 /// Replace the retained calibration summary.
@@ -272,6 +345,61 @@ pub async fn get_attitude_zero() -> AttitudeZero {
 /// touching flash.
 pub async fn get_attitude_cal_status() -> CalibrationStatus {
     CALIBRATION_STATE.lock().await.attitude_cal_status
+}
+
+/// Publish the stored Drive Tuning record, or retire it when `record` is
+/// `None`.
+///
+/// Passing `None` retires the record (an absent, corrupt, wrong-version or
+/// truncated record) and reports `NotAvailable`, leaving the compiled defaults
+/// applied. A `Some(record)` resolves against the currently loaded Motor
+/// Calibration run id and floor: a matching record reports `Loaded`, while a
+/// record calibrated against another motor run reports `NotAvailable` and the
+/// defaults apply until a motor recalibration and Drive Tuning re-run. The
+/// retained summary is republished with the applied tuning and its source.
+pub async fn set_drive_tuning(record: Option<&DriveTuningRecord>) {
+    let mut state = CALIBRATION_STATE.lock().await;
+    state.drive_tuning_record = record.copied();
+    let source = state.refresh_drive_tuning();
+    state.drive_tuning_cal_status = match source {
+        DriveTuningSource::Record => CalibrationStatus::Loaded,
+        DriveTuningSource::Defaults | DriveTuningSource::StaleMotorCalibration => CalibrationStatus::NotAvailable,
+    };
+}
+
+/// Read the applied Drive Tuning the drive intents consume.
+///
+/// It is the resolved stored record when it matches the loaded Motor
+/// Calibration, otherwise the compiled defaults with the loaded motor floor's
+/// step ladder. A verification override set by a running Drive Tuning
+/// Calibration is applied here without changing the retained summary. The
+/// returned value is a copy, so no lock outlives this call.
+pub async fn get_drive_tuning() -> DriveTuning {
+    let state = CALIBRATION_STATE.lock().await;
+    state.drive_tuning_override.unwrap_or(state.drive_tuning.tuning)
+}
+
+/// Apply or clear a temporary candidate tuning for a Drive Tuning
+/// Calibration's verification run.
+///
+/// The override changes only what the drive intents read; it never changes the
+/// stored record, the status or the retained summary. Passing `None` restores
+/// the previously applied tuning.
+pub async fn set_drive_tuning_override(tuning: Option<DriveTuning>) {
+    CALIBRATION_STATE.lock().await.drive_tuning_override = tuning;
+}
+
+/// Read the stored Drive Tuning record, if one is loaded.
+pub async fn get_drive_tuning_record() -> Option<DriveTuningRecord> {
+    CALIBRATION_STATE.lock().await.drive_tuning_record
+}
+
+/// Read the Drive Tuning calibration status.
+///
+/// The boot flow and the System Info calibration pages read this without
+/// touching flash.
+pub async fn get_drive_tuning_cal_status() -> CalibrationStatus {
+    CALIBRATION_STATE.lock().await.drive_tuning_cal_status
 }
 
 /// Checks if system initialization is complete (async helper).

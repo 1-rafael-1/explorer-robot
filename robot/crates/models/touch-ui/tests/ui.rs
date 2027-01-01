@@ -203,6 +203,7 @@ fn the_menu_tree_matches_the_robot() {
             Item::Procedure(Procedure::Attitude),
             Item::Procedure(Procedure::DistanceCalibration),
             Item::Procedure(Procedure::DistanceCalibrationReverse),
+            Item::Procedure(Procedure::DriveTuning),
         ]
         .as_slice()
     );
@@ -247,6 +248,7 @@ fn the_menu_tree_matches_the_robot() {
             Item::InfoPage(InfoPage::Distance),
             Item::InfoPage(InfoPage::Dmp),
             Item::InfoPage(InfoPage::Attitude),
+            Item::InfoPage(InfoPage::DriveTuning),
         ]
         .as_slice()
     );
@@ -258,7 +260,14 @@ fn the_menu_tree_matches_the_robot() {
     );
     assert_eq!(
         labels(Screen::Calibrate),
-        ["Motor", "DMP Mag", "Attitude", "Distance Fwd", "Distance Rev"]
+        [
+            "Motor",
+            "DMP Mag",
+            "Attitude",
+            "Distance Fwd",
+            "Distance Rev",
+            "Drive Tuning"
+        ]
     );
     assert_eq!(labels(Screen::DriveMode), ["Coast & Avoid", "Attempt Straight"]);
     assert_eq!(
@@ -280,7 +289,14 @@ fn the_menu_tree_matches_the_robot() {
     );
     assert_eq!(
         labels(Screen::SystemInfoCalibration),
-        ["Motor Cal", "Motor Curve", "Distance", "DMP", "Attitude"]
+        [
+            "Motor Cal",
+            "Motor Curve",
+            "Distance",
+            "DMP",
+            "Attitude",
+            "Drive Tuning"
+        ]
     );
 
     assert_eq!(Screen::Link.items(), []);
@@ -340,6 +356,7 @@ fn every_menu_entry_is_a_listed_item() {
             Item::Procedure(Procedure::Attitude),
             Item::Procedure(Procedure::DistanceCalibration),
             Item::Procedure(Procedure::DistanceCalibrationReverse),
+            Item::Procedure(Procedure::DriveTuning),
             Item::Procedure(Procedure::CoastAndAvoid),
             Item::Procedure(Procedure::AttemptStraight),
             Item::Procedure(Procedure::BasicMotor),
@@ -360,6 +377,7 @@ fn every_menu_entry_is_a_listed_item() {
             Item::InfoPage(InfoPage::Distance),
             Item::InfoPage(InfoPage::Dmp),
             Item::InfoPage(InfoPage::Attitude),
+            Item::InfoPage(InfoPage::DriveTuning),
         ]
     );
 
@@ -370,7 +388,7 @@ fn every_menu_entry_is_a_listed_item() {
     assert_eq!(Item::ScreenEntry(ScreenEntry::Link).label(), "Link");
 }
 
-/// Test that the menus list fourteen Procedures: the thirteen the firmware runs
+/// Test that the menus list fifteen Procedures: the fourteen the firmware runs
 /// today plus the deferred attempt-straight, and no Procedure twice.
 #[test]
 fn the_menus_list_every_procedure_once() {
@@ -379,7 +397,7 @@ fn the_menus_list_every_procedure_once() {
         .flat_map(|screen| screen.items().iter().copied())
         .filter_map(Item::as_procedure)
         .collect();
-    assert_eq!(procedures.len(), 14);
+    assert_eq!(procedures.len(), 15);
     for (index, procedure) in procedures.iter().enumerate() {
         assert!(!procedure.label().is_empty(), "{procedure:?} is labelled");
         assert!(!procedures[..index].contains(procedure), "{procedure:?} is listed once");
@@ -434,7 +452,7 @@ fn back_returns_from_every_submenu() {
 #[test]
 fn every_entry_names_its_own_title_and_parent() {
     // Every entry the crate ships, with the parent it states for itself.
-    let expected: [(Item, Screen); 30] = [
+    let expected: [(Item, Screen); 32] = [
         (Item::ScreenEntry(ScreenEntry::SystemInfo), Screen::MainMenu),
         (Item::Submenu(Submenu::Calibrate), Screen::MainMenu),
         (Item::Submenu(Submenu::DriveMode), Screen::MainMenu),
@@ -448,6 +466,7 @@ fn every_entry_names_its_own_title_and_parent() {
             Item::Procedure(Procedure::DistanceCalibrationReverse),
             Screen::Calibrate,
         ),
+        (Item::Procedure(Procedure::DriveTuning), Screen::Calibrate),
         (Item::Procedure(Procedure::CoastAndAvoid), Screen::DriveMode),
         (Item::Procedure(Procedure::AttemptStraight), Screen::DriveMode),
         (Item::Procedure(Procedure::BasicMotor), Screen::TestMode),
@@ -468,6 +487,7 @@ fn every_entry_names_its_own_title_and_parent() {
         (Item::InfoPage(InfoPage::Distance), Screen::SystemInfoCalibration),
         (Item::InfoPage(InfoPage::Dmp), Screen::SystemInfoCalibration),
         (Item::InfoPage(InfoPage::Attitude), Screen::SystemInfoCalibration),
+        (Item::InfoPage(InfoPage::DriveTuning), Screen::SystemInfoCalibration),
     ];
 
     // The known table covers exactly the entries the list screens show.
@@ -551,6 +571,7 @@ fn interactive_procedures_match_their_producers() {
         Procedure::Attitude,
         Procedure::DistanceCalibration,
         Procedure::DistanceCalibrationReverse,
+        Procedure::DriveTuning,
         Procedure::BasicMotor,
         Procedure::AttemptStraight,
         Procedure::Turns,
@@ -655,6 +676,7 @@ fn a_procedure_supplies_its_running_views_title_and_parent() {
         (Procedure::MotorCalibration, Screen::Calibrate),
         (Procedure::DistanceCalibration, Screen::Calibrate),
         (Procedure::DistanceCalibrationReverse, Screen::Calibrate),
+        (Procedure::DriveTuning, Screen::Calibrate),
         (Procedure::CoastAndAvoid, Screen::DriveMode),
         (Procedure::AttemptStraight, Screen::DriveMode),
         (Procedure::BasicMotor, Screen::TestMode),
@@ -676,6 +698,7 @@ fn a_procedure_supplies_its_running_views_title_and_parent() {
         Procedure::Attitude,
         Procedure::DistanceCalibration,
         Procedure::DistanceCalibrationReverse,
+        Procedure::DriveTuning,
     ] {
         assert!(procedure.is_calibration(), "{procedure:?} is a calibration");
     }
@@ -1904,11 +1927,14 @@ fn distance_rev_procedure_identity_is_labelled_with_direction() {
     assert_eq!(ui.value(), 150);
 }
 
-/// Test that both distance entries stay grouped at the end of Calibrate, Forward
-/// then Reverse.
+/// Test that both distance entries stay grouped in Calibrate, Forward then
+/// Reverse, with Drive Tuning following them in calibration order.
 #[test]
-fn calibrate_groups_distance_fwd_then_reverse_at_the_end() {
-    assert_eq!(&labels(Screen::Calibrate)[3..], &["Distance Fwd", "Distance Rev"]);
+fn calibrate_groups_distance_fwd_then_reverse_then_drive_tuning() {
+    assert_eq!(
+        &labels(Screen::Calibrate)[3..],
+        &["Distance Fwd", "Distance Rev", "Drive Tuning"]
+    );
 }
 
 /// Test the Distance Calibration Result Report rows: direction, counts, taped
@@ -2077,7 +2103,7 @@ fn system_info_is_a_section_menu() {
     assert_eq!(ui.screen(), Screen::SystemInfo);
 }
 
-/// Test that Calibration opens the nested submenu with its four pages and that
+/// Test that Calibration opens the nested submenu with its six pages and that
 /// Back walks out to the section menu and then the Main Menu.
 #[test]
 fn calibration_section_opens_a_nested_menu() {
@@ -2088,7 +2114,14 @@ fn calibration_section_opens_a_nested_menu() {
     assert_eq!(ui.title(), "Calibration");
     assert_eq!(
         labels(Screen::SystemInfoCalibration),
-        ["Motor Cal", "Motor Curve", "Distance", "DMP", "Attitude"]
+        [
+            "Motor Cal",
+            "Motor Curve",
+            "Distance",
+            "DMP",
+            "Attitude",
+            "Drive Tuning"
+        ]
     );
 
     tap_item(&mut ui, 0);
@@ -5051,12 +5084,13 @@ fn the_nine_axis_last_row_fits_inside_the_status_panel() {
 }
 
 /// Every Procedure the crate models.
-const ALL_PROCEDURES: [Procedure; 14] = [
+const ALL_PROCEDURES: [Procedure; 15] = [
     Procedure::MotorCalibration,
     Procedure::DmpCompassCalibration,
     Procedure::Attitude,
     Procedure::DistanceCalibration,
     Procedure::DistanceCalibrationReverse,
+    Procedure::DriveTuning,
     Procedure::CoastAndAvoid,
     Procedure::AttemptStraight,
     Procedure::BasicMotor,
@@ -5098,8 +5132,8 @@ fn the_dmp_compass_calibration_is_hands_on_and_listed_on_calibrate() {
     assert_eq!(Screen::Prompt.items(), []);
     assert_eq!(Screen::Prompt.title(), "Prompt");
 
-    // Calibrate lists Motor, DMP Mag, Attitude and Distance; DMP Mag is listed
-    // nowhere else.
+    // Calibrate lists Motor, DMP Mag, Attitude, Distance and Drive Tuning; DMP
+    // Mag is listed nowhere else.
     assert_eq!(
         Screen::Calibrate.items(),
         [
@@ -5108,6 +5142,7 @@ fn the_dmp_compass_calibration_is_hands_on_and_listed_on_calibrate() {
             Item::Procedure(Procedure::Attitude),
             Item::Procedure(Procedure::DistanceCalibration),
             Item::Procedure(Procedure::DistanceCalibrationReverse),
+            Item::Procedure(Procedure::DriveTuning),
         ]
         .as_slice()
     );
@@ -5313,6 +5348,7 @@ fn the_hands_on_set_mirrors_the_firmware_availability_rule() {
         Procedure::Attitude,
         Procedure::DistanceCalibration,
         Procedure::DistanceCalibrationReverse,
+        Procedure::DriveTuning,
         Procedure::BasicMotor,
         Procedure::RangefinderTest,
         Procedure::AttemptStraight,

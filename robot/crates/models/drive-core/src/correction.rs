@@ -23,13 +23,13 @@
 //!
 //! 1. **Braked Rest** — after the handoff brake (and after every step), poll
 //!    fresh yaw samples every [`REST_POLL_MS`]. The robot is at rest once the
-//!    yaw stays within [`REST_DELTA_DEG`] of a window anchor for
-//!    [`REST_WINDOW_MS`]; a larger move restarts the window. The wait is bounded
-//!    by [`REST_TIMEOUT_MS`] and fails with `CorrectionTimeout` if rest is not
-//!    confirmed. On confirmation the observed stop updates the stop model used
-//!    by **Predicted Rest**, the estimator's motion state resets, and the step's
-//!    measured rest delta adapts the next step. No convergence or telemetry is
-//!    accepted from a moving sample.
+//!    yaw stays within the handoff tuning's `rest_delta_deg` of a window anchor
+//!    for [`REST_WINDOW_MS`]; a larger move restarts the window. The wait is
+//!    bounded by [`REST_TIMEOUT_MS`] and fails with `CorrectionTimeout` if rest
+//!    is not confirmed. On confirmation the observed stop updates the stop model
+//!    used by **Predicted Rest**, the estimator's motion state resets, and the
+//!    step's measured rest delta adapts the next step. No convergence or
+//!    telemetry is accepted from a moving sample.
 //! 2. **Iteration entry** — converge at the resting yaw if
 //!    `|error| <= tolerance_deg` supplied by the handoff. A landing with an
 //!    optional fallback tolerance also completes at the resting yaw when the
@@ -42,16 +42,16 @@
 //!    an earlier step's measured rest delta exceeded its predicted delta, the
 //!    response gain shrinks the next step's heading target short of the final
 //!    target so every step approaches from one side, and the Step Response
-//!    scales the step effort down from [`STEP_SPEED_START`] toward
-//!    [`STEP_SPEED_MIN`] (a high-friction floor that matches its prediction
-//!    keeps the full breakaway effort).
+//!    scales the step effort down from the tuning's `step_speed_start` toward
+//!    `step_speed_min` (a high-friction floor that matches its prediction keeps
+//!    the full breakaway effort).
 //! 3. **Correction Step** — while the step runs, feed fresh samples to the
 //!    yaw-rate estimator. The step ends when **Predicted Rest** reaches the
 //!    step's heading target, provided **motion onset** has been seen (the
 //!    minimum trigger), or when the heading crosses the target (overshoot), or
 //!    at the per-step timeout. If no motion onset arrives inside
 //!    [`STALL_WINDOW_MS`], the step is stalled: it brakes and retries at the
-//!    next effort in the bounded [`STEP_SPEED_MIN`]..[`STEP_SPEED_MAX`] ladder.
+//!    next effort in the bounded `step_speed_min..=step_speed_max` ladder.
 //!    Any end brakes immediately and hands over to the post-step rest check; a
 //!    while-moving sample is never the terminal yaw. The bounded ladder failing
 //!    breakaway is reported as `CorrectionExhausted`.
@@ -81,11 +81,9 @@ use drive_geometry::angle::normalize_angle_deg;
 use crate::{
     DriveFault, IntentAction, Observation, RotationDirection, StepOutcome, YawRateEstimator, YawSample,
     tuning::{
-        FINE_EARLY_STOP_STEP_FRACTION, FINE_STEP_RATE_FILTER_TAU_MS, FINE_STOP_OBSERVE_RATE_DEG_PER_MS, MAX_ITERATIONS,
-        MAX_RESPONSE_GAIN, MIN_PREDICTED_STEP_DELTA_DEG, MIN_RESPONSE_GAIN, MOTION_ONSET_RATE_DEG_PER_MS,
-        POLL_INTERVAL_MS, RESPONSE_GAIN_ALPHA, REST_DELTA_DEG, REST_POLL_MS, REST_TIMEOUT_MS, REST_WINDOW_MS,
-        STALL_WINDOW_MS, STEP_RESPONSE_FULL_REDUCTION, STEP_RESPONSE_KEEP_EFFORT, STEP_SPEED_MAX, STEP_SPEED_MIN,
-        STEP_SPEED_RETRY_STEP, STEP_SPEED_START, STEP_TIMEOUT_MS,
+        DriveTuning, FINE_EARLY_STOP_STEP_FRACTION, FINE_STEP_RATE_FILTER_TAU_MS, MAX_ITERATIONS, MAX_RESPONSE_GAIN,
+        MIN_PREDICTED_STEP_DELTA_DEG, MIN_RESPONSE_GAIN, POLL_INTERVAL_MS, RESPONSE_GAIN_ALPHA, REST_POLL_MS,
+        REST_TIMEOUT_MS, REST_WINDOW_MS, STALL_WINDOW_MS, STEP_SPEED_RETRY_STEP, STEP_TIMEOUT_MS,
     },
     yaw_rate::{StopModel, rate_toward_target},
 };
@@ -333,6 +331,10 @@ pub struct Handoff {
     pub estimator: YawRateEstimator,
     /// Observed stop model carried over from the owning phase.
     pub stop_model: StopModel,
+    /// Resolved robot-intrinsic drive tuning for the correction's calibrated
+    /// paths (rest delta, motion onset, stop observation gates, step effort
+    /// ladder and the stop model's default/limits).
+    pub tuning: DriveTuning,
 }
 
 /// The terminal result Fine Correction hands to the owning phase.
@@ -376,6 +378,8 @@ pub struct Correction {
     estimator: YawRateEstimator,
     /// Observed stop behaviour used for Predicted Rest.
     stop_model: StopModel,
+    /// Resolved robot-intrinsic drive tuning for the calibrated paths.
+    tuning: DriveTuning,
     /// The stop whose rest yaw has not been observed yet.
     pending_stop: Option<StopObservation>,
     /// The last step's start state and predicted delta, awaiting its rest delta.
@@ -418,6 +422,7 @@ impl Correction {
             times,
             estimator,
             stop_model,
+            tuning,
         } = handoff;
         let HandoffTimes {
             sample_ms,
@@ -447,6 +452,7 @@ impl Correction {
             },
             estimator,
             stop_model,
+            tuning,
             pending_stop: Some(StopObservation {
                 yaw_deg,
                 rate_deg_per_ms: estimator.rate_deg_per_ms(),
@@ -454,10 +460,10 @@ impl Correction {
             pending_step: None,
             last_rest_delta_deg: None,
             response_gain: MIN_RESPONSE_GAIN,
-            step_start_effort: STEP_SPEED_START,
+            step_start_effort: tuning.step_speed_start,
             step_target_error: 0.0,
             step_start_remaining: 0.0,
-            effort: STEP_SPEED_START,
+            effort: tuning.step_speed_start,
             retry: 0,
             stalled: false,
             step_outcome: None,
@@ -511,7 +517,7 @@ impl Correction {
                     let mut motion_onset = motion_onset;
                     if self.absorb(obs).is_some() {
                         let rate = self.estimator.rate_deg_per_ms();
-                        let onset = rate.is_some_and(|rate| rate.abs() >= MOTION_ONSET_RATE_DEG_PER_MS);
+                        let onset = rate.is_some_and(|rate| rate.abs() >= self.tuning.motion_onset_rate_deg_per_ms);
                         if onset {
                             motion_onset = true;
                             self.stalled = false;
@@ -659,7 +665,7 @@ impl Correction {
         if let Some(sample) = self.absorb(obs) {
             match self.rest_anchor {
                 Some((anchor_yaw, anchor_ms)) => {
-                    if normalize_angle_deg(sample.yaw_deg - anchor_yaw).abs() > REST_DELTA_DEG {
+                    if normalize_angle_deg(sample.yaw_deg - anchor_yaw).abs() > self.tuning.rest_delta_deg {
                         self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
                     } else if sample.timestamp_ms.saturating_sub(anchor_ms) >= REST_WINDOW_MS {
                         self.rest_anchor = Some((sample.yaw_deg, sample.timestamp_ms));
@@ -694,7 +700,10 @@ impl Correction {
                             }
                             RestPurpose::StallRetry => {
                                 self.retry = self.retry.saturating_add(1);
-                                self.effort = self.effort.saturating_add(STEP_SPEED_RETRY_STEP).min(STEP_SPEED_MAX);
+                                self.effort = self
+                                    .effort
+                                    .saturating_add(STEP_SPEED_RETRY_STEP)
+                                    .min(self.tuning.step_speed_max);
                                 let sign = self.heading.error_sign();
                                 self.set_step_target(sign);
                                 return Some(self.begin_step(obs.now_ms, sign));
@@ -727,18 +736,14 @@ impl Correction {
     /// Observe the stop that just reached rest and reset the estimator's motion
     /// state for the next step.
     fn confirm_rest(&mut self, rest_yaw: f32) {
+        let min_rate = if self.policy.responsive_short_steps {
+            self.tuning.fine_stop_observe_rate_deg_per_ms
+        } else {
+            self.tuning.min_stop_observe_rate_deg_per_ms
+        };
         if let Some(stop) = self.pending_stop.take() {
-            if self.policy.responsive_short_steps {
-                self.stop_model.observe_stop_with_min_rate(
-                    stop.yaw_deg,
-                    stop.rate_deg_per_ms,
-                    rest_yaw,
-                    FINE_STOP_OBSERVE_RATE_DEG_PER_MS,
-                );
-            } else {
-                self.stop_model
-                    .observe_stop(stop.yaw_deg, stop.rate_deg_per_ms, rest_yaw);
-            }
+            self.stop_model
+                .observe_stop_with_min_rate(stop.yaw_deg, stop.rate_deg_per_ms, rest_yaw, min_rate);
         }
         self.estimator.reset_motion();
     }
@@ -776,7 +781,7 @@ impl Correction {
     /// observed response so a single sticky sample does not jump the step back
     /// to full aggressiveness.
     fn update_step_effort(&mut self, ratio: f32) {
-        let target = start_effort_for_step_response(ratio);
+        let target = self.tuning.start_effort_for_step_response(ratio);
         if target < self.step_start_effort {
             self.step_start_effort = target;
         } else if target > self.step_start_effort {
@@ -830,7 +835,7 @@ impl Correction {
             adapt: motion_onset,
         });
         let purpose = match outcome {
-            StepOutcome::Stalled if self.effort >= STEP_SPEED_MAX => RestPurpose::StallExhausted,
+            StepOutcome::Stalled if self.effort >= self.tuning.step_speed_max => RestPurpose::StallExhausted,
             StepOutcome::Stalled => RestPurpose::StallRetry,
             _ => RestPurpose::AfterStep,
         };
@@ -959,22 +964,6 @@ impl Correction {
             duration_ms: now_ms.saturating_sub(self.started_at_ms),
         }
     }
-}
-
-/// Map a measured Step Response to a start effort.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub fn start_effort_for_step_response(response_ratio: f32) -> u8 {
-    if !response_ratio.is_finite() || response_ratio <= STEP_RESPONSE_KEEP_EFFORT {
-        return STEP_SPEED_START;
-    }
-    if response_ratio >= STEP_RESPONSE_FULL_REDUCTION {
-        return STEP_SPEED_MIN;
-    }
-    let span = STEP_RESPONSE_FULL_REDUCTION - STEP_RESPONSE_KEEP_EFFORT;
-    let fraction = (response_ratio - STEP_RESPONSE_KEEP_EFFORT) / span;
-    let range = f32::from(STEP_SPEED_START - STEP_SPEED_MIN);
-    let rounded = (f32::from(STEP_SPEED_START) - fraction * range + 0.5) as u8;
-    rounded.clamp(STEP_SPEED_MIN, STEP_SPEED_START)
 }
 
 /// The opposite rotation direction.

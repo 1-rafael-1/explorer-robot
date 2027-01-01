@@ -8,8 +8,8 @@
 
 use drive_core::{
     BodyMotionSample, CompletionTelemetry, DirectionalDistanceScale, DistanceScale, DriveDirection, DriveDistanceKind,
-    DriveFault, DriveOutcome, EncoderSample, Intent, IntentAction, IntentParams, Observation, RotationDirection,
-    RotationMotion, TurnDirection, YawSample,
+    DriveFault, DriveOutcome, DriveTuning, EncoderSample, Intent, IntentAction, IntentParams, Observation,
+    RotationDirection, RotationMotion, TurnDirection, YawSample,
 };
 use heapless::Vec;
 
@@ -283,6 +283,10 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "distance_heading_reverse_sign",
         run: distance_heading_reverse_sign,
+    },
+    Scenario {
+        name: "distance_heading_custom_tuning",
+        run: distance_heading_custom_tuning,
     },
     Scenario {
         name: "distance_heading_approach_floor",
@@ -2864,6 +2868,66 @@ fn distance_heading_damping() -> Result<(), &'static str> {
     }
     if returning_action != set_tracks(62, 58) {
         return Err("returning heading was not damped below the holding correction");
+    }
+    Ok(())
+}
+
+/// Resolved custom heading gains change the straight correction while the
+/// default tuning keeps the compiled law.
+fn distance_heading_custom_tuning() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let custom = DriveTuning {
+        straight_imu_kp: 1.0,
+        straight_imu_ki: 0.0,
+        straight_imu_kd: 0.0,
+        ..DriveTuning::DEFAULT
+    };
+    let mut default_intent = Intent::new(params, START_MS);
+    let mut custom_intent = Intent::new_with_tuning(params, custom, START_MS);
+
+    let start_observation = Observation {
+        now_ms: START_MS,
+        encoder: None,
+        yaw: Some(sample(START_MS, 0.0)),
+        body_motion: None,
+    };
+    if default_intent.step(&start_observation).action != set_tracks(60, 60)
+        || custom_intent.step(&start_observation).action != set_tracks(60, 60)
+    {
+        return Err("unexpected start action");
+    }
+
+    let baseline = Observation {
+        now_ms: START_MS + 20,
+        encoder: encoder(500, 500, START_MS + 20),
+        yaw: Some(sample(START_MS + 20, 0.0)),
+        body_motion: None,
+    };
+    if default_intent.step(&baseline).action != wait(START_MS + 40)
+        || custom_intent.step(&baseline).action != wait(START_MS + 40)
+    {
+        return Err("unexpected baseline wait");
+    }
+
+    let mut default_action = set_tracks(0, 0);
+    let mut custom_action = set_tracks(0, 0);
+    for tick in 0..30_u32 {
+        let now_ms = START_MS + 40 + 20 * u64::from(tick);
+        let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+        let observation = Observation {
+            now_ms,
+            encoder: encoder(counts, counts, now_ms),
+            yaw: Some(sample(now_ms, 5.0)),
+            body_motion: None,
+        };
+        default_action = default_intent.step(&observation).action;
+        custom_action = custom_intent.step(&observation).action;
+    }
+    if default_action != set_tracks(68, 52) {
+        return Err("default heading gains changed");
+    }
+    if custom_action != set_tracks(65, 55) {
+        return Err("custom heading gains did not change the correction");
     }
     Ok(())
 }

@@ -9,11 +9,17 @@
 //!
 //! The motor and distance parts come from the one **Motor Calibration record**;
 //! the DMP part comes from the **DMP Bias Snapshot**; the Attitude Zero part
-//! comes from the **Attitude Zero** record. Each part has its own updater so a
-//! boot query or a save can replace one part without disturbing the others.
+//! comes from the **Attitude Zero** record; the Drive Tuning part comes from the
+//! per-robot **Drive Tuning record** resolved against the loaded Motor
+//! Calibration identity and floor. Each part has its own updater so a boot query
+//! or a save can replace one part without disturbing the others.
 
 use attitude_cal::AttitudeZero;
 use dmp_cal::DmpBiasSnapshot;
+use drive_core::{
+    DriveTuning,
+    drive_tuning::{DRIVE_TUNING_RECORD_VERSION, DriveTuningRecord, DriveTuningSource, resolve_drive_tuning},
+};
 use motor_cal::{
     Direction, DirectionSpeedTrim, MotorCalibrationRecord, POWER_STEPS, RECORD_FORMAT_VERSION,
     SPROCKET_CIRCUMFERENCE_CM, StepMeasurement,
@@ -152,9 +158,45 @@ impl AttitudeZeroSummary {
     };
 }
 
+/// The applied **Drive Tuning** values.
+///
+/// It carries the record identity, the applied robot-intrinsic tuning (the
+/// resolved record or the compiled-default fallback with the loaded motor
+/// floor) and where the applied tuning came from, so the Drive Tuning page can
+/// show a stale or missing record beside the values the drive is actually
+/// using.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriveTuningSummary {
+    /// The record format version, or `None` when no record is loaded.
+    pub record_version: Option<u8>,
+    /// The id of the run that produced the stored record, or `None` when no
+    /// record is loaded.
+    pub run_id: Option<u32>,
+    /// The source Motor Calibration Run Id the record was calibrated against.
+    pub source_motor_run_id: Option<u32>,
+    /// The source Calibration Floor, in whole percent.
+    pub source_motor_floor_percent: Option<u8>,
+    /// The applied robot-intrinsic tuning, or `None` before any resolution.
+    pub tuning: Option<DriveTuning>,
+    /// Where the applied tuning came from.
+    pub source: Option<DriveTuningSource>,
+}
+
+impl DriveTuningSummary {
+    /// A Drive Tuning part with no record loaded and no resolution yet.
+    const EMPTY: Self = Self {
+        record_version: None,
+        run_id: None,
+        source_motor_run_id: None,
+        source_motor_floor_percent: None,
+        tuning: None,
+        source: None,
+    };
+}
+
 /// The applied calibration the calibration pages show.
 ///
-/// It is a compact, [`Copy`] snapshot of the four calibration domains. Every
+/// It is a compact, [`Copy`] snapshot of the five calibration domains. Every
 /// value is `None` until a record or snapshot is loaded, so a page renders `—`
 /// rather than inventing a calibration.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -167,6 +209,8 @@ pub struct CalibrationSummary {
     pub dmp: DmpBiasSummary,
     /// The applied Attitude Zero values.
     pub attitude_zero: AttitudeZeroSummary,
+    /// The applied Drive Tuning values.
+    pub drive_tuning: DriveTuningSummary,
 }
 
 impl CalibrationSummary {
@@ -178,6 +222,7 @@ impl CalibrationSummary {
             distance: DistanceCalibrationSummary::EMPTY,
             dmp: DmpBiasSummary::EMPTY,
             attitude_zero: AttitudeZeroSummary::EMPTY,
+            drive_tuning: DriveTuningSummary::EMPTY,
         }
     }
 
@@ -233,6 +278,26 @@ impl CalibrationSummary {
     #[must_use]
     pub fn with_attitude_zero(mut self, zero: Option<&AttitudeZero>) -> Self {
         self.attitude_zero = zero.map_or(AttitudeZeroSummary::EMPTY, attitude_zero_summary);
+        self
+    }
+
+    /// Replace the Drive Tuning part from `record` and the loaded Motor
+    /// Calibration identity and floor, preserving the other four parts.
+    ///
+    /// The applied tuning is resolved through the model's
+    /// [`resolve_drive_tuning`], so an absent or stale record carries the
+    /// compiled-default fallback (with the loaded motor floor's step ladder)
+    /// and the page can show that it did not come from a record. Passing
+    /// `None` for `record` clears the record identity but still publishes the
+    /// resolved defaults.
+    #[must_use]
+    pub const fn with_drive_tuning(
+        mut self,
+        record: Option<&DriveTuningRecord>,
+        loaded_motor_run_id: Option<u32>,
+        loaded_motor_floor_percent: Option<u8>,
+    ) -> Self {
+        self.drive_tuning = drive_tuning_summary(record, loaded_motor_run_id, loaded_motor_floor_percent);
         self
     }
 }
@@ -300,6 +365,35 @@ fn attitude_zero_summary(zero: &AttitudeZero) -> AttitudeZeroSummary {
         record_version: Some(zero.version()),
         pitch_deg: Some(zero.pitch_deg()),
         roll_deg: Some(zero.roll_deg()),
+    }
+}
+
+/// Build the Drive Tuning part from an optional record and the loaded motor
+/// calibration identity and floor.
+const fn drive_tuning_summary(
+    record: Option<&DriveTuningRecord>,
+    loaded_motor_run_id: Option<u32>,
+    loaded_motor_floor_percent: Option<u8>,
+) -> DriveTuningSummary {
+    let resolved = resolve_drive_tuning(record, loaded_motor_run_id, loaded_motor_floor_percent);
+    #[allow(clippy::option_if_let_else)]
+    match record {
+        Some(record) => DriveTuningSummary {
+            record_version: Some(DRIVE_TUNING_RECORD_VERSION),
+            run_id: Some(record.run_id()),
+            source_motor_run_id: Some(record.source_motor_run_id()),
+            source_motor_floor_percent: Some(record.source_motor_floor_percent()),
+            tuning: Some(resolved.tuning),
+            source: Some(resolved.source),
+        },
+        None => DriveTuningSummary {
+            record_version: None,
+            run_id: None,
+            source_motor_run_id: None,
+            source_motor_floor_percent: None,
+            tuning: Some(resolved.tuning),
+            source: Some(resolved.source),
+        },
     }
 }
 

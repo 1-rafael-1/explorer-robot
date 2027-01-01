@@ -1,10 +1,12 @@
 //! Panel-only drive test readout leaf.
 //!
-//! Holds the neutral live and finished readout models a drive test Procedure
-//! publishes. Straight Drive and Turns Test share the leaf and the same
-//! live/finished pairing. It is deliberately not part of Activity State: the
-//! `ACTIVITY` stream and the Link Protocol are unchanged, so the per-leg
-//! distances, per-turn errors and headings never reach the wire.
+//! Holds the neutral live and finished readout models a drive test or calibration
+//! Procedure publishes. Straight Drive and Turns Test share the leaf and its
+//! live/finished pairing, and the Distance and Drive Tuning calibrations publish
+//! their held Result Reports through it. It is deliberately not part of Activity
+//! State: the `ACTIVITY` stream and the Link Protocol are unchanged, so the
+//! per-leg distances, per-turn errors, headings and calibration results never
+//! reach the wire.
 //!
 //! The task owns the readout's rules and maps completion telemetry into typed
 //! [`touch_ui`] values; the touch UI formats the rows and is the only thing that
@@ -22,7 +24,8 @@
 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
 use touch_ui::{
-    DistanceCalibrationResult, StraightDriveReadout, StraightDriveSummary, TurnsTestReadout, TurnsTestSummary,
+    DistanceCalibrationResult, DriveTuningResult, StraightDriveReadout, StraightDriveSummary, TurnsTestReadout,
+    TurnsTestSummary,
 };
 
 /// The live panel readout a drive test Procedure publishes.
@@ -43,6 +46,8 @@ pub enum DriveTestSummary {
     TurnsTest(TurnsTestSummary),
     /// Distance Calibration's held Result Report.
     DistanceCalibration(DistanceCalibrationResult),
+    /// Drive Tuning Calibration's held Result Report.
+    DriveTuning(DriveTuningResult),
 }
 
 /// The panel-only drive test values a Procedure publishes.

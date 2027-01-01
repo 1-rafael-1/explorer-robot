@@ -179,7 +179,7 @@ pub struct RangefinderPairSummary {
 /// A neutral snapshot of the robot state the System Info pages show.
 ///
 /// Every measurement is `None` until it is read, the build identities start
-/// neutral, and the four calibration statuses default to
+/// neutral, and the five calibration statuses default to
 /// [`CalibrationStatus::Unknown`]. The pages render an unread value as the
 /// unknown marker rather than inventing one.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,6 +210,8 @@ pub struct SystemInfo {
     pub dmp_calibration: CalibrationStatus,
     /// Attitude Zero calibration status.
     pub attitude_calibration: CalibrationStatus,
+    /// Drive Tuning calibration status.
+    pub drive_tuning_calibration: CalibrationStatus,
     /// The applied calibration values the calibration pages show.
     ///
     /// It is retained in Calibration State and published at boot load and on a
@@ -254,6 +256,7 @@ impl SystemInfo {
             distance_calibration: CalibrationStatus::Unknown,
             dmp_calibration: CalibrationStatus::Unknown,
             attitude_calibration: CalibrationStatus::Unknown,
+            drive_tuning_calibration: CalibrationStatus::Unknown,
             calibration: CalibrationSummary::empty(),
             uptime_ms: 0,
             reset_cause: ResetCause::Unknown,

@@ -15,11 +15,14 @@
 use drive_core::{EncoderSample, Intent, IntentAction, IntentParams, Observation};
 use embassy_time::Instant;
 
-use crate::task::drive::{
-    adapter::{self, ActionGuard, IntentPoll},
-    sensors::{control as lifecycle, data as feedback},
-    state::ActiveIntent,
-    types::DriveCalibrationPath,
+use crate::{
+    system::state::calibration,
+    task::drive::{
+        adapter::{self, ActionGuard, IntentPoll},
+        sensors::{control as lifecycle, data as feedback},
+        state::ActiveIntent,
+        types::DriveCalibrationPath,
+    },
 };
 
 /// Encoder sampling interval while a brake/coast settle is in progress.
@@ -47,9 +50,11 @@ pub(super) async fn init_coast(completion_requested: bool) -> ActiveIntent {
     init_settle(IntentParams::Coast, completion_requested).await
 }
 
-/// Initialise an idle intent. Idle starts no sensors and needs no async setup.
-pub(super) fn init_idle(duration_ms: u64, completion_requested: bool) -> ActiveIntent {
-    let model = Intent::new(IntentParams::Idle { duration_ms }, Instant::now().as_millis());
+/// Initialise an idle intent. Idle starts no sensors; it still reads the
+/// resolved tuning so every intent is constructed through the one tuned path.
+pub(super) async fn init_idle(duration_ms: u64, completion_requested: bool) -> ActiveIntent {
+    let tuning = calibration::get_drive_tuning().await;
+    let model = Intent::new_with_tuning(IntentParams::Idle { duration_ms }, tuning, Instant::now().as_millis());
     ActiveIntent::Idle {
         model,
         completion_requested,
@@ -59,7 +64,8 @@ pub(super) fn init_idle(duration_ms: u64, completion_requested: bool) -> ActiveI
 /// Start encoder sampling and build a brake or coast intent.
 async fn init_settle(params: IntentParams, completion_requested: bool) -> ActiveIntent {
     lifecycle::start_encoder_sampling(ENCODER_SAMPLING_INTERVAL_MS, true).await;
-    let model = Intent::new(params, Instant::now().as_millis());
+    let tuning = calibration::get_drive_tuning().await;
+    let model = Intent::new_with_tuning(params, tuning, Instant::now().as_millis());
     ActiveIntent::BrakeCoast {
         model,
         completion_requested,

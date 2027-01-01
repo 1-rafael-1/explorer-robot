@@ -19,7 +19,7 @@ use libm::{cosf, sinf, sqrtf};
 
 use crate::{
     BodyMotionSample, Observation,
-    tuning::{BODY_MOTION_STALE_MS, STILL_ACCEL_RESIDUAL_G, STILL_GYRO_DPS},
+    tuning::{BODY_MOTION_STALE_MS, DriveTuning},
 };
 
 /// The gravity-referenced body-motion measurements for one observation.
@@ -52,11 +52,24 @@ impl BodyMotion {
         })
     }
 
-    /// Whether the body is still: both the gravity-referenced accelerometer
-    /// residual and the raw gyro rate are inside their thresholds.
+    /// Whether the body is still under the compiled default thresholds.
+    ///
+    /// Both the gravity-referenced accelerometer residual and the raw gyro rate
+    /// must be inside [`DriveTuning::still_accel_residual_g`] and
+    /// [`DriveTuning::still_gyro_dps`]. Equivalent to
+    /// [`Self::is_still_with_tuning`] with [`DriveTuning::DEFAULT`].
     #[must_use]
     pub fn is_still(self) -> bool {
-        self.accel_residual_g <= STILL_ACCEL_RESIDUAL_G && self.gyro_rate_dps <= STILL_GYRO_DPS
+        self.is_still_with_tuning(DriveTuning::DEFAULT)
+    }
+
+    /// Whether the body is still under the resolved tuning thresholds.
+    ///
+    /// Both the gravity-referenced accelerometer residual and the raw gyro rate
+    /// must be inside `tuning`'s stillness thresholds.
+    #[must_use]
+    pub fn is_still_with_tuning(self, tuning: DriveTuning) -> bool {
+        self.accel_residual_g <= tuning.still_accel_residual_g && self.gyro_rate_dps <= tuning.still_gyro_dps
     }
 }
 

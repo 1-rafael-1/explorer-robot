@@ -1,18 +1,31 @@
-//! Compiled defaults for the drive control law's tuning constants.
+//! Compiled defaults and the resolved per-robot tuning for the drive model.
 //!
 //! This module is the single visible home for the drive's capture- and
-//! bench-tuned constants, grouped by subsystem. Every value here is a compiled
-//! default of the `drive-core` control law: the behavior is unchanged from the
-//! values the owning modules used before they were grouped, and each constant
-//! carries its units and tuning provenance (bench, capture or provisional).
+//! bench-tuned constants, grouped by subsystem. Every constant here is the
+//! compiled starting default of the `drive-core` control law: the behavior is
+//! unchanged from the values the owning modules used before they were grouped,
+//! and each constant carries its units and tuning provenance (bench, capture or
+//! provisional).
 //!
-//! The module is the intended seam for a future per-robot stored or learned
-//! tuning record: a calibration or learning layer can replace these defaults
-//! with robot-specific values without changing the control law or scattering
-//! the constants across modules. No flash or runtime configuration plumbing is
-//! added yet; the control law still reads these compiled defaults directly
-//! (ADR-0074 keeps every floor-dependent value explicit so a calibration can
-//! be added later only on evidence).
+//! [`DriveTuning`] carries the robot-intrinsic calibrated and derived values the
+//! control law reads at runtime. [`DriveTuning::DEFAULT`] equals the compiled
+//! constants below, so an intent constructed with the default tuning behaves
+//! identically to the compiled-only model. A calibration layer builds a
+//! `DriveTuning` from a stored record or from the bounded derivation functions
+//! in [`crate::drive_tuning`] and passes it through [`crate::Intent::new_with_tuning`].
+//!
+//! # Classification of every constant
+//!
+//! | Classification | Constants |
+//! | --- | --- |
+//! | Calibrated robot tuning (in [`DriveTuning`] and the stored record) | [`STILL_ACCEL_RESIDUAL_G`], [`STILL_GYRO_DPS`], [`REST_DELTA_DEG`], [`DEFAULT_STOP_TIME_MS`], [`MIN_STOP_TIME_MS`], [`MAX_STOP_TIME_MS`], [`MIN_STOP_OBSERVE_RATE_DEG_PER_MS`], [`MIN_STOP_OBSERVE_RATE_REVS_PER_MS`], [`FINE_STOP_OBSERVE_RATE_DEG_PER_MS`], [`MOTION_ONSET_RATE_DEG_PER_MS`], [`MOTION_ONSET_RATE_REVS_PER_MS`], [`STRAIGHT_IMU_KP`], [`STRAIGHT_IMU_KI`], [`STRAIGHT_IMU_KD`] |
+//! | Derived from existing calibration inputs | [`STEP_SPEED_START`], [`STEP_SPEED_MIN`], [`STEP_SPEED_MAX`] (derived from the loaded Motor Calibration Curve floor by [`DriveTuning::with_motor_floor`]); the approach floor stays an input in `IntentParams::DriveDistance { approach_floor }` |
+//! | Fixed design policy — Travel Landing and straight heading | [`MAX_SPEED`], [`RAMP_DOWN_START_REVS`], [`APPROACH_END_SPEED`], [`HANDOFF_MARGIN_REVS`], [`STRAIGHT_PROGRESS_TOLERANCE_REVS`], [`LANDING_TIMEOUT_MS`], [`MIN_PREDICTED_STEP_DELTA_REVS`], [`STOP_ENCODER_MOVEMENT_REVS`], [`MAX_IMU_INTEGRATION_GAP_MS`], [`STRAIGHT_IMU_MAX_CORRECTION`], [`STRAIGHT_IMU_CORRECTION_SCALE`], [`STRAIGHT_IMU_HEADING_FILTER_TAU_MS`], [`STRAIGHT_IMU_CORRECTION_RATE_PER_100MS`], [`STRAIGHT_IMU_DEADBAND_ENTER_DEG`], [`STRAIGHT_IMU_DEADBAND_EXIT_DEG`], [`STRAIGHT_HEADING_TOLERANCE_DEG`], [`STRAIGHT_HEADING_FALLBACK_TOLERANCE_DEG`], [`HEADING_LANDING_TIMEOUT_MS`] |
+//! | Fixed design policy — encoder detection, body and Fine Correction | [`ENCODER_ANOMALY_WINDOW_MS`], [`STARTUP_GRACE_MS`], [`STALL_TIMEOUT_MS`], [`ENCODER_TIMEOUT_MS`], [`BODY_MOTION_STALE_MS`], [`MAX_ITERATIONS`], [`FINE_EARLY_STOP_STEP_FRACTION`], [`REST_TIMEOUT_MS`], [`REST_POLL_MS`], [`REST_WINDOW_MS`], [`STEP_RESPONSE_KEEP_EFFORT`], [`STEP_RESPONSE_FULL_REDUCTION`], [`STEP_SPEED_RETRY_STEP`], [`STEP_TIMEOUT_MS`], [`STALL_WINDOW_MS`], [`POLL_INTERVAL_MS`], [`RESPONSE_GAIN_ALPHA`], [`MIN_RESPONSE_GAIN`], [`MAX_RESPONSE_GAIN`], [`MIN_PREDICTED_STEP_DELTA_DEG`] |
+//! | Fixed design policy — rotation main phase | [`SPEED_MAX`], [`SPEED_MIN`], [`STATIONARY_SPEED_MIN`], [`STATIONARY_STALL_SPEED`], [`MAIN_STALL_MOVE_DEG`], [`MAIN_STALL_WINDOW_MS`], [`TOLERANCE_DEG`], [`CORRECTION_DEADBAND_DEG`], [`CORRECTION_TIMEOUT_MS`], [`RAMP_DOWN_START_DEG`], [`CORRECTION_MAX_FLIPS`], [`TIMEOUT_MS`], [`IMU_WAIT_TIMEOUT_MS`], [`ROTATION_CONTROL_INTERVAL_MS`], [`SPEED_DIFF_MAX`], [`HANDOFF_MARGIN_DEG`] |
+//! | Fixed design policy — yaw-rate filtering and stop blending | [`RATE_FILTER_TAU_MS`], [`FINE_STEP_RATE_FILTER_TAU_MS`], [`MAX_SAMPLE_GAP_MS`], [`STOP_OBSERVE_ALPHA`] |
+//! | Locally learned per stop (not in this module) | the `StopModel` stopping time, Step Response adaptation / response gain and the static gravity/bias reference |
+//! | Inherited curve constants, retired with the inherited curve law (ticket 06) | [`TOLERANCE_REVS`], [`CURVE_YAW_KP`], [`CURVE_YAW_MAX_CORRECTION`] |
 //!
 //! True physics and hardware-geometry constants do not belong here: standard
 //! gravity stays with the logged-only accelerometer displacement in the Travel
@@ -20,6 +33,145 @@
 //! `drive-geometry`. Structural loop timings that are not floor-tuned (the
 //! distance control interval and its heading-reference wait/poll) stay with the
 //! distance controller.
+
+/// The resolved robot-intrinsic drive tuning the control law reads at runtime.
+///
+/// Every field is a calibrated robot-intrinsic value or a value derived from an
+/// existing calibration input. [`Self::DEFAULT`] equals the compiled constants
+/// in this module, so [`crate::Intent::new`] (which passes `DEFAULT`) keeps the
+/// compiled-only behaviour. A stored calibration record resolves to a tuned
+/// value and the adapter passes it through [`crate::Intent::new_with_tuning`].
+///
+/// The step effort ladder ([`Self::step_speed_start`], [`Self::step_speed_min`],
+/// [`Self::step_speed_max`]) is derived from the loaded Motor Calibration Curve
+/// floor by [`Self::with_motor_floor`]; the retry increment stays fixed design
+/// policy.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DriveTuning {
+    /// Largest gravity-referenced accelerometer residual that still reads as
+    /// still (g).
+    pub still_accel_residual_g: f32,
+    /// Largest raw gyro rate that still reads as quiet (degrees per second).
+    pub still_gyro_dps: f32,
+    /// Maximum yaw movement allowed across the Braked Rest window (degrees).
+    pub rest_delta_deg: f32,
+    /// Initial effective stopping time before any stop is observed (ms).
+    pub default_stop_time_ms: f32,
+    /// Smallest stopping time accepted from an observed stop (ms).
+    pub min_stop_time_ms: f32,
+    /// Largest stopping time accepted from an observed stop (ms).
+    pub max_stop_time_ms: f32,
+    /// Minimum brake-time yaw rate for a trusted rotation stop observation
+    /// (degrees per millisecond).
+    pub min_stop_observe_rate_deg_per_ms: f32,
+    /// Minimum brake-time linear rate for a trusted travel stop observation
+    /// (sprocket revolutions per millisecond).
+    pub min_stop_observe_rate_revs_per_ms: f32,
+    /// Minimum brake-time yaw rate for a trusted fine short-step stop
+    /// observation (degrees per millisecond).
+    pub fine_stop_observe_rate_deg_per_ms: f32,
+    /// Minimum filtered yaw-rate magnitude that counts as rotation motion onset
+    /// (degrees per millisecond).
+    pub motion_onset_rate_deg_per_ms: f32,
+    /// Minimum filtered travel-rate magnitude that counts as travel motion
+    /// onset (sprocket revolutions per millisecond).
+    pub motion_onset_rate_revs_per_ms: f32,
+    /// Breakaway effort for a new Correction Step (0-100 %).
+    pub step_speed_start: u8,
+    /// Lowest Correction Step effort after a skidding Step Response (0-100 %).
+    pub step_speed_min: u8,
+    /// Maximum effort a stalled-step retry ladder may reach (0-100 %).
+    pub step_speed_max: u8,
+    /// Proportional gain for straight target-drive IMU heading correction
+    /// (speed units per degree).
+    pub straight_imu_kp: f32,
+    /// Integral gain for straight target-drive IMU heading correction (speed
+    /// units per degree-second).
+    pub straight_imu_ki: f32,
+    /// Derivative gain for straight target-drive IMU heading correction (speed
+    /// units per degree-second).
+    pub straight_imu_kd: f32,
+}
+
+impl DriveTuning {
+    /// The compiled starting defaults, equal to the constants in this module.
+    pub const DEFAULT: Self = Self {
+        still_accel_residual_g: STILL_ACCEL_RESIDUAL_G,
+        still_gyro_dps: STILL_GYRO_DPS,
+        rest_delta_deg: REST_DELTA_DEG,
+        default_stop_time_ms: DEFAULT_STOP_TIME_MS,
+        min_stop_time_ms: MIN_STOP_TIME_MS,
+        max_stop_time_ms: MAX_STOP_TIME_MS,
+        min_stop_observe_rate_deg_per_ms: MIN_STOP_OBSERVE_RATE_DEG_PER_MS,
+        min_stop_observe_rate_revs_per_ms: MIN_STOP_OBSERVE_RATE_REVS_PER_MS,
+        fine_stop_observe_rate_deg_per_ms: FINE_STOP_OBSERVE_RATE_DEG_PER_MS,
+        motion_onset_rate_deg_per_ms: MOTION_ONSET_RATE_DEG_PER_MS,
+        motion_onset_rate_revs_per_ms: MOTION_ONSET_RATE_REVS_PER_MS,
+        step_speed_start: STEP_SPEED_START,
+        step_speed_min: STEP_SPEED_MIN,
+        step_speed_max: STEP_SPEED_MAX,
+        straight_imu_kp: STRAIGHT_IMU_KP,
+        straight_imu_ki: STRAIGHT_IMU_KI,
+        straight_imu_kd: STRAIGHT_IMU_KD,
+    };
+
+    /// Return this tuning with the Correction Step effort ladder derived from
+    /// the loaded Motor Calibration Curve floor.
+    ///
+    /// The ladder is `start = floor + 5`, `min = floor - 5` and
+    /// `max = floor + 30`, each clamped to `0..=100`, so the current 50 % floor
+    /// reproduces [`STEP_SPEED_START`], [`STEP_SPEED_MIN`] and
+    /// [`STEP_SPEED_MAX`] (55 / 45 / 80). `None` (no loaded curve) keeps this
+    /// tuning's ladder unchanged, so the compiled defaults are preserved. Every
+    /// other field is unchanged.
+    #[must_use]
+    pub const fn with_motor_floor(self, motor_floor_percent: Option<u8>) -> Self {
+        let Some(raw_floor) = motor_floor_percent else {
+            return self;
+        };
+        let floor = if raw_floor > 100 { 100 } else { raw_floor };
+        let mut tuning = self;
+        tuning.step_speed_start = add_clamped_percent(floor, 5);
+        tuning.step_speed_min = floor.saturating_sub(5);
+        tuning.step_speed_max = add_clamped_percent(floor, 30);
+        tuning
+    }
+
+    /// Map a measured Step Response ratio to a start effort using this tuning's
+    /// effort ladder.
+    ///
+    /// A response at or below [`STEP_RESPONSE_KEEP_EFFORT`] keeps
+    /// [`Self::step_speed_start`]; one at or above
+    /// [`STEP_RESPONSE_FULL_REDUCTION`] lowers it to [`Self::step_speed_min`],
+    /// linearly in between. The fixed retry increment is applied separately.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn start_effort_for_step_response(self, response_ratio: f32) -> u8 {
+        if !response_ratio.is_finite() || response_ratio <= STEP_RESPONSE_KEEP_EFFORT {
+            return self.step_speed_start;
+        }
+        if response_ratio >= STEP_RESPONSE_FULL_REDUCTION {
+            return self.step_speed_min;
+        }
+        let span = STEP_RESPONSE_FULL_REDUCTION - STEP_RESPONSE_KEEP_EFFORT;
+        let fraction = (response_ratio - STEP_RESPONSE_KEEP_EFFORT) / span;
+        let range = f32::from(self.step_speed_start - self.step_speed_min);
+        let rounded = (f32::from(self.step_speed_start) - fraction * range + 0.5) as u8;
+        rounded.clamp(self.step_speed_min, self.step_speed_start)
+    }
+}
+
+impl Default for DriveTuning {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Add a non-negative offset to a percent value and clamp it to `0..=100`.
+const fn add_clamped_percent(value: u8, offset: u8) -> u8 {
+    let sum = value.saturating_add(offset);
+    if sum > 100 { 100 } else { sum }
+}
 
 // ── Shared speed clamp ───────────────────────────────────────────────────────
 

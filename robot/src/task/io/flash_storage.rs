@@ -2,8 +2,8 @@
 //!
 //! This module provides a task that manages storing and retrieving calibration data
 //! to/from flash memory using the `sequential-storage` crate. It handles motor
-//! calibration, distance calibration, the DMP Bias Snapshot, and the Attitude
-//! Zero.
+//! calibration, distance calibration, the DMP Bias Snapshot, the Attitude Zero
+//! and the per-robot Drive Tuning record.
 //!
 //! The data is stored in the `FLASH_STORAGE` section of flash memory defined in
 //! `memory.x` (last 8 KB = 2 sectors of 4 KB each).
@@ -13,6 +13,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use attitude_cal::{ATTITUDE_ZERO_ENCODED_LEN, AttitudeZero};
 use defmt::{debug, error, info, warn};
 use dmp_cal::{DMP_BIAS_ENCODED_LEN, DmpBiasSnapshot};
+use drive_core::drive_tuning::{DRIVE_TUNING_RECORD_ENCODED_LEN, DriveTuningRecord};
 use embassy_futures::select::{Either, select};
 use embassy_rp::{
     flash::{ERASE_SIZE, Flash},
@@ -113,6 +114,25 @@ static ATTITUDE_ZERO_SAVE_SEQ: AtomicU32 = AtomicU32::new(0);
 /// caller timed out does not change the leaf behind the caller's back.
 static ATTITUDE_ZERO_SAVE_ACTIVE: AtomicU32 = AtomicU32::new(0);
 
+/// Reply slot for one in-flight Drive Tuning record save.
+///
+/// Capacity one and one writer match the other calibration replies: a late
+/// answer to a timed-out request is dropped, and the next save drains it before
+/// dispatching its own command. Each reply carries the save's sequence number so
+/// a stale answer can never be mistaken for the current request.
+static DRIVE_TUNING_SAVE_REPLY: SaveReply<DriveTuningSaveError> = Channel::new();
+
+/// The sequence number of the most recent Drive Tuning record save.
+static DRIVE_TUNING_SAVE_SEQ: AtomicU32 = AtomicU32::new(0);
+
+/// The sequence of the Drive Tuning save whose caller is still waiting, or `0`
+/// for none.
+///
+/// The flash task publishes the applied tuning, status and summary only when
+/// this still matches the command's sequence, so a save that completed after
+/// its caller timed out does not change the leaf behind the caller's back.
+static DRIVE_TUNING_SAVE_ACTIVE: AtomicU32 = AtomicU32::new(0);
+
 /// How long [`save_dmp_bias`] waits for the flash task before reporting failure.
 ///
 /// A save erases and rewrites up to one 4 KB sector, which is well under this;
@@ -139,6 +159,13 @@ const ATTITUDE_ZERO_SAVE_TIMEOUT_MS: u64 = 5_000;
 /// The record is one atomic `store_item` over the same 4 KB sector, so the bound
 /// and its reasoning match the DMP bias save.
 const DISTANCE_SCALE_SAVE_TIMEOUT_MS: u64 = 5_000;
+
+/// How long [`save_drive_tuning`] waits for the flash task before reporting
+/// failure.
+///
+/// The record is one atomic `store_item` over the same 4 KB sector, so the bound
+/// and its reasoning match the DMP bias save.
+const DRIVE_TUNING_SAVE_TIMEOUT_MS: u64 = 5_000;
 
 /// One sequenced calibration save's shared state: sequence counter, active slot,
 /// reply channel, timeout and the error values the handshake returns.
@@ -391,6 +418,71 @@ pub async fn save_distance_scale(direction: Direction, scale: DistanceScale) -> 
     .await
 }
 
+/// Save a Drive Tuning record and report what flash did with it.
+///
+/// [`send_flash_command`] only enqueues the write, so a caller that returns on
+/// the enqueue reports success before persistence has happened. This waits for
+/// the task's answer, matching it to this save's sequence number: `Ok(())` once
+/// `store_item` succeeded, and an error when the write failed, the command could
+/// not be enqueued, or the task did not answer within
+/// [`DRIVE_TUNING_SAVE_TIMEOUT_MS`].
+///
+/// A timeout is deliberately ambiguous: the task never published the record, so
+/// the applied tuning is unchanged, but the write may still complete after the
+/// deadline, so a reboot may load it. Only [`DriveTuningSaveError::QueueFull`]
+/// and [`DriveTuningSaveError::WriteFailed`] prove nothing was written.
+///
+/// The write is one atomic `store_item` once dispatched: it cannot be
+/// interrupted, so a caller that wants to honour a Stop must check for it before
+/// calling this.
+///
+/// # Errors
+///
+/// Returns [`DriveTuningSaveError::WriteFailed`] when the task reports a failed
+/// write, [`DriveTuningSaveError::QueueFull`] when the command could not be
+/// enqueued, or [`DriveTuningSaveError::TimedOut`] when the deadline passes
+/// first.
+pub async fn save_drive_tuning(record: DriveTuningRecord) -> Result<(), DriveTuningSaveError> {
+    SaveSlot {
+        seq_counter: &DRIVE_TUNING_SAVE_SEQ,
+        active: &DRIVE_TUNING_SAVE_ACTIVE,
+        reply: &DRIVE_TUNING_SAVE_REPLY,
+        timeout_ms: DRIVE_TUNING_SAVE_TIMEOUT_MS,
+        queue_full: DriveTuningSaveError::QueueFull,
+        timed_out: DriveTuningSaveError::TimedOut,
+        name: "Drive tuning",
+    }
+    .save(|seq| {
+        FLASH_COMMAND_CHANNEL
+            .try_send(FlashCommand::SaveDriveTuning(DriveTuningPayload(record), seq))
+            .is_ok()
+    })
+    .await
+}
+
+/// Why [`save_drive_tuning`] did not confirm the write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
+pub enum DriveTuningSaveError {
+    /// The command could not be enqueued: the flash command queue was full.
+    QueueFull,
+    /// The flash task reported that `store_item` failed.
+    WriteFailed,
+    /// The task did not answer before [`DRIVE_TUNING_SAVE_TIMEOUT_MS`].
+    TimedOut,
+}
+
+impl DriveTuningSaveError {
+    /// A short, operator-facing reason for the log and Result Report.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::QueueFull => "flash command queue full",
+            Self::WriteFailed => "flash write failed",
+            Self::TimedOut => "save timed out",
+        }
+    }
+}
+
 /// Why [`save_distance_scale`] did not confirm the write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
 pub enum DistanceScaleSaveError {
@@ -485,6 +577,11 @@ pub enum CalibrationKind {
     /// Internal boot-load kind only: it is never mapped to a wire calibration
     /// kind, and the Remote does not see the Attitude Zero boot load.
     AttitudeZero,
+    /// Drive Tuning record.
+    ///
+    /// Internal boot-load kind only: it is never mapped to a wire calibration
+    /// kind, and the Remote does not see the Drive Tuning boot load.
+    DriveTuning,
 }
 
 /// Calibration data variants.
@@ -512,6 +609,20 @@ pub enum CalibrationDataKind {
         /// The stored zero's roll, in degrees.
         roll_deg: f32,
     },
+    /// A valid Drive Tuning record was loaded, carrying the record identity the
+    /// boot report names.
+    DriveTuning(DriveTuningRecordSummary),
+}
+
+/// Identity of the Drive Tuning record that was loaded.
+#[derive(Debug, Clone, Copy, defmt::Format, PartialEq, Eq)]
+pub struct DriveTuningRecordSummary {
+    /// The Calibration Run Id of the stored record.
+    pub run_id: u32,
+    /// The Motor Calibration Run Id the record was calibrated against.
+    pub source_motor_run_id: u32,
+    /// The source Calibration Floor, in whole percent.
+    pub source_motor_floor_percent: u8,
 }
 
 /// The Directional Distance Scale as it crosses the boot event boundary.
@@ -597,6 +708,17 @@ pub enum FlashCommand {
     /// [`save_attitude_zero`] with `Ok(())` only after `store_item` succeeded.
     SaveAttitudeZero(AttitudeZeroPayload, u32),
 
+    /// Save a per-robot Drive Tuning record and publish it as the applied
+    /// tuning.
+    ///
+    /// The Drive Tuning Calibration is the only writer; the storage plumbing
+    /// lives here so the record and key are versioned and checksummed in one
+    /// place. `u32` is the save's sequence: the task publishes the applied
+    /// tuning, status and summary only while that sequence is still the active
+    /// one, and answers [`save_drive_tuning`] with `Ok(())` only after
+    /// `store_item` succeeded.
+    SaveDriveTuning(DriveTuningPayload, u32),
+
     /// Request calibration data (responds via event).
     GetData(CalibrationKind),
 }
@@ -609,6 +731,7 @@ impl FlashCommand {
             Self::SaveMotorCurve(..) => "SaveMotorCurve",
             Self::SaveDistanceScale(..) => "SaveDistanceScale",
             Self::SaveAttitudeZero(..) => "SaveAttitudeZero",
+            Self::SaveDriveTuning(..) => "SaveDriveTuning",
             Self::GetData(_) => "GetData",
         }
     }
@@ -675,6 +798,8 @@ enum StorageKey {
     MotorCurve = 4,
     /// The versioned, checksummed Attitude Zero record.
     AttitudeZero = 5,
+    /// The versioned, checksummed per-robot Drive Tuning record.
+    DriveTuning = 6,
 }
 
 impl Key for StorageKey {
@@ -700,6 +825,7 @@ impl Key for StorageKey {
             3 => Ok((Self::DmpBias, 1)),
             4 => Ok((Self::MotorCurve, 1)),
             5 => Ok((Self::AttitudeZero, 1)),
+            6 => Ok((Self::DriveTuning, 1)),
             _ => Err(SerializationError::InvalidFormat),
         }
     }
@@ -775,6 +901,40 @@ impl Value<'_> for AttitudeZeroPayload {
         let zero = AttitudeZero::decode(&buffer[..ATTITUDE_ZERO_ENCODED_LEN])
             .map_err(|_| SerializationError::InvalidFormat)?;
         Ok((Self(zero), ATTITUDE_ZERO_ENCODED_LEN))
+    }
+}
+
+// ── Value impl for the Drive Tuning record ─────────────────────────────────────
+
+/// A Drive Tuning record as it crosses the task boundary and is stored in flash.
+///
+/// The firmware-local newtype exists because `sequential-storage`'s `Value`
+/// trait is foreign to both `drive-core` and this crate (the orphan rule).
+/// Encoding and validation stay in the model: [`Value::serialize_into`]
+/// delegates to [`DriveTuningRecord::encode`] and [`Value::deserialize_from`] to
+/// [`DriveTuningRecord::decode`], so the stored bytes are the versioned,
+/// checksummed payload rather than a firmware-specific layout.
+#[derive(Debug, Clone, Copy)]
+pub struct DriveTuningPayload(
+    /// The record to store or the record that was loaded.
+    pub DriveTuningRecord,
+);
+
+impl Value<'_> for DriveTuningPayload {
+    fn serialize_into(&self, buffer: &mut [u8]) -> Result<usize, SerializationError> {
+        self.0.encode(buffer).map_err(|_| SerializationError::BufferTooSmall)
+    }
+
+    fn deserialize_from(buffer: &[u8]) -> Result<(Self, usize), SerializationError>
+    where
+        Self: Sized,
+    {
+        if buffer.len() < DRIVE_TUNING_RECORD_ENCODED_LEN {
+            return Err(SerializationError::BufferTooSmall);
+        }
+        let record = DriveTuningRecord::decode(&buffer[..DRIVE_TUNING_RECORD_ENCODED_LEN])
+            .map_err(|_| SerializationError::InvalidFormat)?;
+        Ok((Self(record), DRIVE_TUNING_RECORD_ENCODED_LEN))
     }
 }
 
@@ -1064,6 +1224,50 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                         }
                     }
                 }
+                CalibrationKind::DriveTuning => {
+                    info!("Loading drive tuning record from flash...");
+                    match storage
+                        .fetch_item::<DriveTuningPayload>(&mut data_buffer, &StorageKey::DriveTuning)
+                        .await
+                    {
+                        Ok(Some(payload)) => {
+                            let record = payload.0;
+                            // Resolution against the loaded Motor Calibration
+                            // identity and floor happens in the calibration leaf.
+                            calibration::set_drive_tuning(Some(&record)).await;
+                            let status = calibration::get_drive_tuning_cal_status().await;
+                            info!(
+                                "Drive tuning loaded: run={}, source_motor_run={}, floor={}%, status={:?}",
+                                record.run_id(),
+                                record.source_motor_run_id(),
+                                record.source_motor_floor_percent(),
+                                status
+                            );
+                            raise_event(Events::CalibrationDataLoaded(
+                                CalibrationKind::DriveTuning,
+                                Some(CalibrationDataKind::DriveTuning(DriveTuningRecordSummary {
+                                    run_id: record.run_id(),
+                                    source_motor_run_id: record.source_motor_run_id(),
+                                    source_motor_floor_percent: record.source_motor_floor_percent(),
+                                })),
+                            ))
+                            .await;
+                        }
+                        Ok(None) => {
+                            info!("No drive tuning record found in flash - compiled defaults in force");
+                            calibration::set_drive_tuning(None).await;
+                            raise_event(Events::CalibrationDataLoaded(CalibrationKind::DriveTuning, None)).await;
+                        }
+                        Err(e) => {
+                            warn!(
+                                "Drive tuning record rejected (corrupt, truncated or wrong version): {}",
+                                defmt::Debug2Format(&e)
+                            );
+                            calibration::set_drive_tuning(None).await;
+                            raise_event(Events::CalibrationDataLoaded(CalibrationKind::DriveTuning, None)).await;
+                        }
+                    }
+                }
             },
 
             FlashCommand::SaveDmpBias(words) => {
@@ -1207,6 +1411,49 @@ pub async fn flash_storage(flash: Flash<'static, Async, { 2048 * 1024 }>) {
                 };
                 if DISTANCE_SCALE_SAVE_REPLY.try_send((seq, outcome)).is_err() {
                     warn!("Distance scale save result dropped - no waiter");
+                }
+            }
+
+            FlashCommand::SaveDriveTuning(payload, seq) => {
+                let record = payload.0;
+                info!(
+                    "Saving drive tuning to flash (run {}, source motor run {}, floor {}%)...",
+                    record.run_id(),
+                    record.source_motor_run_id(),
+                    record.source_motor_floor_percent()
+                );
+
+                match storage
+                    .store_item(&mut data_buffer, &StorageKey::DriveTuning, &payload)
+                    .await
+                {
+                    Ok(()) => {
+                        // Publish only once flash holds the record and the caller
+                        // is still waiting, so a failed or timed-out save leaves
+                        // the previous applied tuning and summary in force. The
+                        // reply below is the save confirmation.
+                        if DRIVE_TUNING_SAVE_ACTIVE.load(Ordering::Relaxed) == seq {
+                            calibration::set_drive_tuning(Some(&record)).await;
+                            info!("Drive tuning saved successfully");
+                        } else {
+                            info!("Drive tuning saved to flash but the caller is gone; applied tuning unchanged");
+                        }
+                        if DRIVE_TUNING_SAVE_REPLY.try_send((seq, Ok(()))).is_err() {
+                            warn!("Drive tuning save result dropped — no waiter");
+                        }
+                    }
+                    Err(e) => {
+                        error!("Failed to save drive tuning: {}", defmt::Debug2Format(&e));
+                        // Do not publish: the previous record is still the durable
+                        // one. A full reply slot drops the answer rather than
+                        // wedging the task; the caller reports its bounded timeout.
+                        if DRIVE_TUNING_SAVE_REPLY
+                            .try_send((seq, Err(DriveTuningSaveError::WriteFailed)))
+                            .is_err()
+                        {
+                            warn!("Drive tuning save result dropped — no waiter");
+                        }
+                    }
                 }
             }
 

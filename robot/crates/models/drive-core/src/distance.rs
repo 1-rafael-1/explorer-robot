@@ -64,12 +64,12 @@ use crate::{
     correction::{Correction, FineLandingPolicy, Handoff, HandoffTimes},
     travel::{self, ProgressMeasure, TravelHandoff, TravelHandoffTimes, TravelLanding, TravelTrackSeed},
     tuning::{
-        CURVE_YAW_KP, CURVE_YAW_MAX_CORRECTION, ENCODER_ANOMALY_WINDOW_MS, ENCODER_TIMEOUT_MS,
+        CURVE_YAW_KP, CURVE_YAW_MAX_CORRECTION, DriveTuning, ENCODER_ANOMALY_WINDOW_MS, ENCODER_TIMEOUT_MS,
         HEADING_LANDING_TIMEOUT_MS, MAX_SPEED, STALL_TIMEOUT_MS, STARTUP_GRACE_MS,
         STRAIGHT_HEADING_FALLBACK_TOLERANCE_DEG, STRAIGHT_HEADING_TOLERANCE_DEG,
         STRAIGHT_IMU_CORRECTION_RATE_PER_100MS, STRAIGHT_IMU_CORRECTION_SCALE, STRAIGHT_IMU_DEADBAND_ENTER_DEG,
-        STRAIGHT_IMU_DEADBAND_EXIT_DEG, STRAIGHT_IMU_HEADING_FILTER_TAU_MS, STRAIGHT_IMU_KD, STRAIGHT_IMU_KI,
-        STRAIGHT_IMU_KP, STRAIGHT_IMU_MAX_CORRECTION, STRAIGHT_PROGRESS_TOLERANCE_REVS, TOLERANCE_REVS,
+        STRAIGHT_IMU_DEADBAND_EXIT_DEG, STRAIGHT_IMU_HEADING_FILTER_TAU_MS, STRAIGHT_IMU_MAX_CORRECTION,
+        STRAIGHT_PROGRESS_TOLERANCE_REVS, TOLERANCE_REVS,
     },
     yaw_rate::PositionRateEstimator,
 };
@@ -189,6 +189,8 @@ pub struct DistanceState {
     /// Calibration Floor of the loaded Motor Calibration Curve, in whole
     /// percent; zero when no curve is loaded.
     approach_floor: u8,
+    /// Resolved robot-intrinsic drive tuning for the calibrated paths.
+    tuning: DriveTuning,
     /// Target revolutions for the left track sprocket.
     target_left_revs: f32,
     /// Target revolutions for the right track sprocket.
@@ -287,6 +289,7 @@ impl DistanceState {
         base_speed: u8,
         scales: DirectionalDistanceScale,
         approach_floor: u8,
+        tuning: DriveTuning,
         started_at_ms: u64,
     ) -> Self {
         // Both tracks in one leg share the travel direction's scale; an
@@ -348,6 +351,7 @@ impl DistanceState {
             direction,
             base_speed,
             approach_floor,
+            tuning,
             target_left_revs,
             target_right_revs,
             inner_left,
@@ -380,9 +384,9 @@ impl DistanceState {
             left_moved_since_start: false,
             right_moved_since_start: false,
             started_at_ms,
-            travel_estimator: PositionRateEstimator::new(),
-            travel_stop_model: StopModel::new(),
-            heading_estimator: YawRateEstimator::new(),
+            travel_estimator: PositionRateEstimator::new_with_tuning(tuning),
+            travel_stop_model: StopModel::new_with_tuning(tuning),
+            heading_estimator: YawRateEstimator::new_with_tuning(tuning),
             travel: None,
             heading_landing: None,
             phase: Phase::Start,
@@ -397,13 +401,19 @@ impl DistanceState {
     /// geometry. A continuous drive never consults the target, the progress
     /// ratios or the telemetry, so the nominal scale cannot affect any
     /// observable behaviour.
-    pub const fn new_continuous(direction: DriveDirection, base_speed: u8, started_at_ms: u64) -> Self {
+    pub const fn new_continuous(
+        direction: DriveDirection,
+        base_speed: u8,
+        tuning: DriveTuning,
+        started_at_ms: u64,
+    ) -> Self {
         let mut state = Self::new_target(
             DriveDistanceKind::Straight { distance_cm: 0.0 },
             direction,
             base_speed,
             DirectionalDistanceScale::nominal(),
             0,
+            tuning,
             started_at_ms,
         );
         state.mode = Mode::Continuous;
@@ -768,7 +778,7 @@ impl DistanceState {
             let correction = if self.mode == Mode::Target {
                 self.quieted_straight_heading_correction(sample, heading_error, max_correction, now_ms)
             } else {
-                (STRAIGHT_IMU_KP * heading_error).clamp(-max_correction, max_correction)
+                (self.tuning.straight_imu_kp * heading_error).clamp(-max_correction, max_correction)
             };
             let corrected_left = (roundf(f32::from(left_speed) + correction) as i8).clamp(-100, 100);
             let corrected_right = (roundf(f32::from(right_speed) - correction) as i8).clamp(-100, 100);
@@ -834,11 +844,12 @@ impl DistanceState {
         // samples; duplicate or missing samples leave it where it was. The term
         // is gated with the error input so a closed deadband applies only the
         // held integral correction.
+        let tuning = self.tuning;
         let yaw_rate_deg_per_s = self.heading_estimator.rate_deg_per_ms().unwrap_or(0.0) * 1000.0;
         let derivative = if gated_error == 0.0 {
             0.0
         } else {
-            STRAIGHT_IMU_KD * yaw_rate_deg_per_s
+            tuning.straight_imu_kd * yaw_rate_deg_per_s
         };
 
         // Integrate only while the deadband passes the error, and stop
@@ -846,8 +857,8 @@ impl DistanceState {
         // direction the error would push it. The clamp bounds the held value
         // even if the speed-scaled clamp shrinks during ramp-down.
         if gated_error != 0.0 && dt_ms > 0.0 {
-            let step = STRAIGHT_IMU_KI * gated_error * dt_ms / 1000.0;
-            let unclamped = STRAIGHT_IMU_KP * gated_error + self.straight_heading_integral + derivative;
+            let step = tuning.straight_imu_ki * gated_error * dt_ms / 1000.0;
+            let unclamped = tuning.straight_imu_kp * gated_error + self.straight_heading_integral + derivative;
             let into_positive = unclamped >= max_correction && step > 0.0;
             let into_negative = unclamped <= -max_correction && step < 0.0;
             if !into_positive && !into_negative {
@@ -856,7 +867,7 @@ impl DistanceState {
         }
         self.straight_heading_integral = self.straight_heading_integral.clamp(-max_correction, max_correction);
 
-        let target = (STRAIGHT_IMU_KP * gated_error + self.straight_heading_integral + derivative)
+        let target = (tuning.straight_imu_kp * gated_error + self.straight_heading_integral + derivative)
             .clamp(-max_correction, max_correction);
         let elapsed_ms = now_ms.saturating_sub(self.straight_heading_correction_ms);
         let max_step = STRAIGHT_IMU_CORRECTION_RATE_PER_100MS * (elapsed_ms as f32) / 100.0;
@@ -916,6 +927,7 @@ impl DistanceState {
             times: TravelHandoffTimes { now_ms },
             estimator: self.travel_estimator,
             stop_model: self.travel_stop_model,
+            tuning: self.tuning,
         }));
         self.phase = Phase::TravelLanding;
     }
@@ -1006,7 +1018,8 @@ impl DistanceState {
                 now_ms,
             },
             estimator: self.heading_estimator,
-            stop_model: StopModel::new(),
+            stop_model: StopModel::new_with_tuning(self.tuning),
+            tuning: self.tuning,
         }));
     }
 

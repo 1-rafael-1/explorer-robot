@@ -73,6 +73,17 @@ pub async fn handle_initialize() {
     ))
     .await;
 
+    // Request the Drive Tuning record from flash last, after the Motor
+    // Calibration query it resolves against. Its response resolves the record
+    // against the loaded motor run id and floor and settles
+    // `drive_tuning_cal_status`; a missing, corrupt or stale record leaves the
+    // compiled defaults applied and never blocks boot or any operation.
+    info!("Requesting drive tuning from flash");
+    flash_storage::send_flash_command(flash_storage::FlashCommand::GetData(
+        flash_storage::CalibrationKind::DriveTuning,
+    ))
+    .await;
+
     // Note: initialization completes when calibration data arrives via events.
 }
 
@@ -100,6 +111,7 @@ pub async fn handle_calibration_data_loaded(kind: CalibrationKind, data: Option<
             load_dmp_calibration(words).await;
         }
         CalibrationKind::AttitudeZero => load_attitude_zero_calibration(data),
+        CalibrationKind::DriveTuning => load_drive_tuning_calibration(data).await,
     }
 
     check_initialization_complete().await;
@@ -172,6 +184,33 @@ fn load_attitude_zero_calibration(data: Option<CalibrationDataKind>) {
     }
 }
 
+/// Report the Drive Tuning record the flash task already loaded and resolved.
+///
+/// A matching record names its run and source motor run; a missing, corrupt or
+/// stale record has already left the compiled defaults applied and reports
+/// `NotAvailable`, which still counts as a settled query.
+async fn load_drive_tuning_calibration(data: Option<CalibrationDataKind>) {
+    match data {
+        Some(CalibrationDataKind::DriveTuning(summary)) => {
+            let status = calibration::get_drive_tuning_cal_status().await;
+            if status == CalibrationStatus::Loaded {
+                info!(
+                    "Drive tuning loaded: run={} source_motor_run={} floor={}%",
+                    summary.run_id, summary.source_motor_run_id, summary.source_motor_floor_percent
+                );
+            } else {
+                warn!(
+                    "Drive tuning record is stale (source motor run {} not loaded) - compiled defaults in force",
+                    summary.source_motor_run_id
+                );
+            }
+        }
+        _ => {
+            info!("No valid drive tuning record found - compiled defaults in force");
+        }
+    }
+}
+
 /// Report the directional distance scales the flash task already published.
 ///
 /// Both scales live in the one Motor Calibration record, so the flash task read
@@ -209,6 +248,7 @@ async fn check_initialization_complete() {
             info!("  Distance calibration: {:?}", state.distance_cal_status);
             info!("  DMP calibration: {:?}", state.dmp_cal_status);
             info!("  Attitude zero: {:?}", state.attitude_cal_status);
+            info!("  Drive tuning: {:?}", state.drive_tuning_cal_status);
             true
         } else {
             false

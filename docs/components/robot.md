@@ -72,14 +72,18 @@ query responses specify.
 
 **The System Info pages.** `Screen::SystemInfo` is a section list — Firmware,
 Power, Calibration, Runtime, Sensors — and `Calibration` opens a nested submenu
-of Motor Cal, Motor Curve, Distance, DMP and Attitude. Each detail entry is a full,
-non-scrolling page: 12 rows at an 11-pixel pitch (`INFO_PAGE_ROWS`,
-`INFO_PAGE_ROW_H`) with a 96-pixel label column. Firmware 9 rows; Power, Runtime
-and Sensors 5; Attitude 3; Motor Cal 8; Distance 10; Motor Curve and DMP 11.
+of Motor Cal, Motor Curve, Distance, DMP, Attitude and Drive Tuning. Each
+detail entry is a full, non-scrolling page: 12 rows at an 11-pixel pitch
+(`INFO_PAGE_ROWS`, `INFO_PAGE_ROW_H`) with a 96-pixel label column. Firmware 9
+rows; Power, Runtime and Sensors 5; Attitude 3; Motor Cal 8; Distance 10;
+Motor Curve, DMP and Drive Tuning 12.
 The Distance page shows separate Forward and Reverse counts/cm, counts/rev,
 measured status and applied Direction Speed Trim, and reports overall Distance
 `Loaded` only when both directions are measured; Motor Cal keeps motor-only
-rows. `InfoPage` and `InfoRow`
+rows. The Drive Tuning page shows its calibration status, the applied source
+(`Record`, `Defaults` or `Stale motor`), the record version/run id, the source
+motor run id and floor, and the applied stillness, stop, motion-onset and
+heading gains. `InfoPage` and `InfoRow`
 are pure builders in `touch-ui`; the rows are built on demand from the `Copy`
 `SystemInfo` snapshot and are never retained. Every unread value renders `—`
 (the ASCII font draws a hyphen on the glass).
@@ -101,8 +105,9 @@ the raw flags at boot. The leaf is read-only after startup.
 **The calibration summary.** `CalibrationState` retains a `CalibrationSummary`
 leaf (record format version, run id, floor, per-leg breakaways, the four powers'
 counts and corrections, both direction scales and measured flags with their
-derived Direction Speed Trim, the nine DMP bias words, and the Attitude Zero
-record version/pitch/roll). The Motor Calibration record is format version 5: it
+derived Direction Speed Trim, the nine DMP bias words, the Attitude Zero
+record version/pitch/roll, and the Drive Tuning record identity, applied source
+and resolved values). The Motor Calibration record is format version 5: it
 always carries the motor curve, raw measurements, both direction scales and a
 non-zero Calibration Run Id; version 4 and curve-less records are rejected as
 not calibrated and never migrated. A distance-scale save preserves the curve,
@@ -113,8 +118,45 @@ flash. The motor driver applies the trim on normal `SetTracks` (`TRIMMED`) and
 skips it on the motor-only path (`MOTOR_ONLY`); the raw policy (`RAW`) bypasses
 both.
 
+**Drive Tuning record and runtime tuning.** The per-robot **Drive Tuning**
+record lives under its own `DriveTuning` flash key as a versioned, checksummed
+70-byte payload (format version 1): a non-zero Calibration Run Id, the non-zero
+source Motor Calibration Run Id and source floor, fourteen calibrated `f32`
+fields and a CRC. Boot loads it after the Motor Calibration query and resolves
+it through `drive_core::drive_tuning::resolve_drive_tuning` against the loaded
+motor run id and floor; the applied `DriveTuning` is stored in
+`CalibrationState` and passed through `Intent::new_with_tuning` at every drive
+intent construction site (`DriveDistance`, `DriveContinuous`, `RotateExact`,
+`Brake`, `Coast`, `Idle`). A missing, corrupt or stale record (its source motor
+run differs from the loaded run) falls back to the compiled `tuning.rs`
+defaults with the loaded floor's step ladder, reports `Missing`, and shows
+`Applied: Defaults` or `Stale motor`; it never blocks boot or motion. The
+record excludes floor-dependent distance scales, per-floor tables, stored
+stop/deceleration profiles, accelerometer calibration and fixed geometry.
+
+**Drive Tuning Calibration procedure.** `Calibrate` lists a hands-on,
+panel-only `Drive Tuning` entry (titled **Drive Tuning Calibration**) after the
+distance calibrations. It has no wire `ProcedureId`, no Remote Catalogue entry
+and no Link Protocol, Bridge or Remote change; like Attitude Zero, its
+`CalibrationDataLoaded` boot event is not forwarded on the wire. It requires a
+loaded Motor Calibration Curve and both measured Directional Distance Scales
+and fails fast with a clear reason without them. On a reference surface, under
+the one Active Claim, with the Floor-Drop Gate armed, the motor rail checked
+and the stop latch checked between bounded samples, it runs: (1) static rest
+capture; (2) two brake/stop pulses; (3) two step/breakaway pulses at the
+motor-floor-derived effort ladder; (4) two straight rolling heading plant
+pulses; (5) a short 25 cm verification drive under the candidate tuning applied
+as a temporary override; then it builds and validates the record and saves it
+with the existing flash confirmation, 5 s timeout and restore semantics. Stop,
+abort or verification failure restores the previously applied tuning and writes
+nothing. A save timeout reports `Unconfirmed: save timed out`; only queue-full
+and write failure prove nothing was written. The held Result Report is published
+through the panel-only drive test readout leaf and holds until Back; `System
+Info → Calibration → Drive Tuning` shows the applied state.
+
 **Distance Calibration procedures.** `Calibrate` lists `Distance Fwd` and
-`Distance Rev` together at the end, both hands-on and panel-only. Each requires
+`Distance Rev` together after Attitude and before `Drive Tuning`, both hands-on
+and panel-only. Each requires
 a loaded Motor Calibration Curve, drives the fixed 150 cm leg at speed 80 in its
 direction on the nominal scale through the motor-only path (curve applied,
 Direction Speed Trim skipped), and saves only its own direction's scale and

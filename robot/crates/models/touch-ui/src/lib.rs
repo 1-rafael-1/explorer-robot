@@ -39,6 +39,8 @@
 //!   maps onto, its status line, and the Prompt view it builds.
 //! - [`attitude_cal`] holds the neutral Attitude Zero Calibration snapshot the
 //!   firmware maps onto, its status line, and the Prompt view it builds.
+//! - [`drive_tuning`] holds the neutral Drive Tuning Calibration Result Report
+//!   the firmware maps onto and the row formatting the panel draws.
 //! - [`sensor`] holds the neutral sensor lifecycle state the Room Scan caption
 //!   shows.
 //! - [`radar`] holds the Room Scan radar widget, fed by a neutral 360-slot
@@ -74,6 +76,7 @@ pub mod buffer;
 pub mod calibration;
 pub mod distance_cal;
 pub mod dmp_cal;
+pub mod drive_tuning;
 mod format;
 pub mod geometry;
 pub mod hit;
@@ -97,10 +100,11 @@ pub use basic_motor::{
 };
 pub use calibration::{
     AttitudeZeroSummary, CALIBRATION_LEGS, CALIBRATION_POINTS, CalibrationSummary, DirectionCalibrationSummary,
-    DistanceCalibrationSummary, DmpBiasSummary, MotorCalibrationSummary,
+    DistanceCalibrationSummary, DmpBiasSummary, DriveTuningSummary, MotorCalibrationSummary,
 };
 pub use distance_cal::{DistanceCalibrationResult, REPORT_ROWS as DISTANCE_CALIBRATION_REPORT_ROWS};
 pub use dmp_cal::{DmpCalibrationSnapshot, DmpCheckFail, DmpCheckState, DmpHint};
+pub use drive_tuning::{DriveTuningResult, REPORT_ROWS as DRIVE_TUNING_REPORT_ROWS};
 pub use embedded_graphics;
 pub use hit::{AttitudePromptAction, HeaderAction, Hit, LinkAction, PromptAction};
 pub use imu::{Euler, ImuHealth, ImuReadout, ImuReadoutKind, MagDiagnostics, Vector3};

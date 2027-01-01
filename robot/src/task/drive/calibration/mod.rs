@@ -1,8 +1,13 @@
 //! Calibration procedures for the drive system.
 //!
-//! Holds the motor (curve), DMP compass, Attitude Zero and distance calibration
-//! routines. Each procedure publishes its phase, percent and result
-//! to [`crate::system::state::activity`]; nothing here formats display text.
+//! Holds the motor (curve), DMP compass, Attitude Zero, distance and Drive
+//! Tuning calibration routines. Each procedure publishes its phase, percent and
+//! result to [`crate::system::state::activity`]; nothing here formats display
+//! text.
+//!
+//! **Drive Tuning** is the panel-only calibration that measures and stores the
+//! robot-intrinsic drive tuning record; it has no wire `ProcedureId` or catalogue
+//! entry, like Attitude Zero.
 //!
 //! The DMP compass routine and the nine-axis calibration branch are provisional
 //! and expected to change with the magnetometer/nine-axis work (ADR-0065).
@@ -32,11 +37,14 @@
 //! one Active Claim through [`crate::task::procedure::stop`] and the running task
 //! cleans up and records its terminal outcome. The distance calibration also drives
 //! through the drive subsystem, whose interrupt the same stop sends, so its
-//! fixed-distance leg stops mid-motion rather than at a step boundary.
+//! fixed-distance leg stops mid-motion rather than at a step boundary. The Drive
+//! Tuning calibration checks the same Stop latch between its bounded pulse samples,
+//! restores the previous applied tuning and writes nothing when stopped.
 
 pub mod attitude;
 pub mod distance;
 pub mod dmp;
+pub mod drive_tuning;
 pub mod motor;
 
 use defmt::{error, warn};
@@ -70,6 +78,9 @@ pub enum CalibrationCommand {
     /// A distance calibration in one travel direction, which holds its claim
     /// through the value entry.
     Distance(DriveDirection),
+    /// The Drive Tuning Calibration, which measures the robot-intrinsic tuning
+    /// and auto-saves a versioned record.
+    DriveTuning,
 }
 
 /// Spawn requests for the controller, each carrying the claim it runs under.
@@ -95,6 +106,7 @@ pub async fn start(claim: Claim, procedure: Procedure) {
         Procedure::Attitude => CalibrationCommand::Attitude,
         Procedure::DistanceCalibration => CalibrationCommand::Distance(DriveDirection::Forward),
         Procedure::DistanceCalibrationReverse => CalibrationCommand::Distance(DriveDirection::Reverse),
+        Procedure::DriveTuning => CalibrationCommand::DriveTuning,
         _ => {
             warn!("calibration: {} is not a calibration", procedure.label());
             claim.abandon().await;
@@ -155,6 +167,16 @@ async fn calibration_controller(spawner: Spawner) {
                     true
                 },
             ),
+            CalibrationCommand::DriveTuning => drive_tuning_calibration_task(claim).map_or_else(
+                |_| {
+                    error!("calibration: drive tuning spawn failed");
+                    false
+                },
+                |token| {
+                    spawner.spawn(token);
+                    true
+                },
+            ),
         };
 
         if !task_started {
@@ -190,6 +212,15 @@ async fn dmp_calibration_task(claim: Claim) {
 #[embassy_executor::task]
 async fn attitude_calibration_task(claim: Claim) {
     attitude::run_attitude_zero_calibration(&claim).await;
+}
+
+/// Drive Tuning Calibration task.
+///
+/// The body makes the claim's terminal call itself, so the task holds nothing
+/// back after it returns.
+#[embassy_executor::task]
+async fn drive_tuning_calibration_task(claim: Claim) {
+    drive_tuning::run_drive_tuning_calibration(&claim).await;
 }
 
 /// Distance calibration task: the fixed-distance drive, then the value entry.

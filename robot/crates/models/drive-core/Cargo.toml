@@ -71,3 +71,7 @@ required-features = ["std", "trace"]
 [[test]]
 name = "yaw_bench"
 required-features = ["std"]
+
+[[test]]
+name = "drive_tuning"
+required-features = ["std"]

@@ -33,13 +33,11 @@ use libm::roundf;
 use crate::{
     BodyMotion, DriveDirection, DriveFault, EncoderSample, IntentAction, Observation, StepOutcome, StopModel,
     body_motion::gravity_residual_g,
-    correction::start_effort_for_step_response,
     tuning::{
-        APPROACH_END_SPEED, ENCODER_TIMEOUT_MS, HANDOFF_MARGIN_REVS, LANDING_TIMEOUT_MS, MAX_IMU_INTEGRATION_GAP_MS,
-        MAX_ITERATIONS, MAX_RESPONSE_GAIN, MAX_SPEED, MIN_PREDICTED_STEP_DELTA_REVS, MIN_RESPONSE_GAIN,
-        MOTION_ONSET_RATE_REVS_PER_MS, POLL_INTERVAL_MS, RAMP_DOWN_START_REVS, RESPONSE_GAIN_ALPHA, REST_POLL_MS,
-        REST_TIMEOUT_MS, REST_WINDOW_MS, STALL_WINDOW_MS, STEP_SPEED_MAX, STEP_SPEED_RETRY_STEP, STEP_SPEED_START,
-        STEP_TIMEOUT_MS, STOP_ENCODER_MOVEMENT_REVS,
+        APPROACH_END_SPEED, DriveTuning, ENCODER_TIMEOUT_MS, HANDOFF_MARGIN_REVS, LANDING_TIMEOUT_MS,
+        MAX_IMU_INTEGRATION_GAP_MS, MAX_ITERATIONS, MAX_RESPONSE_GAIN, MAX_SPEED, MIN_PREDICTED_STEP_DELTA_REVS,
+        MIN_RESPONSE_GAIN, POLL_INTERVAL_MS, RAMP_DOWN_START_REVS, RESPONSE_GAIN_ALPHA, REST_POLL_MS, REST_TIMEOUT_MS,
+        REST_WINDOW_MS, STALL_WINDOW_MS, STEP_SPEED_RETRY_STEP, STEP_TIMEOUT_MS, STOP_ENCODER_MOVEMENT_REVS,
     },
     yaw_rate::PositionRateEstimator,
 };
@@ -158,6 +156,10 @@ pub struct TravelHandoff {
     pub estimator: PositionRateEstimator,
     /// Observed stop model carried over from the approach.
     pub stop_model: StopModel,
+    /// Resolved robot-intrinsic drive tuning for the calibrated paths (body
+    /// stillness thresholds, motion-onset rate, stop-observation gate and the
+    /// step effort ladder).
+    pub tuning: DriveTuning,
 }
 
 /// The terminal result the Travel Landing hands to the owning phase.
@@ -415,6 +417,8 @@ pub struct TravelLanding {
     estimator: PositionRateEstimator,
     /// Observed stop behaviour used for Predicted Rest and local adaptation.
     stop_model: StopModel,
+    /// Resolved robot-intrinsic drive tuning for the calibrated paths.
+    tuning: DriveTuning,
     /// The stop whose resting progress has not been observed yet.
     pending_stop: Option<StopObservation>,
     /// The last step's start state and predicted delta, awaiting its rest delta.
@@ -464,6 +468,7 @@ impl TravelLanding {
             times,
             estimator,
             stop_model,
+            tuning,
         } = handoff;
         let track = TravelTrack::new(track);
         let progress = track.progress();
@@ -483,6 +488,7 @@ impl TravelLanding {
             },
             estimator,
             stop_model,
+            tuning,
             pending_stop: Some(StopObservation {
                 progress_revs: progress,
                 rate_revs_per_ms: brake_rate,
@@ -496,10 +502,10 @@ impl TravelLanding {
             last_slip: None,
             last_step_response: None,
             response_gain: MIN_RESPONSE_GAIN,
-            step_start_effort: STEP_SPEED_START,
+            step_start_effort: tuning.step_speed_start,
             step_target_error: 0.0,
             step_start_remaining: 0.0,
-            effort: STEP_SPEED_START,
+            effort: tuning.step_speed_start,
             retry: 0,
             stalled: false,
             step_outcome: None,
@@ -597,7 +603,10 @@ impl TravelLanding {
                         }
                         RestPurpose::StallRetry => {
                             self.retry = self.retry.saturating_add(1);
-                            self.effort = self.effort.saturating_add(STEP_SPEED_RETRY_STEP).min(STEP_SPEED_MAX);
+                            self.effort = self
+                                .effort
+                                .saturating_add(STEP_SPEED_RETRY_STEP)
+                                .min(self.tuning.step_speed_max);
                             let sign = self.error_sign();
                             self.set_step_target(sign);
                             return Some(self.begin_step(obs.now_ms, sign));
@@ -644,7 +653,7 @@ impl TravelLanding {
         let Some(motion) = BodyMotion::from_observation(obs) else {
             return RestBody::Missing;
         };
-        let body_still = motion.is_still();
+        let body_still = motion.is_still_with_tuning(self.tuning);
         if let Some(residual) = gravity_residual_g(sample) {
             let travel_sign = match self.direction {
                 DriveDirection::Forward => 1.0,
@@ -673,7 +682,7 @@ impl TravelLanding {
         }
         self.last_body_motion_timestamp_ms = sample.timestamp_ms;
         let motion = BodyMotion::from_observation(obs)?;
-        Some(!motion.is_still())
+        Some(!motion.is_still_with_tuning(self.tuning))
     }
 
     /// Observe the stop that just reached rest and reset the estimator's motion
@@ -720,7 +729,7 @@ impl TravelLanding {
 
     /// Adapt the next step's start effort from the observed rest response.
     fn update_step_effort(&mut self, ratio: f32) {
-        let target = start_effort_for_step_response(ratio);
+        let target = self.tuning.start_effort_for_step_response(ratio);
         if target < self.step_start_effort {
             self.step_start_effort = target;
         } else if target > self.step_start_effort {
@@ -749,7 +758,7 @@ impl TravelLanding {
             self.stalled = false;
         }
         let rate = self.estimator.rate_per_ms();
-        if rate.is_some_and(|rate| rate.abs() >= MOTION_ONSET_RATE_REVS_PER_MS) {
+        if rate.is_some_and(|rate| rate.abs() >= self.tuning.motion_onset_rate_revs_per_ms) {
             motion_onset = true;
             self.stalled = false;
         }
@@ -834,7 +843,7 @@ impl TravelLanding {
         self.stop_body_moved = false;
         self.imu_integration = ImuStopIntegration::new();
         let purpose = match outcome {
-            StepOutcome::Stalled if self.effort >= STEP_SPEED_MAX => RestPurpose::StallExhausted,
+            StepOutcome::Stalled if self.effort >= self.tuning.step_speed_max => RestPurpose::StallExhausted,
             StepOutcome::Stalled => RestPurpose::StallRetry,
             _ => RestPurpose::AfterStep,
         };

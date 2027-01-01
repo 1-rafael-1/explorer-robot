@@ -6,12 +6,16 @@
 
 use attitude_cal::ATTITUDE_ZERO_FORMAT_VERSION;
 use dmp_cal::DMP_BIAS_FORMAT_VERSION;
+use drive_core::{
+    DriveTuning,
+    drive_tuning::{DRIVE_TUNING_RECORD_VERSION, DriveTuningSource},
+};
 use link_state::{BridgeFlags, BridgeStatus, Station};
 use motor_cal::RECORD_FORMAT_VERSION;
 use touch_ui::{
     AttitudeZeroSummary, BuildIdentity, CalibrationSummary, Correction, DirectionCalibrationSummary,
-    DistanceCalibrationSummary, DmpBiasSummary, InfoPage, MotorCalibrationSummary, ProtectionState, RangeStatusName,
-    RangefinderPairSummary, RangefinderSensorSummary, ResetCause, SensorState, SystemInfo,
+    DistanceCalibrationSummary, DmpBiasSummary, DriveTuningSummary, InfoPage, MotorCalibrationSummary, ProtectionState,
+    RangeStatusName, RangefinderPairSummary, RangefinderSensorSummary, ResetCause, SensorState, SystemInfo,
     system_info::CalibrationStatus,
 };
 
@@ -61,6 +65,14 @@ pub const fn sample_calibration() -> CalibrationSummary {
             pitch_deg: Some(2.5),
             roll_deg: Some(-1.25),
         },
+        drive_tuning: DriveTuningSummary {
+            record_version: Some(DRIVE_TUNING_RECORD_VERSION),
+            run_id: Some(11),
+            source_motor_run_id: Some(7),
+            source_motor_floor_percent: Some(20),
+            tuning: Some(DriveTuning::DEFAULT.with_motor_floor(Some(20))),
+            source: Some(DriveTuningSource::Record),
+        },
     }
 }
 
@@ -98,6 +110,7 @@ pub const fn sample_system_info() -> SystemInfo {
         distance_calibration: CalibrationStatus::Loaded,
         dmp_calibration: CalibrationStatus::Loaded,
         attitude_calibration: CalibrationStatus::Loaded,
+        drive_tuning_calibration: CalibrationStatus::Loaded,
         calibration: sample_calibration(),
         uptime_ms: 3_723_000,
         reset_cause: ResetCause::Watchdog,
@@ -120,7 +133,7 @@ pub const fn sample_system_info() -> SystemInfo {
 }
 
 /// Every detail page the System Info tree ships.
-pub const fn all_info_pages() -> [InfoPage; 9] {
+pub const fn all_info_pages() -> [InfoPage; 10] {
     [
         InfoPage::Firmware,
         InfoPage::Power,
@@ -129,6 +142,7 @@ pub const fn all_info_pages() -> [InfoPage; 9] {
         InfoPage::Distance,
         InfoPage::Dmp,
         InfoPage::Attitude,
+        InfoPage::DriveTuning,
         InfoPage::Runtime,
         InfoPage::Sensors,
     ]

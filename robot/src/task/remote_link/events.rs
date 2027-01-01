@@ -160,8 +160,9 @@ const fn map_event(event: &Events) -> Option<LinkedEvent> {
                 kind,
                 loaded: data.is_some(),
             }),
-            // Attitude Zero is panel-only: its boot load is never forwarded as a
-            // wire calibration kind, so the Link vocabulary stays unchanged.
+            // Attitude Zero and Drive Tuning are panel-only: their boot loads are
+            // never forwarded as a wire calibration kind, so the Link vocabulary
+            // stays unchanged.
             None => None,
         },
         Events::ObstacleDetected {
@@ -283,14 +284,15 @@ const fn completion_stage(stage: Stage) -> ActivityStage {
 ///
 /// The DMP Bias Snapshot has no wire kind of its own: the Link Protocol layout
 /// is unchanged, so it is reported under the `ImuFlags` kind, which carries the
-/// DMP snapshot's presence. The Attitude Zero boot load is panel-only and has no
-/// wire kind, so it is deliberately kept off the wire.
+/// DMP snapshot's presence. The Attitude Zero and Drive Tuning boot loads are
+/// panel-only and have no wire kind, so they are deliberately kept off the wire.
 #[must_use]
 const fn wire_calibration_kind(kind: FlashCalibrationKind) -> Option<WireCalibrationKind> {
     match kind {
         FlashCalibrationKind::Motor => Some(WireCalibrationKind::Motor),
         FlashCalibrationKind::DmpBias => Some(WireCalibrationKind::ImuFlags),
         FlashCalibrationKind::Distance => Some(WireCalibrationKind::Distance),
-        FlashCalibrationKind::AttitudeZero => None,
+        // Both panel-only calibrations are kept off the wire.
+        FlashCalibrationKind::AttitudeZero | FlashCalibrationKind::DriveTuning => None,
     }
 }

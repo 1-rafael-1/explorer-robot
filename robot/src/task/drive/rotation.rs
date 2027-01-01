@@ -67,6 +67,7 @@ pub(super) async fn init(
     lifecycle::start_rotation_imu();
     clear_imu_measurements();
     let directional_distance_scale = calibration::get_directional_distance_scale().await;
+    let tuning = calibration::get_drive_tuning().await;
 
     motor_driver::send_motor_command(MotorCommand::SetTracks {
         left_speed: 0,
@@ -80,13 +81,14 @@ pub(super) async fn init(
     lifecycle::start_encoder_sampling(ENCODER_SAMPLING_INTERVAL_MS, true).await;
 
     let started_at_ms = Instant::now().as_millis();
-    let model = Intent::new(
+    let model = Intent::new_with_tuning(
         IntentParams::RotateExact {
             degrees,
             direction,
             motion,
             directional_distance_scale,
         },
+        tuning,
         started_at_ms,
     );
 

@@ -19,9 +19,13 @@
 //! is the raw 16-bit hardware counter value, and every angle is in degrees.
 //!
 //! The control law's capture- and bench-tuned constants are the compiled
-//! defaults grouped in [`tuning`], with their units and provenance. They are
-//! the intended seam for a future per-robot stored or learned tuning record;
-//! no flash or runtime configuration plumbing exists yet.
+//! defaults grouped in [`tuning`], with their units and provenance.
+//! [`tuning::DriveTuning`] carries the resolved robot-intrinsic calibrated and
+//! derived values the intents read at runtime; [`Intent::new`] passes the
+//! compiled [`tuning::DriveTuning::DEFAULT`] and [`Intent::new_with_tuning`]
+//! accepts a resolved tuning from the adapter. The pure calibration derivation
+//! functions and the versioned, bounded [`drive_tuning::DriveTuningRecord`] live
+//! in [`drive_tuning`]; flash storage remains the adapter's concern.
 
 #![no_std]
 #![warn(missing_docs)]
@@ -30,6 +34,7 @@ mod body_motion;
 mod brake_coast;
 mod correction;
 mod distance;
+pub mod drive_tuning;
 mod idle;
 mod rotation;
 mod travel;
@@ -49,6 +54,7 @@ pub use correction::{Correction, CorrectionTerminal, FineLandingPolicy, Handoff,
 /// selects the travel direction's scale, so the model never reads calibration
 /// state.
 pub use motor_cal::{DirectionalDistanceScale, DistanceScale};
+pub use tuning::DriveTuning;
 pub use yaw_rate::{StopModel, YawRateEstimator, rate_toward_target};
 
 /// Drive direction for distance-based commands.
@@ -521,12 +527,26 @@ enum IntentState {
 }
 
 impl Intent {
-    /// Construct an intent from its parameters, starting at `now_ms`.
+    /// Construct an intent from its parameters with the compiled default
+    /// tuning, starting at `now_ms`.
     ///
     /// Pure: it stores the start time and emits nothing. The first
-    /// [`Intent::step`] emits the intent's initial action.
+    /// [`Intent::step`] emits the intent's initial action. Equivalent to
+    /// [`Self::new_with_tuning`] with [`DriveTuning::DEFAULT`].
     #[must_use]
     pub const fn new(params: IntentParams, now_ms: u64) -> Self {
+        Self::new_with_tuning(params, DriveTuning::DEFAULT, now_ms)
+    }
+
+    /// Construct an intent from its parameters and a resolved drive tuning,
+    /// starting at `now_ms`.
+    ///
+    /// Pure: it stores the start time and emits nothing. The adapter passes the
+    /// [`DriveTuning`] resolved from the stored calibration record (or the
+    /// compiled default fallback) so the intent's calibrated paths read the
+    /// robot-intrinsic values instead of the compiled constants.
+    #[must_use]
+    pub const fn new_with_tuning(params: IntentParams, tuning: DriveTuning, now_ms: u64) -> Self {
         let state = match params {
             IntentParams::RotateExact {
                 degrees,
@@ -538,6 +558,7 @@ impl Intent {
                 direction,
                 motion,
                 directional_distance_scale,
+                tuning,
                 now_ms,
             )),
             IntentParams::DriveDistance {
@@ -552,11 +573,12 @@ impl Intent {
                 speed,
                 scale,
                 approach_floor,
+                tuning,
                 now_ms,
             )),
-            IntentParams::DriveContinuous { direction, speed } => {
-                IntentState::DriveContinuous(distance::DistanceState::new_continuous(direction, speed, now_ms))
-            }
+            IntentParams::DriveContinuous { direction, speed } => IntentState::DriveContinuous(
+                distance::DistanceState::new_continuous(direction, speed, tuning, now_ms),
+            ),
             IntentParams::Brake => {
                 IntentState::BrakeCoast(brake_coast::BrakeCoastState::new(brake_coast::Action::Brake, now_ms))
             }
