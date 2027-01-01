@@ -34,7 +34,7 @@ use drive_geometry::angle::normalize_angle_deg;
 
 use crate::{
     buffer::TextBuf,
-    format::{display_zero, finite, line, placeholder},
+    format::{finite, line, one_decimal, seconds_from_ms, signed_one_decimal},
 };
 
 /// The number of rows the live Straight Drive readout draws.
@@ -280,11 +280,11 @@ impl StraightDriveSummary {
             7 => Self::track_row(&self.reverse),
             8 => Self::timing_row(&self.reverse),
             9 => {
-                let value = signed_cm(self.return_cm());
+                let value = signed_one_decimal(self.return_cm(), " cm");
                 line(format_args!("Return {} (fwd - rev)", value.as_str()))
             }
             10 => {
-                let value = signed_deg(self.final_heading_deg());
+                let value = signed_one_decimal(self.final_heading_deg(), " deg");
                 line(format_args!("Heading vs start {}", value.as_str()))
             }
             _ => TextBuf::new(),
@@ -293,82 +293,28 @@ impl StraightDriveSummary {
 
     /// The target line for one leg.
     fn target_row(label: &str, leg: &StraightDriveLegResult) -> TextBuf {
-        let target = cm(leg.target_cm);
+        let target = one_decimal(leg.target_cm, " cm");
         line(format_args!("{label} target {}", target.as_str()))
     }
 
     /// The achieved-average and signed-error line for one leg.
     fn average_row(leg: &StraightDriveLegResult) -> TextBuf {
-        let average = cm(leg.achieved_average_cm());
-        let error = signed_cm(leg.signed_error_cm());
+        let average = one_decimal(leg.achieved_average_cm(), " cm");
+        let error = signed_one_decimal(leg.signed_error_cm(), " cm");
         line(format_args!("  avg {}  err {}", average.as_str(), error.as_str()))
     }
 
     /// The left and right track-distance line for one leg.
     fn track_row(leg: &StraightDriveLegResult) -> TextBuf {
-        let left = cm(leg.achieved_left_cm);
-        let right = cm(leg.achieved_right_cm);
+        let left = one_decimal(leg.achieved_left_cm, " cm");
+        let right = one_decimal(leg.achieved_right_cm, " cm");
         line(format_args!("  L {}  R {}", left.as_str(), right.as_str()))
     }
 
     /// The duration and heading-error line for one leg.
     fn timing_row(leg: &StraightDriveLegResult) -> TextBuf {
-        let duration = duration(leg.duration_ms);
-        let heading = signed_deg(leg.heading_error_deg());
+        let duration = seconds_from_ms(leg.duration_ms, " s");
+        let heading = signed_one_decimal(leg.heading_error_deg(), " deg");
         line(format_args!("  dur {}  hdg {}", duration.as_str(), heading.as_str()))
     }
-}
-
-/// Format a distance in centimetres with one decimal, or `--` when absent.
-fn cm(value: Option<f32>) -> TextBuf {
-    finite(value).map(display_zero).map_or_else(placeholder, |value| {
-        let mut cell = TextBuf::new();
-        cell.fill(format_args!("{value:.1} cm"));
-        cell
-    })
-}
-
-/// Format a signed distance in centimetres, or `--` when absent.
-fn signed_cm(value: Option<f32>) -> TextBuf {
-    match finite(value).map(display_zero) {
-        Some(value) if value > 0.0 => {
-            let mut cell = TextBuf::new();
-            cell.fill(format_args!("+{value:.1} cm"));
-            cell
-        }
-        Some(value) => {
-            let mut cell = TextBuf::new();
-            cell.fill(format_args!("{value:.1} cm"));
-            cell
-        }
-        None => placeholder(),
-    }
-}
-
-/// Format a signed angle in degrees with one decimal, or `--` when absent.
-fn signed_deg(value: Option<f32>) -> TextBuf {
-    match finite(value).map(display_zero) {
-        Some(value) if value > 0.0 => {
-            let mut cell = TextBuf::new();
-            cell.fill(format_args!("+{value:.1} deg"));
-            cell
-        }
-        Some(value) => {
-            let mut cell = TextBuf::new();
-            cell.fill(format_args!("{value:.1} deg"));
-            cell
-        }
-        None => placeholder(),
-    }
-}
-
-/// Format a duration in seconds with one decimal, or `--` when absent.
-fn duration(duration_ms: Option<u64>) -> TextBuf {
-    duration_ms.map_or_else(placeholder, |milliseconds| {
-        let mut cell = TextBuf::new();
-        #[allow(clippy::cast_precision_loss)]
-        let seconds = milliseconds as f32 / 1000.0;
-        cell.fill(format_args!("{seconds:.1} s"));
-        cell
-    })
 }

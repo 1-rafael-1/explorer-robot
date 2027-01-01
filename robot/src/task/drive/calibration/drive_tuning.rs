@@ -30,12 +30,12 @@
 //! 5. **Landing-like stop burst and post-motion Braked Rest samples** — the
 //!    robot rolls straight at the Travel Landing's approach end speed (the
 //!    loaded Motor Calibration Curve floor raised by the stall-safe margin) for
-//!    a bounded time and brakes; its brake-to-rest settle is sampled over the
+//!    a bounded time and brakes; its post-brake rest is sampled over the
 //!    drive's Braked Rest timeout and is the primary landing-like input for the
 //!    stillness thresholds. The moderate-effort brake and step bursts' brake
 //!    commands also sample the same post-motion window as supplementary input
-//!    (the higher-speed heading bursts are excluded because their settle is not
-//!    comparable to a drive's landing stop); the median per-window settled peak
+//!    (the higher-speed heading bursts are excluded because their post-brake rest is not
+//!    comparable to a drive's landing stop); the median per-window rest peak
 //!    and the per-field covering maximum with the static lower bound become the
 //!    stillness thresholds and rest yaw delta applied to every drive (a
 //!    motion-dominated window is rejected, not averaged in).
@@ -69,12 +69,12 @@ use drive_core::{
     BodyMotion, DriveTuning, Observation, approach_end_speed,
     drive_tuning::{
         BrakeStopSample, DerivationError, DriveTuningRecord, HeadingGainTuning, HeadingPlantIdentification,
-        HeadingPlantSample, MIN_REST_CAPTURE_SAMPLES, MotionOnsetTuning, POST_MOTION_SETTLE_START_MS,
-        POST_MOTION_SETTLE_WINDOW_MS, PostMotionRestSample, RestCaptureSample, StepBurstSample, StillTuning,
-        StopTuning, derive_landing_stop_still_tuning, derive_motion_onset_tuning, derive_post_motion_still_tuning,
+        HeadingPlantSample, MIN_REST_CAPTURE_SAMPLES, MotionOnsetTuning, POST_MOTION_REST_START_MS,
+        POST_MOTION_REST_WINDOW_MS, PostMotionRestSample, RestCaptureSample, StepBurstSample, StillTuning, StopTuning,
+        derive_landing_stop_still_tuning, derive_motion_onset_tuning, derive_post_motion_still_tuning,
         derive_still_tuning, derive_stop_tuning, heading_gains_for_plant, identify_heading_plant, verify_heading_gains,
     },
-    tuning::{REST_POLL_MS, REST_TIMEOUT_MS},
+    tuning::{MOTION_ONSET_RATE_DEG_PER_MS, REST_POLL_MS, REST_TIMEOUT_MS},
 };
 use embassy_time::{Duration, Instant};
 use touch_ui::{DriveTuningResult, SummaryStatus};
@@ -136,7 +136,7 @@ const REST_CAPTURE_TIMEOUT_MS: u64 = 4_000;
 ///
 /// Provenance: matches the drive's `REST_TIMEOUT_MS` (500 ms), the deadline a
 /// real Braked Rest must confirm inside. Sampling starts at the brake command so
-/// the window sees the same settle the drive's rest check sees, not only the
+/// the window sees the same post-brake rest the drive's rest check sees, not only the
 /// quiescent tail.
 const POST_REST_WINDOW_MS: u64 = REST_TIMEOUT_MS;
 
@@ -226,10 +226,6 @@ const STEP_BURST_MAX_MS: u64 = 500;
 /// degrees.
 const STEP_MIN_ROTATION_DEG: f32 = 1.0;
 
-/// Yaw-rate magnitude that counts as motion onset during a step burst, in
-/// degrees per millisecond.
-const ONSET_DETECT_RATE_DEG_PER_MS: f32 = 0.002;
-
 /// Consecutive fresh samples above the onset threshold needed to confirm motion
 /// onset.
 const ONSET_CONFIRM_SAMPLES: u8 = 2;
@@ -264,7 +260,7 @@ const HEADING_RATE_WINDOW_MS: u64 = 400;
 /// floor raised by the stall-safe margin and brakes from there, so the
 /// landing-like stop rolls straight at that approach end speed and brakes after
 /// half a second (a few centimetres at the floor speed); the brake and the
-/// post-brake settle are what the drive's Braked Rest check faces. The fixed
+/// post-brake rest window is what the drive's Braked Rest check faces. The fixed
 /// duration bounds the burst's time and travel.
 const LANDING_BURST_DURATION_MS: u64 = 500;
 
@@ -397,12 +393,12 @@ impl PostRestSampler {
         id
     }
 
-    /// Number of post-motion windows that have settled-portion samples.
-    fn settled_window_count(&self) -> u8 {
+    /// Number of post-motion windows that have rest-portion samples.
+    fn rest_window_count(&self) -> u8 {
         let mut ids = [0_u8; POST_REST_SAMPLE_CAPACITY];
         let mut count = 0usize;
         for sample in &self.samples[..self.count] {
-            if !(POST_MOTION_SETTLE_START_MS..=POST_MOTION_SETTLE_WINDOW_MS).contains(&sample.since_brake_ms) {
+            if !(POST_MOTION_REST_START_MS..=POST_MOTION_REST_WINDOW_MS).contains(&sample.since_brake_ms) {
                 continue;
             }
             if !ids[..count].contains(&sample.window_id) && count < ids.len() {
@@ -692,8 +688,8 @@ async fn commission(claim: &Claim, imu_guard: &mut ReadingsGuard, motor_floor: u
 
     // (e) Landing-like forward stop burst: roll straight at the Travel
     // Landing's approach end speed (the loaded Motor Calibration Curve floor
-    // raised by the stall-safe margin) and brake, so the settle the drive's
-    // landing stop faces is measured directly and becomes the primary
+    // raised by the stall-safe margin) and brake, so the post-brake rest the
+    // drive's landing stop faces is measured directly and becomes the primary
     // stillness-threshold input.
     claim.phase("Landing burst", Some(70)).await;
     let landing_speed = approach_end_speed(VERIFY_SPEED, motor_floor);
@@ -723,7 +719,7 @@ async fn commission(claim: &Claim, imu_guard: &mut ReadingsGuard, motor_floor: u
         landing_still.still_accel_residual_g,
         landing_still.still_gyro_dps,
         landing_still.rest_delta_deg,
-        landing_post_rest.settled_window_count()
+        landing_post_rest.rest_window_count()
     );
     info!(
         "Drive tuning rest post-motion: acc={=f32}g gyro={=f32}dps rest_delta={=f32}deg windows={=u8}",
@@ -731,8 +727,8 @@ async fn commission(claim: &Claim, imu_guard: &mut ReadingsGuard, motor_floor: u
         post_still.still_gyro_dps,
         post_still.rest_delta_deg,
         post_rest
-            .settled_window_count()
-            .saturating_add(landing_post_rest.settled_window_count())
+            .rest_window_count()
+            .saturating_add(landing_post_rest.rest_window_count())
     );
     info!(
         "Drive tuning rest applied: acc={=f32}g gyro={=f32}dps rest_delta={=f32}deg",
@@ -885,11 +881,11 @@ fn rest_reading(readings: &imu::ImuReadings, now_ms: u64) -> Option<RestReading>
 /// [`POST_REST_WINDOW_MS`], while running the yaw-rest hold in the same loop.
 /// Each sample carries its time since the brake and yaw relative to the window's
 /// first sample; the pure derivation ignores the braking transient and derives
-/// the thresholds from the settled portion. Sampling runs alongside the hold, so
+/// the thresholds from the rest portion. Sampling runs alongside the hold, so
 /// the procedure spends at most the 500 ms window per burst from the brake. A
 /// missing packet only shortens the window; it never fabricates a sample.
 /// Moderate-effort bursts pass the sampler; the heading plant bursts pass
-/// `None` because their 80 % settle is not comparable to a landing stop.
+/// `None` because their 80 % post-brake rest is not comparable to a landing stop.
 async fn brake_to_rest_with_post_motion(
     claim: &Claim,
     rest_tolerance_deg: f32,
@@ -952,7 +948,7 @@ async fn brake_to_rest_with_post_motion(
     }
 }
 
-/// Derive the landing-like forward stop's stillness tuning, once enough settled
+/// Derive the landing-like forward stop's stillness tuning, once enough rest
 /// samples exist.
 fn landing_post_motion_still(sampler: &PostRestSampler) -> Result<Option<StillTuning>, PhaseError> {
     if sampler.count < MIN_REST_CAPTURE_SAMPLES {
@@ -966,7 +962,7 @@ fn landing_post_motion_still(sampler: &PostRestSampler) -> Result<Option<StillTu
 }
 
 /// Derive the post-motion stillness tuning from the post-brake windows, once
-/// enough settled samples exist.
+/// enough rest samples exist.
 fn post_motion_still(sampler: &PostRestSampler) -> Result<Option<StillTuning>, PhaseError> {
     if sampler.count < MIN_REST_CAPTURE_SAMPLES {
         return Ok(None);
@@ -1292,7 +1288,7 @@ async fn step_burst_inner(
                 let dt_ms = tick.at_ms.saturating_sub(prev.at_ms);
                 if dt_ms > 0 {
                     let rate = wrap_delta_deg(prev.yaw_deg, tick.yaw_deg) / dt_ms as f32;
-                    if rate.abs() >= ONSET_DETECT_RATE_DEG_PER_MS {
+                    if rate.abs() >= MOTION_ONSET_RATE_DEG_PER_MS {
                         onset_run = onset_run.saturating_add(1);
                         if onset.is_none() && onset_run < ONSET_CONFIRM_SAMPLES {
                             first_crossing = Some((tick.at_ms, rate.abs()));

@@ -69,12 +69,14 @@ pub enum DriveDirection {
     Reverse,
 }
 
-/// Turn direction for curved motion.
+/// Turn side for curved motion: the inner-track side in both travel directions.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum TurnDirection {
-    /// Left turn (counter-clockwise yaw).
+    /// The left track is the inner (shorter, slower) track: a forward left arc
+    /// turns counter-clockwise and a reverse left arc turns clockwise.
     Left,
-    /// Right turn (clockwise yaw).
+    /// The right track is the inner (shorter, slower) track: a forward right arc
+    /// turns clockwise and a reverse right arc turns counter-clockwise.
     Right,
 }
 
@@ -497,8 +499,10 @@ pub struct Trace {
     /// broken away, rotation or travel.
     pub correction_stalled: Option<bool>,
     /// Curvature bias currently applied to the arc's nominal inner/outer track
-    /// ratio, while the arc is in flight (dimensionless; positive adds
-    /// curvature in the commanded turn direction).
+    /// ratio, while the arc is in flight (dimensionless; positive slows the
+    /// inner track to add curvature in the commanded turn direction, negative
+    /// raises the inner ratio toward the outer track without inverting the
+    /// turn).
     pub arc_curvature_bias: Option<f32>,
     /// Held arc heading-loop integral bias, while the arc is in flight
     /// (dimensionless).

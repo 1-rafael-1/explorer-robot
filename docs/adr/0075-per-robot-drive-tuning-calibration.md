@@ -29,7 +29,7 @@ record format version 2); amended 2027-01-01 (bias-tolerant heading plant
 identification and Braked-Rest-matched post-motion stillness sampling after the
 fourth reference-surface capture; record version 2 unchanged); amended
 2027-01-01 (stillness thresholds from the brake and step rests only, median
-per-window settled peak, per-window motion-contamination rejection and live
+per-window rest peak, per-window motion-contamination rejection and live
 trace yaw during a control stall after the fifth reference-surface capture;
 record version 2 unchanged); amended 2027-01-01 (landing-like forward stop
 burst as the primary stillness-threshold input after the sixth
@@ -275,11 +275,11 @@ command for 500 ms at the drive's 50 ms poll cadence, and the pure derivation
 (`derive_post_motion_still_tuning`) ignores the braking transient (the first
 250 ms, matching the second half of the drive's timeout and above the
 capture's 222.5 ms maximum derived stop time) and derives the threshold from
-the settled portion's peak residual with 25 % headroom, covering the settle the
-rest check sees rather than only the quiet tail. The static lower bound is
+the rest portion's peak residual with 25 % headroom, covering the post-brake
+rest the rest check sees rather than only the quiet tail. The static lower bound is
 still covered per field through `StillTuning::covering`; no compiled default is
 used as a floor and the robust formula and plausibility bands are kept. A
-settled peak above the plausibility ceiling after headroom is rejected as a
+rest peak above the plausibility ceiling after headroom is rejected as a
 motion-dominated window instead of being clamped into a threshold that would
 accept a moving robot. The 80 cm forward-then-reverse verification drive is
 unchanged.
@@ -295,11 +295,11 @@ operator interference (a carpet stall during the verification drive and a
 hand-push during a step burst), but the applied thresholds exposed a
 measurement defect: generation 6/7/8 applied accel 0.155/0.087/0.093 g and gyro
 3.188/2.245/**6.195** dps, and the hand-contaminated failed run applied
-11.75 dps. The first two captures showed a landing settle needs more than
+11.75 dps. The first two captures showed a landing stop's rest needs more than
 0.664 dps (failed) and is met by 0.844 dps (passed). The root cause of the
 loose thresholds was that the post-motion window ran after every burst type,
 including the heading bursts that roll at 80 % and show body rocking (~6 dps)
-during their 250–500 ms settle, and the derivation took the per-field maximum
+during their 250–500 ms rest window, and the derivation took the per-field maximum
 across all windows, so one noisy or hand-nudged window dominated the stored
 record.
 
@@ -307,9 +307,9 @@ record.
 from the moderate-effort brake bursts and step bursts only (the closest analogue
 to a drive's landing stop); the heading bursts still confirm rest but no longer
 contribute window samples. The accel and gyro thresholds cover the **median of
-the per-window settled peaks** times the existing 25 % headroom instead of the
-per-field maximum over all windows, and at least two windows with settled
-samples are required (`MIN_POST_MOTION_SETTLE_WINDOWS`); the rest yaw delta
+the per-window rest peaks** times the existing 25 % headroom instead of the
+per-field maximum over all windows, and at least two windows with rest
+samples are required (`MIN_POST_MOTION_REST_WINDOWS`); the rest yaw delta
 keeps the pooled robust formula. The quiet static capture remains the lower
 bound and the combined value remains the per-field covering maximum; nothing
 is floored at the compiled `tuning.rs` defaults, and every value stays
@@ -319,17 +319,17 @@ and 0.155/0.087 g applied thresholds are those peaks with headroom), so the
 median across the brake and step windows is expected to land near the typical
 window (roughly 1–3 dps gyro, 0.08–0.15 g accel), still comfortably above the
 0.664 dps that failed and the 0.844 dps that passed in captures 03/04 and thus
-covering the drive's landing settle with margin.
+covering the drive's landing rest with margin.
 
-*Per-window contamination handling.* A settled window whose peak gyro rate
+*Per-window contamination handling.* A rest window whose peak gyro rate
 exceeds 8 dps or whose peak accelerometer residual exceeds 0.25 g is motion,
 not rest, and is rejected instead of being averaged in or clamped into a
 threshold that accepts a moving robot
-(`POST_MOTION_WINDOW_MAX_SETTLED_GYRO_DPS = 8.0`,
-`POST_MOTION_WINDOW_MAX_SETTLED_ACCEL_RESIDUAL_G = 0.25`). The bounds come from
+(`POST_MOTION_WINDOW_MAX_REST_GYRO_DPS = 8.0`,
+`POST_MOTION_WINDOW_MAX_REST_ACCEL_RESIDUAL_G = 0.25`). The bounds come from
 the captures: the hand-contaminated window recorded an 11.75 dps applied
-threshold (about a 9.4 dps settled peak), the measured step-burst motion-onset
-band is 4–8 dps (0.004–0.008 deg/ms), and the accepted moderate-stop settle
+threshold (about a 9.4 dps rest peak), the measured step-burst motion-onset
+band is 4–8 dps (0.004–0.008 deg/ms), and the accepted moderate-stop rest
 peaks were at most ~2.6 dps / ~0.124 g. A contaminated window **fails the whole
 run** with the operator-visible reason `rest window gyro too high` or
 `rest window accel too high` (rather than being excluded with a minimum
@@ -337,7 +337,7 @@ count): a hand-nudged or moving burst also contaminates that same burst's
 brake/stop/step measurements, and the record persists across future drives, so
 re-running the procedure on a clean floor is safer than accepting a record
 partly measured under interference. The existing out-of-range rejection of the
-final derived values remains, and a run that loses all settled windows still
+final derived values remains, and a run that loses all rest windows still
 fails (`not enough rest windows` / `Rest samples missing`). The post-motion log
 line now also reports the contributing `windows=` count.
 
@@ -370,7 +370,7 @@ the capture-04 working record of `0.0735 g / 0.844 dps`), and one faulted
 `EncoderAnomaly` at the low-duty approach (the approach-floor stall is an
 ADR-0074 amendment, not this record). The cause of the low thresholds was the
 window selection: the post-motion windows sampled after the in-place brake and
-step bursts settle within the 250 ms guard and are as quiet as static rest
+step bursts come to rest within the 250 ms guard and are as quiet as static rest
 (~0.6 dps), so they add nothing, while the 80 % heading bursts stay excluded;
 neither matches the **Travel Landing** stop, which is a forward brake from the
 approach end speed near the loaded calibration floor.
@@ -384,23 +384,23 @@ checking the Stop latch, Floor-Drop Gate and rail freshness every tick, then
 brake and sample the existing post-motion window (250–500 ms after the brake,
 same `PostRestSampler` signal and 50 ms cadence; always brakes on exit). Its
 window is the **primary** input for the stillness thresholds
-(`derive_landing_stop_still_tuning`), accepted with a single settled window
+(`derive_landing_stop_still_tuning`), accepted with a single rest window
 because the procedure measures one landing-like burst; the moderate brake and
 step windows stay as supplementary input and the quiet static capture remains
 the lower bound through the per-field covering maximum (`StillTuning::covering`).
-The same settled-portion rule, 25 % peak headroom, per-window
+The same rest-portion rule, 25 % peak headroom, per-window
 motion-contamination ceiling (gyro > 8 dps or accel > 0.25 g fails the run),
 plausibility bands and measurement-only derivation apply to the landing window;
 nothing is floored at the compiled `tuning.rs` defaults. The expected thresholds
 from the capture-06 numbers are documented with the amendment: the landing
-window needs a settled peak above 0.059 g / 0.675 dps for the 25 % headroom to
+window needs a rest peak above 0.059 g / 0.675 dps for the 25 % headroom to
 clear capture-04's working record (0.0735 g / 0.844 dps), and a rolling forward
-stop from the floor speed is expected to settle above the in-place brake/step
-windows (capture-06 median settled peaks 0.045 g / 0.612 dps) with margin. The
+stop from the floor speed is expected to rest above the in-place brake/step
+windows (capture-06 median rest peaks 0.045 g / 0.612 dps) with margin. The
 logs add `Drive tuning landing: speed=…% duration=…ms` and
 `Drive tuning rest landing: acc=… gyro=… rest_delta=… windows=`, while
 `Drive tuning rest post-motion:` reports the covering combined post-motion
-values and total settled window count. The 80 cm forward-then-reverse
+values and total rest window count. The 80 cm forward-then-reverse
 verification drive at 80 % is unchanged as the acceptance gate, and the record
 layout, fields and format version (still 2) are unchanged because the stored
 values, their meaning and their provenance (static lower bound covered by

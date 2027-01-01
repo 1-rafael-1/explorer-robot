@@ -134,7 +134,7 @@ record lives under its own `DriveTuning` flash key as a versioned, checksummed
 source Motor Calibration Run Id and source floor, fourteen calibrated `f32`
 fields and a CRC. Version 2 keeps the layout and fields of version 1 but changes
 the provenance of the stillness thresholds and heading gains (static lower
-bound covered by the landing-like forward stop's settle as the primary input
+bound covered by the landing-like forward stop's post-brake rest as the primary input
 and the moderate-effort brake and step post-motion Braked Rest windows as
 supplementary, heading bursts excluded and motion-contaminated windows rejected;
 operating-speed heading bursts with a bias-tolerant signed-slope plant and
@@ -172,17 +172,17 @@ do not oppose the commands is rejected, so a standing yaw bias is tolerated);
 (5) a bounded landing-like forward stop burst: the tracks roll straight together
 at the Travel Landing's approach end speed (the loaded Motor Calibration Curve
 floor raised by the 5-point stall-safe margin) for 0.5 s and brake, sampling its
-250–500 ms settle window as the primary landing-like stillness input; (6) a
+250–500 ms rest window as the primary landing-like stillness input; (6) a
 bounded post-brake sample window from every brake and step burst's brake
 command covering the drive's 500 ms Braked Rest timeout at the 50 ms poll
 cadence (yaw relative to the window's first sample; the heading bursts confirm
-rest but do not contribute windows), whose settled portions (250-500 ms,
+rest but do not contribute windows), whose rest portions (250-500 ms,
 excluding the braking transient) supplement the landing-like window (median
-per-window settled peak with 25 % headroom, per-field covering with the static
+per-window rest peak with 25 % headroom, per-field covering with the static
 rest lower bound), deriving the stillness thresholds and rest yaw delta; a
-window whose settled peak is motion rather than rest fails the run as `rest
+window whose rest peak is motion rather than rest fails the run as `rest
 window gyro too high` or `rest window accel too high` instead of loosening the
-record, and at least two moderate windows and one landing window with settled
+record, and at least two moderate windows and one landing window with rest
 samples are required; the landing stop always brakes on exit and checks the Stop
 latch, floor-drop and rail freshness every tick; and (7) an 80 cm straight
 verification drive at 80 % run forward then reverse as two queued legs under the

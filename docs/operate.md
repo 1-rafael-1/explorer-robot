@@ -53,17 +53,17 @@ short still window, gives two brief in-place brake bursts and two brief
 breakaway bursts, rolls two shallow arcs at the 80 % operating speed (±8
 differential) to identify the heading plant, rolls straight briefly at the
 Travel Landing's approach floor speed and brakes to measure the landing-like
-settle, samples the body motion from the landing stop and from the brake and
+post-brake rest, samples the body motion from the landing stop and from the brake and
 step bursts' brake commands over the drive's 500 ms Braked Rest timeout (the
-higher-speed heading bursts confirm rest but are excluded because their settle
+higher-speed heading bursts confirm rest but are excluded because their rest window
 is not comparable to a drive's landing stop), and runs an 80 cm verification
 drive **forward then reverse** at 80 % (two stops) before auto-saving the
 versioned record with flash confirmation. The stillness thresholds and rest yaw
 delta cover the quiet static rest with the measured post-motion rest values;
 the landing-like forward stop window is the primary input, the moderate brake
 and step windows are supplementary, and the braking transient is not rest. The
-thresholds use the settled-portion peak with headroom (median across the
-supplementary windows) so one noisier window cannot loosen the record; a settled
+thresholds use the rest-portion peak with headroom (median across the
+supplementary windows) so one noisier window cannot loosen the record; a rest
 window that shows motion instead of rest fails the run with `rest window gyro
 too high` or `rest window accel too high` rather than being stored. The heading bursts identify the plant from the signed response slope,
 so a standing yaw bias is logged rather than rejected, and only a pair whose

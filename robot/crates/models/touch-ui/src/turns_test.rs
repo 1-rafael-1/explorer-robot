@@ -33,7 +33,7 @@ use drive_geometry::angle::normalize_angle_deg;
 
 use crate::{
     buffer::TextBuf,
-    format::{display_zero, finite, line, placeholder},
+    format::{finite, line, one_decimal, seconds_from_ms, signed_one_decimal},
 };
 
 /// The number of rows the live Turns Test readout draws.
@@ -295,10 +295,10 @@ impl TurnsTestStepResult {
     /// The fixed-capacity row is also what keeps the log line bounded.
     #[must_use]
     pub fn log_line(&self) -> TextBuf {
-        let target = deg(self.target_deg);
-        let achieved = deg(self.achieved_deg());
-        let error = signed_deg_value(self.error_deg);
-        let duration = seconds(self.duration_ms);
+        let target = one_decimal(self.target_deg, "");
+        let achieved = one_decimal(self.achieved_deg(), "");
+        let error = signed_one_decimal(self.error_deg, "");
+        let duration = seconds_from_ms(self.duration_ms, "s");
         let status = self.status.map_or("--", TurnsTestStatus::label);
         line(format_args!(
             "tgt {} ach {} err {} dur {} {}",
@@ -461,72 +461,18 @@ impl TurnsTestSummary {
         match index {
             0 => line(format_args!("Robot-estimated; unjudged")),
             1 => {
-                let value = signed_deg(self.left_sum_deg());
+                let value = signed_one_decimal(self.left_sum_deg(), " deg");
                 line(format_args!("Left 4x90 sum {}", value.as_str()))
             }
             2 => {
-                let value = signed_deg(self.right_sum_deg());
+                let value = signed_one_decimal(self.right_sum_deg(), " deg");
                 line(format_args!("Right 4x90 sum {}", value.as_str()))
             }
             3 => {
-                let value = signed_deg(self.final_heading_deg());
+                let value = signed_one_decimal(self.final_heading_deg(), " deg");
                 line(format_args!("Heading vs start {}", value.as_str()))
             }
             _ => TextBuf::new(),
         }
     }
-}
-
-/// Format an angle in degrees with one decimal, or `--` when absent.
-fn deg(value: Option<f32>) -> TextBuf {
-    finite(value).map(display_zero).map_or_else(placeholder, |value| {
-        let mut cell = TextBuf::new();
-        cell.fill(format_args!("{value:.1}"));
-        cell
-    })
-}
-
-/// Format a signed angle in degrees with one decimal and sign, or `--`.
-fn signed_deg_value(value: Option<f32>) -> TextBuf {
-    match finite(value).map(display_zero) {
-        Some(value) if value > 0.0 => {
-            let mut cell = TextBuf::new();
-            cell.fill(format_args!("+{value:.1}"));
-            cell
-        }
-        Some(value) => {
-            let mut cell = TextBuf::new();
-            cell.fill(format_args!("{value:.1}"));
-            cell
-        }
-        None => placeholder(),
-    }
-}
-
-/// Format a signed angle in degrees with one decimal and unit, or `--`.
-fn signed_deg(value: Option<f32>) -> TextBuf {
-    match finite(value).map(display_zero) {
-        Some(value) if value > 0.0 => {
-            let mut cell = TextBuf::new();
-            cell.fill(format_args!("+{value:.1} deg"));
-            cell
-        }
-        Some(value) => {
-            let mut cell = TextBuf::new();
-            cell.fill(format_args!("{value:.1} deg"));
-            cell
-        }
-        None => placeholder(),
-    }
-}
-
-/// Format a duration in seconds with one decimal, or `--` when absent.
-fn seconds(duration_ms: Option<u64>) -> TextBuf {
-    duration_ms.map_or_else(placeholder, |milliseconds| {
-        let mut cell = TextBuf::new();
-        #[allow(clippy::cast_precision_loss)]
-        let seconds = milliseconds as f32 / 1000.0;
-        cell.fill(format_args!("{seconds:.1}s"));
-        cell
-    })
 }

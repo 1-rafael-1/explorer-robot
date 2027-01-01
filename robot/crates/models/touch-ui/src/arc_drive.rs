@@ -61,7 +61,7 @@ use drive_geometry::angle::{normalize_angle_deg, yaw_delta_deg};
 
 use crate::{
     buffer::TextBuf,
-    format::{display_zero, finite, line, placeholder},
+    format::{finite, line, magnitude_one_decimal, placeholder, signed_one_decimal},
 };
 
 /// The number of rows the live Arc Drive readout draws.
@@ -886,9 +886,9 @@ impl ArcDriveSummary {
             return TextBuf::new();
         };
         let tag = ArcDriveStep::Leg { leg: leg_number }.tag();
-        let heading = signed_deg(self.leg_heading_error_deg(index));
-        let revs = revs(self.leg_revs(index));
-        let yaw = signed_deg(self.leg_cumulative_yaw_deg(index));
+        let heading = signed_one_decimal(self.leg_heading_error_deg(index), "");
+        let revs = magnitude_one_decimal(self.leg_revs(index), "");
+        let yaw = signed_one_decimal(self.leg_cumulative_yaw_deg(index), "");
         let status = status_text(leg.status);
         line(format_args!(
             "{tag} hdg {} rev {} yaw {} {}",
@@ -902,9 +902,9 @@ impl ArcDriveSummary {
     /// The Result Report row for the in-place 180° turn.
     fn turn_row(&self) -> TextBuf {
         let tag = ArcDriveStep::Turn.tag();
-        let heading = signed_deg(self.turn_heading_error_deg());
-        let revs = revs(self.turn_revs());
-        let yaw = signed_deg(self.turn_cumulative_yaw_deg());
+        let heading = signed_one_decimal(self.turn_heading_error_deg(), "");
+        let revs = magnitude_one_decimal(self.turn_revs(), "");
+        let yaw = signed_one_decimal(self.turn_cumulative_yaw_deg(), "");
         let status = status_text(self.turn.status);
         line(format_args!(
             "{tag} hdg {} rev {} yaw {} {}",
@@ -938,30 +938,4 @@ const fn merge_status(first: ArcDriveStatus, second: ArcDriveStatus) -> ArcDrive
 /// Format a status label, or `--` when absent.
 fn status_text(status: Option<ArcDriveStatus>) -> TextBuf {
     status.map_or_else(placeholder, |status| line(format_args!("{}", status.label())))
-}
-
-/// Format a signed angle in degrees with one decimal and sign, or `--`.
-fn signed_deg(value: Option<f32>) -> TextBuf {
-    match finite(value).map(display_zero) {
-        Some(value) if value > 0.0 => {
-            let mut cell = TextBuf::new();
-            cell.fill(format_args!("+{value:.1}"));
-            cell
-        }
-        Some(value) => {
-            let mut cell = TextBuf::new();
-            cell.fill(format_args!("{value:.1}"));
-            cell
-        }
-        None => placeholder(),
-    }
-}
-
-/// Format a revolution magnitude with one decimal, or `--`.
-fn revs(value: Option<f32>) -> TextBuf {
-    finite(value).map(display_zero).map_or_else(placeholder, |value| {
-        let mut cell = TextBuf::new();
-        cell.fill(format_args!("{:.1}", value.abs()));
-        cell
-    })
 }

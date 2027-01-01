@@ -27,7 +27,10 @@
 //! the DMP yaw sense. DMP yaw is the truth for heading: a proportional-integral
 //! correction on the signed yaw error (positive means more turn in the commanded
 //! direction) adjusts the nominal inner/outer ratio as a curvature bias, with a
-//! clamp and anti-windup. The nominal track width and sprocket circumference are
+//! clamp and anti-windup: a positive bias slows the inner track, while a
+//! negative bias raises the inner ratio toward the nominal outer ratio and
+//! clamps there so the inner track never outruns the outer and the commanded
+//! turn direction cannot invert. The nominal track width and sprocket circumference are
 //! never calibrated, and the yaw-rate estimator is fed during the arc for the
 //! heading-handoff prediction and trace only, never in the in-flight law.
 //!
@@ -75,7 +78,7 @@ use crate::{
     CompletionTelemetry, DriveDirection, DriveDistanceKind, DriveFault, DriveOutcome, EncoderSample, IntentAction,
     Observation, RotationDirection, Step, StopModel, TurnDirection, YawRateEstimator, YawSample,
     correction::{Correction, FineLandingPolicy, Handoff, HandoffTimes},
-    travel::{self, ProgressMeasure, TravelHandoff, TravelHandoffTimes, TravelLanding, TravelTrackSeed},
+    travel::{self, TravelHandoff, TravelHandoffTimes, TravelLanding, TravelTrackSeed},
     tuning::{
         APPROACH_FLOOR_MARGIN, ARC_DISTANCE_SCALE, ARC_HEADING_TOLERANCE_DEG, ARC_IMU_KI, ARC_IMU_KP,
         ARC_MAX_CURVATURE_BIAS, ARC_PROGRESS_TOLERANCE_REVS, DriveTuning, ENCODER_ANOMALY_WINDOW_MS,
@@ -842,10 +845,14 @@ impl DistanceState {
     /// curvature bias applied to the nominal inner/outer ratio.
     ///
     /// The bias is a proportional-integral function of the signed DMP yaw error,
-    /// clamped to ±[`ARC_MAX_CURVATURE_BIAS`]. The integral advances only on a
-    /// fresh yaw sample timestamp, is clamped to the same bound and stops
-    /// integrating further into saturation (anti-windup). The yaw-rate estimator
-    /// is not part of this law.
+    /// clamped to ±[`ARC_MAX_CURVATURE_BIAS`]. Positive bias slows the inner
+    /// track to add curvature; negative bias raises the inner ratio toward the
+    /// outer track and is clamped there in [`Self::apply_imu_corrections`], so
+    /// the inner track can never become faster than the outer and the commanded
+    /// turn direction cannot invert. The integral advances only on a fresh yaw
+    /// sample timestamp, is clamped to the same bound and stops integrating
+    /// further into saturation (anti-windup). The yaw-rate estimator is not part
+    /// of this law.
     #[allow(clippy::cast_precision_loss)]
     fn arc_curvature_bias(&mut self, latest_imu: Option<YawSample>) -> f32 {
         let Some(reference_yaw) = self.reference_yaw else {
@@ -891,12 +898,22 @@ impl DistanceState {
             && let Some(inner_left) = self.inner_left
         {
             let bias = self.arc_curvature_bias(latest_imu);
-            if inner_left {
-                left_ratio = (left_ratio - bias).clamp(0.0, 1.0);
-                right_ratio = (right_ratio + bias).clamp(0.0, 1.0);
+            // The outer track keeps its nominal ratio; the bias acts on the
+            // inner ratio and clamps to `0..=outer_ratio`, so the inner track
+            // can never become faster than the outer (a negative bias can
+            // straighten the arc at most, never invert its turn direction).
+            let (inner_ratio, outer_ratio) = if inner_left {
+                (left_ratio, right_ratio)
             } else {
-                left_ratio = (left_ratio + bias).clamp(0.0, 1.0);
-                right_ratio = (right_ratio - bias).clamp(0.0, 1.0);
+                (right_ratio, left_ratio)
+            };
+            let inner_ratio = (inner_ratio - bias).clamp(0.0, outer_ratio);
+            if inner_left {
+                left_ratio = inner_ratio;
+                right_ratio = outer_ratio;
+            } else {
+                left_ratio = outer_ratio;
+                right_ratio = inner_ratio;
             }
         }
 
@@ -1064,7 +1081,6 @@ impl DistanceState {
         };
         let seed = TravelTrackSeed {
             counts_per_rev: self.counts_per_rev,
-            measure: ProgressMeasure::Centerline,
             left_revs: self.accumulated_left_revs,
             right_revs: self.accumulated_right_revs,
             left_counts: i32::try_from(self.accumulated_left_counts).unwrap_or(i32::MAX),

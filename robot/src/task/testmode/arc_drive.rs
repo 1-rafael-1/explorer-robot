@@ -60,7 +60,7 @@ use touch_ui::{
     arc_drive::{COUNTDOWN_MS, LEG_ARC_LENGTH_CM, PAUSE_SECONDS, RADIUS_CM, SPEED, TURN_ANGLE_DEG},
 };
 
-use super::{status_label, submit};
+use super::{step_summary, submit};
 use crate::{
     system::{
         event::{Events, raise_event},
@@ -407,17 +407,7 @@ const fn map_status(status: &CompletionStatus) -> ArcDriveStatus {
 /// centreline revs, raw left/right revolutions and duration.
 fn report_leg(leg: u8, completion: &DriveQueueCompletion) -> ArcDriveLegResult {
     let result = leg_result(completion);
-    let status = completion
-        .last_step_completion
-        .as_ref()
-        .map_or("No telemetry", |step| status_label(&step.status));
-    let duration_ms = completion.last_step_completion.as_ref().and_then(|step| {
-        if let CompletionTelemetry::DriveDistance { duration_ms, .. } = step.telemetry {
-            Some(duration_ms)
-        } else {
-            None
-        }
-    });
+    let report = step_summary(completion);
     let step = ArcDriveStep::Leg { leg };
     let heading_deg = step
         .commanded_delta_deg()
@@ -426,16 +416,14 @@ fn report_leg(leg: u8, completion: &DriveQueueCompletion) -> ArcDriveLegResult {
         "arc: leg={=u8} tag={=str} status={=str} heading_deg={=?} revs={=?} duration_ms={=?} left_revs={=?} right_revs={=?}",
         leg,
         step.tag(),
-        status,
+        report.status,
         heading_deg,
         result.revs(),
-        duration_ms,
+        report.duration_ms,
         result.achieved_left_revs,
         result.achieved_right_revs
     );
-    if let Some(step_completion) = completion.last_step_completion.as_ref()
-        && let CompletionStatus::Failed(reason) = step_completion.status
-    {
+    if let Some(reason) = report.failed_reason {
         warn!("arc: leg failed: {=str}", reason);
     }
     result
@@ -445,30 +433,18 @@ fn report_leg(leg: u8, completion: &DriveQueueCompletion) -> ArcDriveLegResult {
 /// result.
 fn report_turn(completion: &DriveQueueCompletion) -> ArcDriveTurnResult {
     let result = turn_result(completion);
-    let status = completion
-        .last_step_completion
-        .as_ref()
-        .map_or("No telemetry", |step| status_label(&step.status));
-    let duration_ms = completion.last_step_completion.as_ref().and_then(|step| {
-        if let CompletionTelemetry::RotateExact { duration_ms, .. } = step.telemetry {
-            Some(duration_ms)
-        } else {
-            None
-        }
-    });
+    let report = step_summary(completion);
     info!(
         "arc: turn=180 tag={=str} status={=str} heading_deg={=?} revs={=?} duration_ms={=?} left_revs={=?} right_revs={=?}",
         ArcDriveStep::Turn.tag(),
-        status,
+        report.status,
         result.heading_error_deg(),
         result.revs(),
-        duration_ms,
+        report.duration_ms,
         result.achieved_left_revs,
         result.achieved_right_revs
     );
-    if let Some(step_completion) = completion.last_step_completion.as_ref()
-        && let CompletionStatus::Failed(reason) = step_completion.status
-    {
+    if let Some(reason) = report.failed_reason {
         warn!("arc: turn failed: {=str}", reason);
     }
     result

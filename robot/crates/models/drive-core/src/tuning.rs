@@ -426,7 +426,9 @@ pub const ARC_DISTANCE_SCALE: f32 = 1.0;
 /// of DMP yaw error).
 ///
 /// The bias is applied to the nominal inner/outer track ratio, so the
-/// correction is scale-free relative to the base speed.
+/// correction is scale-free relative to the base speed. A positive bias slows
+/// the inner track; a negative bias raises the inner ratio toward the outer
+/// track and clamps there, so the commanded turn can never invert.
 ///
 /// Provenance: provisional; capture-tuned with the arc untethered captures.
 pub const ARC_IMU_KP: f32 = 0.01;
@@ -444,9 +446,14 @@ pub const ARC_IMU_KI: f32 = 0.005;
 /// Maximum absolute curvature bias applied to the nominal inner/outer ratio
 /// (dimensionless ratio).
 ///
+/// The bias slows the inner track when positive and raises it when negative, but
+/// the effective inner ratio is clamped to `0..=outer_ratio` (the outer track
+/// keeps its nominal ratio), so a negative bias can straighten the arc at most
+/// to equal track speeds and can never reverse the commanded turn.
+///
 /// Provenance: provisional; matches the magnitude of the retired inherited curve
-/// clamp, bounding how far the loop may slow the inner track and speed the outer
-/// track away from the nominal-geometry feed-forward ratio.
+/// clamp, bounding how far the loop may slow the inner track away from the
+/// nominal-geometry feed-forward ratio.
 pub const ARC_MAX_CURVATURE_BIAS: f32 = 0.25;
 
 /// Arc progress tolerance for completion and the in-place heading residual

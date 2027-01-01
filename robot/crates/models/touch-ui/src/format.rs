@@ -31,3 +31,40 @@ pub fn line(args: core::fmt::Arguments<'_>) -> TextBuf {
 pub fn placeholder() -> TextBuf {
     line(format_args!("--"))
 }
+
+/// Format a finite value with one decimal place and `suffix` written verbatim,
+/// or `--` when it is absent or not finite.
+pub fn one_decimal(value: Option<f32>, suffix: &str) -> TextBuf {
+    finite(value)
+        .map(display_zero)
+        .map_or_else(placeholder, |value| line(format_args!("{value:.1}{suffix}")))
+}
+
+/// Format the magnitude of a finite value with one decimal place and `suffix`
+/// written verbatim, or `--` when it is absent or not finite.
+pub fn magnitude_one_decimal(value: Option<f32>, suffix: &str) -> TextBuf {
+    finite(value)
+        .map(display_zero)
+        .map_or_else(placeholder, |value| line(format_args!("{:.1}{suffix}", value.abs())))
+}
+
+/// Format a signed finite value with one decimal place, a leading `+` when it
+/// is positive, and `suffix` written verbatim, or `--` when it is absent or not
+/// finite.
+pub fn signed_one_decimal(value: Option<f32>, suffix: &str) -> TextBuf {
+    match finite(value).map(display_zero) {
+        Some(value) if value > 0.0 => line(format_args!("+{value:.1}{suffix}")),
+        Some(value) => line(format_args!("{value:.1}{suffix}")),
+        None => placeholder(),
+    }
+}
+
+/// Format a duration in milliseconds as seconds with one decimal place and
+/// `suffix` written verbatim, or `--` when it is absent.
+pub fn seconds_from_ms(duration_ms: Option<u64>, suffix: &str) -> TextBuf {
+    duration_ms.map_or_else(placeholder, |milliseconds| {
+        #[allow(clippy::cast_precision_loss)]
+        let seconds = milliseconds as f32 / 1000.0;
+        line(format_args!("{seconds:.1}{suffix}"))
+    })
+}

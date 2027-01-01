@@ -19,8 +19,8 @@ use touch_ui::Procedure;
 
 use crate::task::{
     drive::{
-        CompletionStatus, DriveAction, DriveCommand, DriveQueueBuilder, DriveQueueCompletion, DriveQueueSubmitError,
-        types::DriveQueueBuildError,
+        CompletionStatus, CompletionTelemetry, DriveAction, DriveCommand, DriveQueueBuilder, DriveQueueCompletion,
+        DriveQueueSubmitError, types::DriveQueueBuildError,
     },
     procedure::Claim,
 };
@@ -140,6 +140,41 @@ pub(super) const fn status_label(status: &CompletionStatus) -> &'static str {
         CompletionStatus::Success => "Success",
         CompletionStatus::Cancelled => "Cancelled",
         CompletionStatus::Failed(_) => "Failed",
+    }
+}
+
+/// The last drive step's completion details a test task logs.
+pub(super) struct StepSummary {
+    /// The short completion status label, or `No telemetry`.
+    pub status: &'static str,
+    /// The step duration in milliseconds when the telemetry carries one.
+    pub duration_ms: Option<u64>,
+    /// The failure reason when the last step failed.
+    pub failed_reason: Option<&'static str>,
+}
+
+/// Summarise `completion`'s last step for a test task's always-on log.
+pub(super) const fn step_summary(completion: &DriveQueueCompletion) -> StepSummary {
+    let Some(step) = completion.last_step_completion.as_ref() else {
+        return StepSummary {
+            status: "No telemetry",
+            duration_ms: None,
+            failed_reason: None,
+        };
+    };
+    let failed_reason = match step.status {
+        CompletionStatus::Success | CompletionStatus::Cancelled => None,
+        CompletionStatus::Failed(reason) => Some(reason),
+    };
+    let duration_ms = match step.telemetry {
+        CompletionTelemetry::DriveDistance { duration_ms, .. }
+        | CompletionTelemetry::RotateExact { duration_ms, .. } => Some(duration_ms),
+        CompletionTelemetry::None => None,
+    };
+    StepSummary {
+        status: status_label(&step.status),
+        duration_ms,
+        failed_reason,
     }
 }
 

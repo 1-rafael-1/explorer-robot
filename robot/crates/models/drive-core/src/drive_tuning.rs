@@ -22,16 +22,16 @@
 //!    Landing's approach end speed and braking, which is the stop a drive's
 //!    Braked Rest check faces) and, as supplementary input, from the moderate
 //!    brake and step bursts over the drive's Braked Rest timeout (the higher-speed
-//!    heading bursts are excluded because their settle is not comparable to a
+//!    heading bursts are excluded because their post-brake rest is not comparable to a
 //!    landing stop) and derives the post-motion threshold from the median of the
-//!    per-window settled peaks ([`derive_post_motion_still_tuning`], with the
+//!    per-window rest peaks ([`derive_post_motion_still_tuning`], with the
 //!    landing stop as the primary single-window input through
 //!    [`derive_landing_stop_still_tuning`]). [`derive_combined_still_tuning`]
 //!    takes the per-field covering maximum of the static and post-motion
 //!    derivations. The robust formula sits a multiple of the MAD above the median
 //!    noise with headroom and `rest_delta_deg` is a multiple of the robust yaw
 //!    jitter; all values are clamped to their plausibility bands (except a
-//!    motion-dominated settled window, which is rejected).
+//!    motion-dominated rest window, which is rejected).
 //! 2. **Brake/stop response** — [`BrakeStopSample`]s (brake-time yaw rate, rest
 //!    delta and the computed stop time) produce [`StopTuning`]: the median stop
 //!    time is the default, the minimum/maximum are fixed ratios of it within
@@ -150,23 +150,23 @@ const STAT_BUFFER_CAPACITY: usize = 64;
 /// Minimum rest-capture samples for a robust statistic (static or post-motion).
 pub const MIN_REST_CAPTURE_SAMPLES: usize = 4;
 
-/// Minimum post-motion settle windows that must contribute settled samples to
+/// Minimum post-motion rest windows that must contribute rest samples to
 /// [`derive_post_motion_still_tuning`].
 ///
 /// The procedure samples two brake-burst and two step-burst windows. Requiring
 /// at least two windows keeps the per-window median meaningful and stops a run
-/// whose windows all lost their settled samples from being accepted silently.
+/// whose windows all lost their rest samples from being accepted silently.
 /// The landing-like forward stop is the primary single-window input and uses
-/// [`MIN_LANDING_STOP_SETTLE_WINDOWS`] instead.
-pub const MIN_POST_MOTION_SETTLE_WINDOWS: usize = 2;
+/// [`MIN_LANDING_STOP_REST_WINDOWS`] instead.
+pub const MIN_POST_MOTION_REST_WINDOWS: usize = 2;
 
-/// Minimum settle windows required by [`derive_landing_stop_still_tuning`].
+/// Minimum rest windows required by [`derive_landing_stop_still_tuning`].
 ///
 /// The procedure measures one landing-like forward stop burst (a short straight
-/// roll at the approach end speed followed by a brake), so one settled window
-/// with at least [`MIN_REST_CAPTURE_SAMPLES`] settled samples is the primary
+/// roll at the approach end speed followed by a brake), so one rest window
+/// with at least [`MIN_REST_CAPTURE_SAMPLES`] rest samples is the primary
 /// landing input.
-pub const MIN_LANDING_STOP_SETTLE_WINDOWS: usize = 1;
+pub const MIN_LANDING_STOP_REST_WINDOWS: usize = 1;
 
 /// Maximum rest-capture samples accepted by [`derive_still_tuning`] (static or
 /// post-motion).
@@ -272,7 +272,7 @@ pub const MIN_HEADING_PLANT_GAIN: f32 = 0.02;
 pub const MAX_HEADING_PLANT_GAIN: f32 = 5.0;
 
 /// Time after the brake command before post-motion samples count as the
-/// settled portion of a burst's window (ms).
+/// rest portion of a burst's window (ms).
 ///
 /// Provenance: provisional, derived from the drive's Braked Rest timing and the
 /// 2027-01-01 Drive Tuning hardware captures. The drive accepts a Braked Rest
@@ -283,52 +283,52 @@ pub const MAX_HEADING_PLANT_GAIN: f32 = 5.0;
 /// (capture 04's derived stop time was 71.2 ms default and 222.5 ms maximum).
 /// Samples before this time are deceleration/braking motion, not rest, and are
 /// ignored by [`derive_post_motion_still_tuning`].
-pub const POST_MOTION_SETTLE_START_MS: u64 = crate::tuning::REST_TIMEOUT_MS / 2;
+pub const POST_MOTION_REST_START_MS: u64 = crate::tuning::REST_TIMEOUT_MS / 2;
 
 /// Latest time after the brake command covered by a post-motion window (ms).
 ///
 /// Provenance: matches the drive's `REST_TIMEOUT_MS` (500 ms), the deadline a
 /// real Braked Rest must confirm inside.
-pub const POST_MOTION_SETTLE_WINDOW_MS: u64 = crate::tuning::REST_TIMEOUT_MS;
+pub const POST_MOTION_REST_WINDOW_MS: u64 = crate::tuning::REST_TIMEOUT_MS;
 
-/// Headroom multiplier applied to the settled-portion peak residual
+/// Headroom multiplier applied to the rest-portion peak residual
 /// (dimensionless).
 ///
 /// Provenance: provisional, from the 2027-01-01 Drive Tuning hardware captures.
 /// Capture 03 saved quiet-tail thresholds of 0.664 dps gyro and 0.0336 g accel
 /// that never confirmed a real 80 % stop, while capture 04's post-motion
 /// thresholds (0.844 dps, 0.0735 g) confirmed every stop. The drive's rest check
-/// samples the settle residual from the start of its 500 ms timeout, not only
+/// samples the rest residual from the start of its 500 ms timeout, not only
 /// the quiescent tail, so the post-motion threshold covers the measured
-/// settled-portion peak of both accel and gyro with 25 % headroom. That stays
+/// rest-portion peak of both accel and gyro with 25 % headroom. That stays
 /// well below motion: capture 04's slow step-burst onset rate was
 /// 0.004-0.008 deg/ms (4-8 dps) and a brake-burst spin rate was about
 /// 12-25 dps.
-pub const POST_MOTION_SETTLE_PEAK_HEADROOM: f32 = 1.25;
+pub const POST_MOTION_REST_PEAK_HEADROOM: f32 = 1.25;
 
-/// Largest settled-portion gyro rate a post-motion rest window may show before
+/// Largest rest-portion gyro rate a post-motion rest window may show before
 /// it is treated as motion contamination rather than rest (degrees per second).
 ///
 /// Provenance: provisional, from the 2027-01-01 Drive Tuning hardware captures.
-/// The accepted moderate-stop (brake and step) settle peaks were at most about
+/// The accepted moderate-stop (brake and step) rest peaks were at most about
 /// 2.6 dps (the capture-05 applied thresholds of 3.188 and 2.245 dps are those
 /// peaks with headroom); the 80 % heading-burst rocking that used to set the
 /// loose 6.195 dps threshold is excluded by window selection, and the
 /// hand-contaminated window that recorded an 11.75 dps applied threshold had a
-/// settled peak of about 9.4 dps. The step-burst motion-onset rate was
-/// 0.004-0.008 deg/ms (4-8 dps), so a settled peak above 8 dps is motion, not
+/// rest peak of about 9.4 dps. The step-burst motion-onset rate was
+/// 0.004-0.008 deg/ms (4-8 dps), so a rest peak above 8 dps is motion, not
 /// rest, and rejects the whole window instead of inflating the record.
-pub const POST_MOTION_WINDOW_MAX_SETTLED_GYRO_DPS: f32 = 8.0;
+pub const POST_MOTION_WINDOW_MAX_REST_GYRO_DPS: f32 = 8.0;
 
-/// Largest settled-portion accelerometer residual a post-motion rest window
+/// Largest rest-portion accelerometer residual a post-motion rest window
 /// may show before it is treated as motion contamination rather than rest (g).
 ///
 /// Provenance: provisional, from the 2027-01-01 Drive Tuning hardware captures.
-/// The accepted moderate-stop settle peaks were at most about 0.124 g (the
+/// The accepted moderate-stop rest peaks were at most about 0.124 g (the
 /// capture-05 applied thresholds topped out at 0.155 g with headroom); 0.25 g
-/// is about twice that and half the 0.5 g plausibility ceiling, so a settled
+/// is about twice that and half the 0.5 g plausibility ceiling, so a rest
 /// peak above it is motion, not rest.
-pub const POST_MOTION_WINDOW_MAX_SETTLED_ACCEL_RESIDUAL_G: f32 = 0.25;
+pub const POST_MOTION_WINDOW_MAX_REST_ACCEL_RESIDUAL_G: f32 = 0.25;
 
 /// Smallest accepted heading burst differential command magnitude (speed units).
 const MIN_HEADING_DIFFERENTIAL_COMMAND: f32 = 0.5;
@@ -588,9 +588,9 @@ impl TuningField {
         }
     }
 
-    /// The operator-visible reason when a post-motion rest window's settled
-    /// portion was motion-dominated, kept short enough for the held Result
-    /// Report footer.
+    /// The operator-visible reason when a post-motion rest window's peak showed
+    /// motion rather than rest, kept short enough for the held Result Report
+    /// footer.
     const fn rest_window_motion_reason(self) -> &'static str {
         match self {
             Self::StillAccelResidualG => "rest window accel too high",
@@ -664,16 +664,16 @@ pub enum DerivationError {
         /// The offending field.
         field: TuningField,
     },
-    /// Fewer post-motion settle windows had settled samples than the derivation
+    /// Fewer post-motion rest windows had rest samples than the derivation
     /// needs.
     InsufficientRestWindows {
         /// Minimum windows required.
         required: usize,
-        /// Windows with settled samples supplied.
+        /// Windows with rest samples supplied.
         found: usize,
     },
-    /// A post-motion rest window's settled portion was motion-dominated, not
-    /// rest, so the window is rejected instead of inflating the thresholds.
+    /// A post-motion rest window was motion-dominated rather than at rest, so
+    /// the window is rejected instead of inflating the thresholds.
     ContaminatedRestWindow {
         /// The contaminated field (gyro rate or accelerometer residual).
         field: TuningField,
@@ -1401,54 +1401,54 @@ pub fn derive_still_tuning(samples: &[RestCaptureSample]) -> Result<StillTuning,
 /// Derive the stillness thresholds and rest yaw delta from the post-brake body
 /// motion sampled after a calibration burst.
 ///
-/// Only the settled portion of each window ([`POST_MOTION_SETTLE_START_MS`]
-/// through [`POST_MOTION_SETTLE_WINDOW_MS`] after the brake command) is rest:
+/// Only the rest portion of each window ([`POST_MOTION_REST_START_MS`]
+/// through [`POST_MOTION_REST_WINDOW_MS`] after the brake command) is rest:
 /// the earlier samples are the braking/deceleration transient and are ignored so
 /// they cannot inflate the threshold to something that accepts a moving robot.
-/// The settled samples of all windows are pooled for the robust formula in
-/// [`derive_still_tuning`] (per-window yaw relative to the settled start).
+/// The rest samples of all windows are pooled for the robust formula in
+/// [`derive_still_tuning`] (per-window yaw relative to the rest start).
 ///
 /// The accel and gyro thresholds additionally cover the **median of the
-/// per-window settled peaks** times [`POST_MOTION_SETTLE_PEAK_HEADROOM`], so the
-/// drive's rest check accepts the settle residual it sees from the start of its
+/// per-window rest peaks** times [`POST_MOTION_REST_PEAK_HEADROOM`], so the
+/// drive's rest check accepts the rest residual it sees from the start of its
 /// 500 ms timeout, not only the quiescent tail, while one noisier moderate-stop
 /// window cannot dominate the stored thresholds the way a bare per-field maximum
-/// over all bursts did. A window whose settled peak is motion, not rest, is
-/// rejected as contaminated ([`POST_MOTION_WINDOW_MAX_SETTLED_GYRO_DPS`],
-/// [`POST_MOTION_WINDOW_MAX_SETTLED_ACCEL_RESIDUAL_G`]) instead of inflating the
-/// thresholds, and at least [`MIN_POST_MOTION_SETTLE_WINDOWS`] windows must have
-/// settled samples. A derived peak statistic whose headroom-covered value still
+/// over all bursts did. A window whose rest peak is motion, not rest, is
+/// rejected as contaminated ([`POST_MOTION_WINDOW_MAX_REST_GYRO_DPS`],
+/// [`POST_MOTION_WINDOW_MAX_REST_ACCEL_RESIDUAL_G`]) instead of inflating the
+/// thresholds, and at least [`MIN_POST_MOTION_REST_WINDOWS`] windows must have
+/// rest samples. A derived peak statistic whose headroom-covered value still
 /// exceeds the plausibility ceiling is rejected as before. Values are
 /// provisional.
 ///
 /// # Errors
 ///
 /// Returns [`DerivationError::InsufficientSamples`] when fewer than
-/// [`MIN_REST_CAPTURE_SAMPLES`] settled samples exist,
+/// [`MIN_REST_CAPTURE_SAMPLES`] rest samples exist,
 /// [`DerivationError::InsufficientRestWindows`] when fewer than
-/// [`MIN_POST_MOTION_SETTLE_WINDOWS`] windows have settled samples,
-/// [`DerivationError::ContaminatedRestWindow`] when a window's settled peak is
+/// [`MIN_POST_MOTION_REST_WINDOWS`] windows have rest samples,
+/// [`DerivationError::ContaminatedRestWindow`] when a window's rest peak is
 /// motion rather than rest, the sample-count, non-finite or out-of-range errors
 /// from [`derive_still_tuning`], or an [`DerivationError::OutOfRange`]
 /// still-threshold error when the derived statistic is too large to be a rest
 /// measurement.
 pub fn derive_post_motion_still_tuning(samples: &[PostMotionRestSample]) -> Result<StillTuning, DerivationError> {
-    derive_post_motion_still_tuning_with_min_windows(samples, MIN_POST_MOTION_SETTLE_WINDOWS)
+    derive_post_motion_still_tuning_with_min_windows(samples, MIN_POST_MOTION_REST_WINDOWS)
 }
 
 /// Derive the stillness thresholds and rest yaw delta from the landing-like
 /// forward stop burst's post-brake body motion.
 ///
 /// The landing-like stop rolls straight at the Travel Landing's approach end
-/// speed and brakes, so its settle is the primary input for the thresholds the
-/// drive's Braked Rest check applies at a landing. It uses the same settled
-/// portion ([`POST_MOTION_SETTLE_START_MS`] through
-/// [`POST_MOTION_SETTLE_WINDOW_MS`]), robust formula, per-window settled-peak
-/// cover with [`POST_MOTION_SETTLE_PEAK_HEADROOM`], per-window
-/// motion-contamination rejection ([`POST_MOTION_WINDOW_MAX_SETTLED_GYRO_DPS`],
-/// [`POST_MOTION_WINDOW_MAX_SETTLED_ACCEL_RESIDUAL_G`]) and plausibility bands
-/// as [`derive_post_motion_still_tuning`], but accepts a single settled window
-/// ([`MIN_LANDING_STOP_SETTLE_WINDOWS`]) because the procedure measures one
+/// speed and brakes, so its post-brake rest is the primary input for the thresholds the
+/// drive's Braked Rest check applies at a landing. It uses the same rest
+/// portion ([`POST_MOTION_REST_START_MS`] through
+/// [`POST_MOTION_REST_WINDOW_MS`]), robust formula, per-window rest-peak
+/// cover with [`POST_MOTION_REST_PEAK_HEADROOM`], per-window
+/// motion-contamination rejection ([`POST_MOTION_WINDOW_MAX_REST_GYRO_DPS`],
+/// [`POST_MOTION_WINDOW_MAX_REST_ACCEL_RESIDUAL_G`]) and plausibility bands
+/// as [`derive_post_motion_still_tuning`], but accepts a single rest window
+/// ([`MIN_LANDING_STOP_REST_WINDOWS`]) because the procedure measures one
 /// landing-like burst.
 ///
 /// # Errors
@@ -1456,21 +1456,21 @@ pub fn derive_post_motion_still_tuning(samples: &[PostMotionRestSample]) -> Resu
 /// Returns the sample-count, window-count, contaminated-window, non-finite or
 /// out-of-range errors described by [`derive_post_motion_still_tuning`].
 pub fn derive_landing_stop_still_tuning(samples: &[PostMotionRestSample]) -> Result<StillTuning, DerivationError> {
-    derive_post_motion_still_tuning_with_min_windows(samples, MIN_LANDING_STOP_SETTLE_WINDOWS)
+    derive_post_motion_still_tuning_with_min_windows(samples, MIN_LANDING_STOP_REST_WINDOWS)
 }
 
-/// Shared post-motion derivation with an explicit minimum settled-window count.
+/// Shared post-motion derivation with an explicit minimum rest-window count.
 fn derive_post_motion_still_tuning_with_min_windows(
     samples: &[PostMotionRestSample],
     min_windows: usize,
 ) -> Result<StillTuning, DerivationError> {
     ensure_sample_count(samples.len(), 1, MAX_REST_CAPTURE_SAMPLES)?;
-    let mut settled = [RestCaptureSample {
+    let mut rest = [RestCaptureSample {
         accel_residual_g: 0.0,
         gyro_rate_dps: 0.0,
         yaw_deg: 0.0,
     }; STAT_BUFFER_CAPACITY];
-    let mut settled_count = 0usize;
+    let mut rest_count = 0usize;
     let mut window_ids = [0_u8; STAT_BUFFER_CAPACITY];
     let mut window_base_yaw = [0.0_f32; STAT_BUFFER_CAPACITY];
     let mut window_peak_accel = [0.0_f32; STAT_BUFFER_CAPACITY];
@@ -1495,7 +1495,7 @@ fn derive_post_motion_still_tuning_with_min_windows(
             -MAX_REST_YAW_SAMPLE_DEG,
             MAX_REST_YAW_SAMPLE_DEG,
         )?;
-        if !(POST_MOTION_SETTLE_START_MS..=POST_MOTION_SETTLE_WINDOW_MS).contains(&sample.since_brake_ms) {
+        if !(POST_MOTION_REST_START_MS..=POST_MOTION_REST_WINDOW_MS).contains(&sample.since_brake_ms) {
             continue;
         }
         let base_index = window_ids[..window_count]
@@ -1508,19 +1508,19 @@ fn derive_post_motion_still_tuning_with_min_windows(
                 window_count += 1;
                 index
             });
-        settled[settled_count] = RestCaptureSample {
+        rest[rest_count] = RestCaptureSample {
             accel_residual_g: sample.accel_residual_g,
             gyro_rate_dps: sample.gyro_rate_dps,
             yaw_deg: sample.yaw_deg - window_base_yaw[base_index],
         };
-        settled_count += 1;
+        rest_count += 1;
         window_peak_accel[base_index] = window_peak_accel[base_index].max(sample.accel_residual_g);
         window_peak_gyro[base_index] = window_peak_gyro[base_index].max(sample.gyro_rate_dps);
     }
-    if settled_count < MIN_REST_CAPTURE_SAMPLES {
+    if rest_count < MIN_REST_CAPTURE_SAMPLES {
         return Err(DerivationError::InsufficientSamples {
             required: MIN_REST_CAPTURE_SAMPLES,
-            found: settled_count,
+            found: rest_count,
         });
     }
     reject_contaminated_windows(&window_peak_accel[..window_count], &window_peak_gyro[..window_count])?;
@@ -1530,7 +1530,7 @@ fn derive_post_motion_still_tuning_with_min_windows(
             found: window_count,
         });
     }
-    let robust = derive_still_tuning(&settled[..settled_count])?;
+    let robust = derive_still_tuning(&rest[..rest_count])?;
     let accel_cover = median_window_peak_cover(&window_peak_accel[..window_count]);
     let gyro_cover = median_window_peak_cover(&window_peak_gyro[..window_count]);
     if !accel_cover.is_finite() {
@@ -1566,21 +1566,21 @@ fn derive_post_motion_still_tuning_with_min_windows(
     })
 }
 
-/// Reject any post-motion window whose settled peak is motion, not rest.
+/// Reject any post-motion window whose rest peak is motion, not rest.
 ///
 /// A window above either documented contamination bound
-/// ([`POST_MOTION_WINDOW_MAX_SETTLED_ACCEL_RESIDUAL_G`],
-/// [`POST_MOTION_WINDOW_MAX_SETTLED_GYRO_DPS`]) fails the derivation with a
+/// ([`POST_MOTION_WINDOW_MAX_REST_ACCEL_RESIDUAL_G`],
+/// [`POST_MOTION_WINDOW_MAX_REST_GYRO_DPS`]) fails the derivation with a
 /// [`DerivationError::ContaminatedRestWindow`] naming the field instead of being
 /// averaged into a threshold that would accept a moving robot.
 fn reject_contaminated_windows(window_peak_accel: &[f32], window_peak_gyro: &[f32]) -> Result<(), DerivationError> {
     for (accel, gyro) in window_peak_accel.iter().zip(window_peak_gyro.iter()) {
-        if *accel > POST_MOTION_WINDOW_MAX_SETTLED_ACCEL_RESIDUAL_G {
+        if *accel > POST_MOTION_WINDOW_MAX_REST_ACCEL_RESIDUAL_G {
             return Err(DerivationError::ContaminatedRestWindow {
                 field: TuningField::StillAccelResidualG,
             });
         }
-        if *gyro > POST_MOTION_WINDOW_MAX_SETTLED_GYRO_DPS {
+        if *gyro > POST_MOTION_WINDOW_MAX_REST_GYRO_DPS {
             return Err(DerivationError::ContaminatedRestWindow {
                 field: TuningField::StillGyroDps,
             });
@@ -1589,11 +1589,11 @@ fn reject_contaminated_windows(window_peak_accel: &[f32], window_peak_gyro: &[f3
     Ok(())
 }
 
-/// Median of the per-window settled peaks times
-/// [`POST_MOTION_SETTLE_PEAK_HEADROOM`].
+/// Median of the per-window rest peaks times
+/// [`POST_MOTION_REST_PEAK_HEADROOM`].
 fn median_window_peak_cover(window_peaks: &[f32]) -> f32 {
     let mut buffer = [0.0_f32; STAT_BUFFER_CAPACITY];
-    median(window_peaks, &mut buffer) * POST_MOTION_SETTLE_PEAK_HEADROOM
+    median(window_peaks, &mut buffer) * POST_MOTION_REST_PEAK_HEADROOM
 }
 
 /// Derive the stillness thresholds and rest yaw delta from the static-rest

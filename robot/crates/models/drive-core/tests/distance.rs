@@ -1305,8 +1305,9 @@ fn the_arc_heading_loop_clamps_the_bias_and_stops_winding_up() {
     // +0.25 clamp and the integrator does not advance behind it (integral stays
     // zero), so the inner ratio is 0.4679 − 0.25 = 0.2179 → 13 while the outer
     // clamps at 1.0 → 60. Flipping to a −60° error releases the clamp promptly:
-    // the inner rises to 0.7179 → 43 and the outer falls to 0.75 → 45, with the
-    // integral still zero rather than wound up behind the positive clamp.
+    // the inner ratio rises to (0.4679 + 0.25) = 0.7179 → 43 while the outer
+    // keeps its nominal ratio 1.0 → 60, with the integral still zero rather
+    // than wound up behind the positive clamp.
     let mut intent = Intent::new(curve(20.0, 50.0, TurnDirection::Left, FORWARD, 60), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 28, right: 60 });
     assert_eq!(
@@ -1326,7 +1327,7 @@ fn the_arc_heading_loop_clamps_the_bias_and_stops_winding_up() {
         yaw: yaw(65.729578, 1_060),
         body_motion: None,
     });
-    assert_eq!(low.action, IntentAction::SetTracks { left: 43, right: 45 });
+    assert_eq!(low.action, IntentAction::SetTracks { left: 43, right: 60 });
     #[cfg(feature = "trace")]
     {
         let high = high.trace.expect("trace feature on");
@@ -1335,6 +1336,73 @@ fn the_arc_heading_loop_clamps_the_bias_and_stops_winding_up() {
         let low = low.trace.expect("trace feature on");
         assert_close(low.arc_curvature_bias.expect("an arc bias"), -0.25);
         assert_close(low.arc_integral_bias.expect("an arc integral"), 0.0);
+    }
+}
+
+#[test]
+fn a_large_negative_arc_bias_cannot_invert_the_turn_at_radius_70_cm() {
+    // 70 cm radius, 100 cm arc at 60 %: the nominal inner/outer ratio is
+    // 62.75 / 77.25 = 0.8123. A 60° error ahead of the target drives the PI bias
+    // to the −0.25 clamp. The outer track keeps its nominal ratio (1.0 → 60)
+    // and the effective inner ratio is clamped to the outer ratio, so the inner
+    // track can never outrun the outer: 60 / 60 forward-left and forward-right
+    // and −60 / −60 reverse-left and reverse-right. The old symmetric bias
+    // moved the outer ratio down to 0.75 and the inner up to 1.0, reversing the
+    // commanded arc direction.
+    let cases = [
+        (TurnDirection::Left, FORWARD, 1.0_f32, (49_i8, 60_i8)),
+        (TurnDirection::Right, FORWARD, -1.0, (60, 49)),
+        (TurnDirection::Left, REVERSE, -1.0, (-49, -60)),
+        (TurnDirection::Right, REVERSE, 1.0, (-60, -49)),
+    ];
+    for (turn, direction, turn_sign, initial) in cases {
+        let mut intent = Intent::new(curve(70.0, 100.0, turn, direction, 60), START_MS);
+        assert_eq!(
+            start(&mut intent, 0.0),
+            IntentAction::SetTracks {
+                left: initial.0,
+                right: initial.1
+            }
+        );
+        assert_eq!(
+            step(&mut intent, 1_020, enc(0, 0, 1_020), yaw(0.0, 1_020)),
+            IntentAction::WaitUntil { deadline_ms: 1_040 }
+        );
+        // 10 cm of centreline progress gives a 10 / 70 rad = 8.1854° target;
+        // feeding the yaw 60° further in the commanded direction makes the
+        // heading error −60° and saturates the negative bias clamp.
+        let target_deg = 8.185_357 * turn_sign;
+        let progressed = intent.step(&Observation {
+            now_ms: 1_040,
+            encoder: enc(100, 100, 1_040),
+            yaw: yaw(target_deg + 60.0 * turn_sign, 1_040),
+            body_motion: None,
+        });
+        let expected = if direction == FORWARD {
+            IntentAction::SetTracks { left: 60, right: 60 }
+        } else {
+            IntentAction::SetTracks { left: -60, right: -60 }
+        };
+        assert_eq!(progressed.action, expected);
+        let IntentAction::SetTracks { left, right } = progressed.action else {
+            panic!("an in-flight arc must command tracks");
+        };
+        let (inner, outer) = if turn == TurnDirection::Left {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        assert!(inner.unsigned_abs() <= outer.unsigned_abs());
+        if direction == FORWARD {
+            assert!(inner >= 0 && outer > 0);
+        } else {
+            assert!(inner <= 0 && outer < 0);
+        }
+        #[cfg(feature = "trace")]
+        {
+            let trace = progressed.trace.expect("trace feature on");
+            assert_close(trace.arc_curvature_bias.expect("an arc bias"), -0.25);
+        }
     }
 }
 

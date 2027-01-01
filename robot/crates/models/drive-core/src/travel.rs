@@ -114,25 +114,6 @@ pub fn should_handoff(remaining_revs: f32, rate_revs_per_ms: Option<f32>, stop_m
 
 // ── Pure track progress helpers ───────────────────────────────────────────────
 
-/// Which track-progress measure the Travel Landing closes.
-///
-/// Straight and arc both close the centreline mean of the two tracks, matching
-/// the midpoint counts convention the Distance Calibration scale uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProgressMeasure {
-    /// The centreline mean of both tracks.
-    Centerline,
-}
-
-impl ProgressMeasure {
-    /// Combine the two tracks' accumulated revolutions into travel progress.
-    const fn progress(self, left_revs: f32, right_revs: f32) -> f32 {
-        match self {
-            Self::Centerline => left_revs.midpoint(right_revs),
-        }
-    }
-}
-
 /// 16-bit counter delta with wraparound handling.
 const fn encoder_delta_u16(current: u16, previous: u16) -> u16 {
     if current >= previous {
@@ -147,8 +128,6 @@ const fn encoder_delta_u16(current: u16, previous: u16) -> u16 {
 pub struct TravelTrackSeed {
     /// Encoder counts per sprocket revolution.
     pub counts_per_rev: f32,
-    /// Progress measure used for `remaining`.
-    pub measure: ProgressMeasure,
     /// Accumulated left revolutions at the handoff.
     pub left_revs: f32,
     /// Accumulated right revolutions at the handoff.
@@ -203,12 +182,13 @@ pub struct TravelTerminal {
 }
 
 /// The encoder progress accumulator used through the landing.
+///
+/// Straight and arc both close the centreline mean of the two tracks, matching
+/// the midpoint counts convention the Distance Calibration scale uses.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct TravelTrack {
     /// Encoder counts per sprocket revolution.
     counts_per_rev: f32,
-    /// Progress measure used for `remaining`.
-    measure: ProgressMeasure,
     /// Net left revolutions along the travel direction.
     left_revs: f32,
     /// Net right revolutions along the travel direction.
@@ -232,7 +212,6 @@ impl TravelTrack {
     const fn new(seed: TravelTrackSeed) -> Self {
         Self {
             counts_per_rev: seed.counts_per_rev,
-            measure: seed.measure,
             left_revs: seed.left_revs,
             right_revs: seed.right_revs,
             left_counts: seed.left_counts,
@@ -244,9 +223,10 @@ impl TravelTrack {
         }
     }
 
-    /// Current travel progress in sprocket revolutions.
+    /// Current travel progress in sprocket revolutions: the centreline mean of
+    /// both tracks.
     const fn progress(&self) -> f32 {
-        self.measure.progress(self.left_revs, self.right_revs)
+        self.left_revs.midpoint(self.right_revs)
     }
 
     /// Absorb a fresh encoder sample and update progress and net counts.

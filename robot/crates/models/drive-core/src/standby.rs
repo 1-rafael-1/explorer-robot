@@ -34,7 +34,7 @@ impl DriverEnable {
     /// The state for a boolean enable flag.
     #[must_use]
     pub const fn from_enabled(enabled: bool) -> Self {
-        if enabled { Self::Enabled } else { Self::Standby }
+        Self::Enabled.after_enable_command(enabled)
     }
 
     /// Whether the drivers are currently enabled.

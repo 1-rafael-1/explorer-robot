@@ -29,7 +29,7 @@ use defmt::{error, info, warn};
 use embassy_executor::Spawner;
 use touch_ui::{StraightDriveLegResult, StraightDrivePhase, StraightDriveReadout, StraightDriveSummary};
 
-use super::{status_label, submit};
+use super::{step_summary, submit};
 use crate::{
     system::{
         event::{Events, raise_event},
@@ -256,10 +256,7 @@ fn leg_result(completion: &DriveQueueCompletion) -> StraightDriveLegResult {
 /// control detail stays behind `telemetry_logs` in the drive trace.
 fn report_leg(direction: DriveDirection, completion: &DriveQueueCompletion) -> StraightDriveLegResult {
     let leg = leg_result(completion);
-    let status = completion
-        .last_step_completion
-        .as_ref()
-        .map_or("No telemetry", |step| status_label(&step.status));
+    let step = step_summary(completion);
     let (left_counts, right_counts) = completion.last_step_completion.as_ref().map_or((None, None), |step| {
         if let CompletionTelemetry::DriveDistance {
             achieved_left_counts,
@@ -275,18 +272,16 @@ fn report_leg(direction: DriveDirection, completion: &DriveQueueCompletion) -> S
     info!(
         "straight: leg={=str} status={=str} target_cm={=?} achieved_cm={=?} error_cm={=?} duration_ms={=?} heading_deg={=?} left_counts={=?} right_counts={=?}",
         leg_name(direction),
-        status,
+        step.status,
         leg.target_cm,
         leg.achieved_average_cm(),
         leg.signed_error_cm(),
-        leg.duration_ms,
+        step.duration_ms,
         leg.heading_error_deg(),
         left_counts,
         right_counts
     );
-    if let Some(step) = completion.last_step_completion.as_ref()
-        && let CompletionStatus::Failed(reason) = step.status
-    {
+    if let Some(reason) = step.failed_reason {
         warn!("straight: leg failed: {=str}", reason);
     }
     leg
