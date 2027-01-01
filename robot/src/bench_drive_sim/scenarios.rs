@@ -185,6 +185,10 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: distance_approach_floor,
     },
     Scenario {
+        name: "distance_approach_floor_stall_margin",
+        run: distance_approach_floor_stall_margin,
+    },
+    Scenario {
         name: "distance_sub_floor_approach",
         run: distance_sub_floor_approach,
     },
@@ -295,6 +299,10 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "distance_heading_approach_floor",
         run: distance_heading_approach_floor,
+    },
+    Scenario {
+        name: "distance_heading_approach_floor_stall_margin",
+        run: distance_heading_approach_floor_stall_margin,
     },
     Scenario {
         name: "distance_heading_sub_floor_approach",
@@ -2198,8 +2206,8 @@ fn distance_ramp_down() -> Result<(), &'static str> {
     )
 }
 
-/// The approach ramp holds the loaded Calibration Floor instead of the 15 % end
-/// speed.
+/// The approach ramp holds the loaded Calibration Floor plus the stall-safe
+/// margin instead of the 15 % end speed.
 fn distance_approach_floor() -> Result<(), &'static str> {
     let params = straight_with_floor(2.1, DRIVE_FORWARD, 100, 50)?;
     let run = run_drive_sim_limited(params, START_MS, Some(4), |now| {
@@ -2213,7 +2221,26 @@ fn distance_approach_floor() -> Result<(), &'static str> {
 
     expect_actions(
         &run,
-        &[set_tracks(100, 100), wait(1_020), wait(1_040), set_tracks(50, 50)],
+        &[set_tracks(100, 100), wait(1_020), wait(1_040), set_tracks(55, 55)],
+    )
+}
+
+/// The approach ramp holds a 5-point stall margin above a 30 % Calibration
+/// Floor (the captured motor curve's breakaway threshold).
+fn distance_approach_floor_stall_margin() -> Result<(), &'static str> {
+    let params = straight_with_floor(2.1, DRIVE_FORWARD, 80, 30)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(4), |now| {
+        let encoder = match now {
+            1_020 => encoder(500, 500, now),
+            1_040 => encoder(515, 515, now),
+            _ => None,
+        };
+        (encoder, Some(sample(now, 0.0)))
+    })?;
+
+    expect_actions(
+        &run,
+        &[set_tracks(80, 80), wait(1_020), wait(1_040), set_tracks(35, 35)],
     )
 }
 
@@ -3167,6 +3194,28 @@ fn distance_heading_sub_floor_approach() -> Result<(), &'static str> {
     expect_actions(
         &run,
         &[set_tracks(40, 40), wait(1_020), wait(1_040), set_tracks(17, 15)],
+    )
+}
+
+/// Heading correction keeps the slower track at the Calibration Floor plus the
+/// 5-point stall margin at a 30 % floor.
+fn distance_heading_approach_floor_stall_margin() -> Result<(), &'static str> {
+    let params = straight_with_floor(100.0, DRIVE_FORWARD, 35, 30)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(4), |now| {
+        let encoder = match now {
+            1_020 => encoder(500, 500, now),
+            1_040 => encoder(1_000, 1_000, now),
+            _ => None,
+        };
+        let yaw_deg = if now == 1_040 { 3.0 } else { 0.0 };
+        (encoder, Some(sample(now, yaw_deg)))
+    })?;
+
+    // The first 40 ms tick gives a rate-limited 0.8 correction: 36 / 34, raised
+    // by the 1-unit shortfall to the 35 % bound to 37 / 35.
+    expect_actions(
+        &run,
+        &[set_tracks(35, 35), wait(1_020), wait(1_040), set_tracks(37, 35)],
     )
 }
 

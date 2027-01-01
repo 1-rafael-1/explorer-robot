@@ -56,6 +56,7 @@ pub use correction::{Correction, CorrectionTerminal, FineLandingPolicy, Handoff,
 /// selects the travel direction's scale, so the model never reads calibration
 /// state.
 pub use motor_cal::{DirectionalDistanceScale, DistanceScale};
+pub use travel::approach_end_speed;
 pub use tuning::DriveTuning;
 pub use yaw_rate::{StopModel, YawRateEstimator, rate_toward_target};
 

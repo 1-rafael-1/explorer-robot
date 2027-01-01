@@ -32,7 +32,9 @@
 //!
 //! Straight drives capture a heading reference on the first yaw sample and hold
 //! it with a proportional heading correction, clamped by the current ramp speed.
-//! On a target straight drive the heading error is low-pass filtered, a
+//! A yaw sample older than the drive start is ignored, so a queued leftover can
+//! never become the heading reference or feed the heading loop. On a target
+//! straight drive the heading error is low-pass filtered, a
 //! proportional-integral correction with anti-windup carries the steady
 //! left/right differential at zero standing error, filtered yaw-rate damping
 //! opposes the error's rate of change, the correction change is rate-limited
@@ -64,8 +66,8 @@ use crate::{
     correction::{Correction, FineLandingPolicy, Handoff, HandoffTimes},
     travel::{self, ProgressMeasure, TravelHandoff, TravelHandoffTimes, TravelLanding, TravelTrackSeed},
     tuning::{
-        CURVE_YAW_KP, CURVE_YAW_MAX_CORRECTION, DriveTuning, ENCODER_ANOMALY_WINDOW_MS, ENCODER_TIMEOUT_MS,
-        HEADING_LANDING_TIMEOUT_MS, MAX_SPEED, STALL_TIMEOUT_MS, STARTUP_GRACE_MS,
+        APPROACH_FLOOR_MARGIN, CURVE_YAW_KP, CURVE_YAW_MAX_CORRECTION, DriveTuning, ENCODER_ANOMALY_WINDOW_MS,
+        ENCODER_TIMEOUT_MS, HEADING_LANDING_TIMEOUT_MS, MAX_SPEED, STALL_TIMEOUT_MS, STARTUP_GRACE_MS,
         STRAIGHT_HEADING_FALLBACK_TOLERANCE_DEG, STRAIGHT_HEADING_TOLERANCE_DEG,
         STRAIGHT_IMU_CORRECTION_RATE_PER_100MS, STRAIGHT_IMU_CORRECTION_SCALE, STRAIGHT_IMU_DEADBAND_ENTER_DEG,
         STRAIGHT_IMU_DEADBAND_EXIT_DEG, STRAIGHT_IMU_HEADING_FILTER_TAU_MS, STRAIGHT_IMU_MAX_CORRECTION,
@@ -422,11 +424,28 @@ impl DistanceState {
 
     /// Advance the intent one step and return the action the adapter executes.
     pub fn step(&mut self, obs: &Observation) -> Step {
+        // A yaw sample timestamped before this drive began is a leftover in the
+        // feedback queue, not an observation of this drive: the robot may have
+        // rotated before the drive started. Drop it so it can neither become the
+        // heading reference nor feed the heading loop; the model waits for a
+        // fresh sample instead.
+        let mut filtered = *obs;
+        if filtered
+            .yaw
+            .is_some_and(|sample| sample.timestamp_ms < self.started_at_ms)
+        {
+            filtered.yaw = None;
+        }
+        let obs = &filtered;
         match self.phase {
             Phase::Start => self.start(obs),
             Phase::HeadingWait { deadline_ms } => self.heading_wait(obs, deadline_ms),
             Phase::Control { deadline_ms } => {
                 if obs.now_ms < deadline_ms {
+                    // Keep the reported/traced heading on the newest observation
+                    // while waiting for the next control tick; control state is
+                    // untouched until the tick itself runs.
+                    self.record_yaw_sample(obs.yaw);
                     self.make_step(IntentAction::WaitUntil { deadline_ms })
                 } else {
                     self.control_tick(obs)
@@ -568,6 +587,15 @@ impl DistanceState {
                 return self.fail(fault, now_ms);
             }
             EncoderRead::NoUpdate => {
+                // No command is emitted on this tick, but record the newest yaw
+                // for telemetry and the decision trace so the reported heading
+                // keeps following observations while the drive waits without
+                // encoder progress (for example during a control-phase stall).
+                // Only the diagnostic yaw is updated here: folding the sample
+                // into the heading-rate estimator or the curve yaw accumulator
+                // on a tick with no encoder progress would change the next
+                // control tick's commands.
+                self.record_yaw_sample(obs.yaw);
                 let deadline_ms = now_ms.saturating_add(CONTROL_INTERVAL_MS);
                 self.phase = Phase::Control { deadline_ms };
                 return self.make_step(IntentAction::WaitUntil { deadline_ms });
@@ -707,14 +735,25 @@ impl DistanceState {
         EncoderRead::Progress
     }
 
+    /// Record the newest yaw sample for telemetry and the decision trace only.
+    ///
+    /// Used by the wait paths where no control tick runs, so the reported
+    /// heading stays live without feeding the heading-rate estimator or the
+    /// curve yaw accumulator (which would change the next commanded tracks).
+    const fn record_yaw_sample(&mut self, sample: Option<YawSample>) {
+        if let Some(sample) = sample {
+            self.last_yaw_deg = Some(sample.yaw_deg);
+            self.last_yaw_sample_ms = sample.timestamp_ms;
+        }
+    }
+
     /// Fold the newest yaw sample into the heading or curve state.
     ///
     /// The observation carries only the newest sample, so there is nothing to
     /// drain. Returns that sample for the correction.
     fn drain_imu(&mut self, sample: Option<YawSample>) -> Option<YawSample> {
         let sample = sample?;
-        self.last_yaw_deg = Some(sample.yaw_deg);
-        self.last_yaw_sample_ms = sample.timestamp_ms;
+        self.record_yaw_sample(Some(sample));
 
         match self.kind {
             DriveDistanceKind::Straight { .. } => {
@@ -878,23 +917,32 @@ impl DistanceState {
         self.straight_heading_correction
     }
 
-    /// Hold both corrected track magnitudes at or above the approach floor.
+    /// Hold both corrected track magnitudes at or above the approach floor plus
+    /// the stall-safe margin.
     ///
-    /// The lower bound is the loaded calibration floor capped by the current
-    /// pre-correction command speed (the ramped or base speed passed into the
-    /// heading correction) and `MAX_SPEED`. A drive requested below the floor is
-    /// therefore not lifted to it, and its approach ramp may slow below the base
-    /// speed without the heading correction raising it again. When heading
-    /// correction pushes the slower track below the bound, both tracks are
-    /// raised by the shortfall: the slower track reaches the bound and the faster
-    /// track rises with it, preserving the heading correction differential. The
-    /// ±100 bounds still apply.
+    /// The lower bound is the loaded calibration floor raised by
+    /// [`APPROACH_FLOOR_MARGIN`], capped by the current pre-correction command
+    /// speed (the ramped or base speed passed into the heading correction) and
+    /// `MAX_SPEED`. The floor is the highest Breakaway of the Motor Calibration
+    /// legs, so a rolling track held exactly at it has no stall margin; the
+    /// margin keeps the slower track above the breakaway knee. A drive requested
+    /// below the floor is therefore not lifted to it (its command speed caps the
+    /// bound), and its approach ramp may slow below the base speed without the
+    /// heading correction raising it again. When heading correction pushes the
+    /// slower track below the bound, both tracks are raised by the shortfall:
+    /// the slower track reaches the bound and the faster track rises with it,
+    /// preserving the heading correction differential. The ±100 bounds still
+    /// apply.
     #[allow(clippy::cast_possible_wrap)]
     fn clamp_approach_floor(&self, left: i8, right: i8, command_speed: u8) -> (i8, i8) {
         if self.mode != Mode::Target || self.approach_floor == 0 {
             return (left, right);
         }
-        let floor = self.approach_floor.min(command_speed).min(MAX_SPEED);
+        let floor = self
+            .approach_floor
+            .saturating_add(APPROACH_FLOOR_MARGIN)
+            .min(MAX_SPEED)
+            .min(command_speed);
         let left_magnitude = left.unsigned_abs();
         let right_magnitude = right.unsigned_abs();
         let min_magnitude = left_magnitude.min(right_magnitude);

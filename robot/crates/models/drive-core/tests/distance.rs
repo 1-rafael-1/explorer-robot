@@ -394,7 +394,8 @@ fn the_ramp_holds_the_approach_end_speed_floor() {
 #[test]
 fn the_ramp_holds_the_calibration_floor_above_the_approach_end_speed() {
     // The same 6-count remainder with a loaded 50 % Calibration Floor: the
-    // scaled 4 % is raised to the 50 % floor instead of the 15 % approach floor.
+    // scaled 4 % is raised to the 50 % floor plus the 5-point stall margin
+    // instead of the 15 % approach floor.
     let mut intent = Intent::new(straight_with_floor(2.1, FORWARD, 100, 50), START_MS);
     assert_eq!(
         start(&mut intent, 0.0),
@@ -407,7 +408,25 @@ fn the_ramp_holds_the_calibration_floor_above_the_approach_end_speed() {
 
     assert_eq!(
         step(&mut intent, 1_040, enc(515, 515, 1_040), yaw(0.0, 1_040)),
-        IntentAction::SetTracks { left: 50, right: 50 }
+        IntentAction::SetTracks { left: 55, right: 55 }
+    );
+}
+
+#[test]
+fn the_ramp_holds_the_stall_margin_above_the_calibration_floor() {
+    // A 30 % Calibration Floor like the captured motor curve: the same 6-count
+    // remainder ramps to floor + margin = 35 %, not the breakaway threshold
+    // itself, so a rolling track keeps stall headroom during the approach.
+    let mut intent = Intent::new(straight_with_floor(2.1, FORWARD, 80, 30), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 80, right: 80 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    assert_eq!(
+        step(&mut intent, 1_040, enc(515, 515, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 35, right: 35 }
     );
 }
 
@@ -1287,8 +1306,9 @@ fn the_heading_correction_holds_the_calibration_floor_at_base_speed() {
 #[test]
 fn the_heading_correction_holds_the_calibration_floor_above_base_speed() {
     // A sustained 3° at 55 % winds the controller into the 8-unit clamp:
-    // min(8, 0.15 × 55) = 8 gives 63 / 47; the 3-unit shortfall to the 50 %
-    // floor raises both to 66 / 50.
+    // min(8, 0.15 × 55) = 8 gives 63 / 47; the 8-unit shortfall to the 50 %
+    // floor plus the 5-point stall margin (55 %, capped at the 55 % command)
+    // raises both to 71 / 55.
     let mut intent = Intent::new(straight_with_floor(100.0, FORWARD, 55, 50), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 55, right: 55 });
     assert_eq!(
@@ -1298,7 +1318,27 @@ fn the_heading_correction_holds_the_calibration_floor_above_base_speed() {
 
     assert_eq!(
         hold_heading(&mut intent, 1_040, 80, 3.0, 999),
-        IntentAction::SetTracks { left: 66, right: 50 }
+        IntentAction::SetTracks { left: 71, right: 55 }
+    );
+}
+
+#[test]
+fn the_heading_correction_holds_the_stall_margin_above_the_calibration_floor() {
+    // A sustained 3° at a 40 % base with a 30 % floor (like the captured motor
+    // curve) winds into min(8, 0.15 × 40) = 6: 46 / 34. The 35 % floor (floor +
+    // 5-point stall margin) raises the slower track and outer track by the
+    // 1-unit shortfall to 47 / 35, keeping the track above the breakaway
+    // threshold while the other moves.
+    let mut intent = Intent::new(straight_with_floor(100.0, FORWARD, 40, 30), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 40, right: 40 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    assert_eq!(
+        hold_heading(&mut intent, 1_040, 80, 3.0, 999),
+        IntentAction::SetTracks { left: 47, right: 35 }
     );
 }
 
@@ -1835,6 +1875,41 @@ fn a_drive_without_yaw_runs_open_loop() {
 }
 
 #[test]
+fn a_yaw_sample_older_than_the_drive_is_not_a_heading_reference() {
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+
+    // A queued sample from before the drive started cannot become the heading
+    // reference: the drive keeps waiting for a fresh sample instead of commanding
+    // tracks against a stale heading.
+    assert_eq!(
+        step(&mut intent, START_MS, None, yaw(-25.9, START_MS - 1)),
+        IntentAction::WaitUntil {
+            deadline_ms: START_MS + 10
+        }
+    );
+    assert_eq!(
+        step(&mut intent, START_MS + 10, None, yaw(-25.9, START_MS - 1)),
+        IntentAction::WaitUntil {
+            deadline_ms: START_MS + 20
+        }
+    );
+
+    // A fresh sample is captured as the reference and starts the drive.
+    assert_eq!(
+        step(&mut intent, START_MS + 20, None, yaw(-25.8, START_MS + 20)),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+    assert_distance_telemetry(
+        intent.cancellation_telemetry(START_MS + 20),
+        (0.0, 0.0),
+        (0, 0),
+        (5.2604, 5.2604),
+        (Some(-25.8), Some(-25.8)),
+        20,
+    );
+}
+
+#[test]
 fn cancellation_before_a_heading_sample_reports_no_yaw() {
     let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
 
@@ -1852,6 +1927,46 @@ fn cancellation_before_a_heading_sample_reports_no_yaw() {
         (None, None),
         5,
     );
+}
+
+#[cfg(feature = "trace")]
+#[test]
+fn the_trace_yaw_keeps_updating_during_a_no_update_wait() {
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+
+    // The baseline encoder sample leaves the delta unknown, so the control tick
+    // returns WaitUntil; the trace carries the newest yaw.
+    let baseline = intent.step(&Observation {
+        now_ms: 1_020,
+        encoder: enc(100, 100, 1_020),
+        yaw: yaw(0.0, 1_020),
+        body_motion: None,
+    });
+    assert_eq!(baseline.action, IntentAction::WaitUntil { deadline_ms: 1_040 });
+    assert_eq!(baseline.trace.and_then(|trace| trace.yaw_deg), Some(0.0));
+
+    // No encoder progress (unchanged counts, so a zero delta): the drive waits
+    // and issues no command, but the trace yaw still follows each fresh yaw
+    // sample instead of freezing at the last progress tick.
+    let stalled = intent.step(&Observation {
+        now_ms: 1_040,
+        encoder: enc(100, 100, 1_040),
+        yaw: yaw(1.5, 1_040),
+        body_motion: None,
+    });
+    assert_eq!(stalled.action, IntentAction::WaitUntil { deadline_ms: 1_060 });
+    assert_eq!(stalled.trace.and_then(|trace| trace.yaw_deg), Some(1.5));
+
+    // A missing encoder sample is the other NoUpdate path and behaves the same.
+    let missing_encoder = intent.step(&Observation {
+        now_ms: 1_060,
+        encoder: None,
+        yaw: yaw(2.25, 1_060),
+        body_motion: None,
+    });
+    assert_eq!(missing_encoder.action, IntentAction::WaitUntil { deadline_ms: 1_080 });
+    assert_eq!(missing_encoder.trace.and_then(|trace| trace.yaw_deg), Some(2.25));
 }
 
 #[test]

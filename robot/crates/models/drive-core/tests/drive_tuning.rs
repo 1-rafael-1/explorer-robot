@@ -10,12 +10,16 @@ use drive_core::{
     DriveTuning, EncoderSample, Intent, IntentAction, IntentParams, Observation, RotationDirection, RotationMotion,
     StopModel, YawSample,
     drive_tuning::{
-        BrakeStopSample, DRIVE_TUNING_RECORD_ENCODED_LEN, DerivationError, DriveTuningRecord, DriveTuningSource,
-        EncodeError, HeadingGainTuning, HeadingPlantSample, MAX_REST_CAPTURE_SAMPLES, MIN_REST_CAPTURE_SAMPLES,
-        MotionOnsetTuning, PLAUSIBLE_MIN_STILL_ACCEL_RESIDUAL_G, PLAUSIBLE_MIN_STILL_GYRO_DPS, RecordError,
-        RestCaptureSample, StepBurstSample, StillTuning, StopTuning, TuningField, derive_heading_gains,
-        derive_heading_plant_gain, derive_motion_onset_tuning, derive_still_tuning, derive_stop_tuning,
-        heading_gains_for_plant, resolve_drive_tuning, verify_heading_gains,
+        BrakeStopSample, DRIVE_TUNING_RECORD_ENCODED_LEN, DRIVE_TUNING_RECORD_VERSION, DerivationError,
+        DriveTuningRecord, DriveTuningSource, EncodeError, HeadingGainTuning, HeadingPlantSample,
+        MAX_REST_CAPTURE_SAMPLES, MIN_POST_MOTION_SETTLE_WINDOWS, MIN_REST_CAPTURE_SAMPLES, MotionOnsetTuning,
+        PLAUSIBLE_MIN_STILL_ACCEL_RESIDUAL_G, PLAUSIBLE_MIN_STILL_GYRO_DPS, POST_MOTION_SETTLE_PEAK_HEADROOM,
+        POST_MOTION_SETTLE_START_MS, POST_MOTION_WINDOW_MAX_SETTLED_ACCEL_RESIDUAL_G,
+        POST_MOTION_WINDOW_MAX_SETTLED_GYRO_DPS, PostMotionRestSample, RecordError, RestCaptureSample, StepBurstSample,
+        StillTuning, StopTuning, TuningField, derive_combined_still_tuning, derive_heading_gains,
+        derive_heading_plant_gain, derive_landing_stop_still_tuning, derive_motion_onset_tuning,
+        derive_post_motion_still_tuning, derive_still_tuning, derive_stop_tuning, heading_gains_for_plant,
+        identify_heading_plant, resolve_drive_tuning, verify_heading_gains,
     },
     tuning::{
         DEFAULT_STOP_TIME_MS, FINE_STOP_OBSERVE_RATE_DEG_PER_MS, MAX_STOP_TIME_MS, MIN_STOP_OBSERVE_RATE_DEG_PER_MS,
@@ -407,12 +411,19 @@ fn record_rejects_every_malformed_encoding() {
         })
     );
 
-    bytes[0] = 2;
+    bytes[0] = 1;
     assert_eq!(
         DriveTuningRecord::decode(&bytes),
-        Err(RecordError::UnsupportedVersion { found: 2 })
+        Err(RecordError::UnsupportedVersion { found: 1 })
     );
 
+    let mut bytes = encoded_sample();
+    assert_eq!(bytes[0], DRIVE_TUNING_RECORD_VERSION);
+    bytes[0] = 3;
+    assert_eq!(
+        DriveTuningRecord::decode(&bytes),
+        Err(RecordError::UnsupportedVersion { found: 3 })
+    );
     let mut bytes = encoded_sample();
     bytes[1..3].copy_from_slice(&69_u16.to_le_bytes());
     assert_eq!(
@@ -613,6 +624,496 @@ fn still_derivation_uses_robust_statistics_and_clamps_bounds() {
             field: TuningField::YawDeg
         })
     );
+}
+
+#[test]
+fn post_motion_rest_raises_thresholds_above_the_static_only_value() {
+    let static_samples = [
+        RestCaptureSample {
+            accel_residual_g: 0.02,
+            gyro_rate_dps: 0.5,
+            yaw_deg: 10.0,
+        },
+        RestCaptureSample {
+            accel_residual_g: 0.03,
+            gyro_rate_dps: 0.6,
+            yaw_deg: 10.01,
+        },
+        RestCaptureSample {
+            accel_residual_g: 0.03,
+            gyro_rate_dps: 0.6,
+            yaw_deg: 10.0,
+        },
+        RestCaptureSample {
+            accel_residual_g: 0.04,
+            gyro_rate_dps: 0.7,
+            yaw_deg: 10.01,
+        },
+    ];
+    let static_still = match derive_still_tuning(&static_samples) {
+        Ok(still) => still,
+        Err(error) => panic!("static rest must derive: {error:?}"),
+    };
+    assert_close(static_still.still_accel_residual_g, 0.075);
+    assert_close(static_still.still_gyro_dps, 1.2);
+    assert_close(static_still.rest_delta_deg, 0.03);
+
+    // Two realistic post-brake windows at the drive's 50 ms Braked Rest poll
+    // cadence: the first 250 ms are the braking transient (ignored, not rest) and
+    // the settled 250-500 ms portion has a decay spike above the quiet tail.
+    let mut post_motion_samples = [PostMotionRestSample {
+        window_id: 0,
+        since_brake_ms: 0,
+        accel_residual_g: 0.0,
+        gyro_rate_dps: 0.0,
+        yaw_deg: 0.0,
+    }; 20];
+    let settled_accel = [0.12_f32, 0.05, 0.05, 0.05, 0.04, 0.04];
+    let settled_gyro = [1.5_f32, 0.5, 0.5, 0.5, 0.45, 0.45];
+    let settled_yaw = [0.0_f32, 0.01, 0.02, 0.03, 0.04, 0.05];
+    let mut index = 0usize;
+    for window_id in 0_u8..2 {
+        let base_yaw = if window_id == 0 { 0.0_f32 } else { 10.0 };
+        let braking_accel = [0.5_f32, 0.4, 0.3, 0.2];
+        let braking_gyro = [25.0_f32, 20.0, 12.0, 6.0];
+        let braking_yaw = [0.5_f32, 1.5, 3.0, 3.8];
+        for (step, since_brake_ms) in (50_u64..=500).step_by(50).enumerate() {
+            let (accel_residual_g, gyro_rate_dps, yaw_deg) = if since_brake_ms < POST_MOTION_SETTLE_START_MS {
+                (braking_accel[step], braking_gyro[step], base_yaw + braking_yaw[step])
+            } else {
+                let settled_step = step - 4;
+                (
+                    settled_accel[settled_step],
+                    settled_gyro[settled_step],
+                    base_yaw + 4.0 + settled_yaw[settled_step],
+                )
+            };
+            post_motion_samples[index] = PostMotionRestSample {
+                window_id,
+                since_brake_ms,
+                accel_residual_g,
+                gyro_rate_dps,
+                yaw_deg,
+            };
+            index += 1;
+        }
+    }
+    let post_still = match derive_post_motion_still_tuning(&post_motion_samples) {
+        Ok(still) => still,
+        Err(error) => panic!("post-motion rest must derive: {error:?}"),
+    };
+    assert_close(post_still.still_accel_residual_g, 0.15);
+    assert_close(post_still.still_gyro_dps, 1.875);
+    assert_close(post_still.rest_delta_deg, 0.09);
+
+    // The settled peak raises the threshold above what the quiet tail alone
+    // would derive: the last four settled samples of each window are quiet.
+    let mut quiet_tail = [RestCaptureSample {
+        accel_residual_g: 0.0,
+        gyro_rate_dps: 0.0,
+        yaw_deg: 0.0,
+    }; 8];
+    let mut tail_index = 0usize;
+    for _window_id in 0_u8..2 {
+        for step in 2..6 {
+            quiet_tail[tail_index] = RestCaptureSample {
+                accel_residual_g: settled_accel[step],
+                gyro_rate_dps: settled_gyro[step],
+                yaw_deg: settled_yaw[step],
+            };
+            tail_index += 1;
+        }
+    }
+    let tail_still = match derive_still_tuning(&quiet_tail) {
+        Ok(still) => still,
+        Err(error) => panic!("quiet tail must derive: {error:?}"),
+    };
+    assert!(post_still.still_gyro_dps > tail_still.still_gyro_dps);
+    assert!(post_still.still_accel_residual_g > tail_still.still_accel_residual_g);
+    // The ignored braking transient (25 dps) is not the threshold: the settled
+    // peak with its documented headroom is.
+    assert_close(
+        post_still.still_gyro_dps,
+        settled_gyro[0] * POST_MOTION_SETTLE_PEAK_HEADROOM,
+    );
+
+    let combined = match derive_combined_still_tuning(&static_samples, &post_motion_samples) {
+        Ok(still) => still,
+        Err(error) => panic!("combined rest must derive: {error:?}"),
+    };
+    assert_close(combined.still_accel_residual_g, 0.15);
+    assert_close(combined.still_gyro_dps, 1.875);
+    assert_close(combined.rest_delta_deg, 0.09);
+    assert!(combined.still_accel_residual_g > static_still.still_accel_residual_g);
+    assert!(combined.still_gyro_dps > static_still.still_gyro_dps);
+    assert!(combined.rest_delta_deg > static_still.rest_delta_deg);
+
+    // Per-field covering keeps the wider value of each field independently.
+    let covered = StillTuning {
+        still_accel_residual_g: 0.08,
+        still_gyro_dps: 4.0,
+        rest_delta_deg: 0.25,
+    }
+    .covering(StillTuning {
+        still_accel_residual_g: 0.03,
+        still_gyro_dps: 6.0,
+        rest_delta_deg: 0.10,
+    });
+    assert_close(covered.still_accel_residual_g, 0.08);
+    assert_close(covered.still_gyro_dps, 6.0);
+    assert_close(covered.rest_delta_deg, 0.25);
+
+    // A window that never leaves the braking transient has no settled samples.
+    assert_eq!(
+        derive_post_motion_still_tuning(&post_motion_samples[..4]),
+        Err(DerivationError::InsufficientSamples {
+            required: MIN_REST_CAPTURE_SAMPLES,
+            found: 0
+        })
+    );
+    assert_eq!(
+        derive_combined_still_tuning(&static_samples, &post_motion_samples[..4]),
+        Err(DerivationError::InsufficientSamples {
+            required: MIN_REST_CAPTURE_SAMPLES,
+            found: 0
+        })
+    );
+
+    // A motion-dominated settled window is rejected as contaminated instead of
+    // being clamped into a threshold that would accept a moving robot.
+    let motion_dominated = [PostMotionRestSample {
+        window_id: 0,
+        since_brake_ms: 300,
+        accel_residual_g: 0.1,
+        gyro_rate_dps: 30.0,
+        yaw_deg: 0.0,
+    }; 4];
+    assert_eq!(
+        derive_post_motion_still_tuning(&motion_dominated),
+        Err(DerivationError::ContaminatedRestWindow {
+            field: TuningField::StillGyroDps
+        })
+    );
+    let mut accel_dominated = motion_dominated;
+    for sample in &mut accel_dominated {
+        sample.accel_residual_g = 0.45;
+        sample.gyro_rate_dps = 0.5;
+    }
+    assert_eq!(
+        derive_post_motion_still_tuning(&accel_dominated),
+        Err(DerivationError::ContaminatedRestWindow {
+            field: TuningField::StillAccelResidualG
+        })
+    );
+}
+
+/// Build settled post-brake samples for one window (250-500 ms cadence) from a
+/// per-window peak gyro rate and accelerometer residual, with quiet yaw jitter.
+fn post_motion_window(window_id: u8, accel_peak_g: f32, gyro_peak_dps: f32) -> [PostMotionRestSample; 6] {
+    let accel = [accel_peak_g, 0.05, 0.05, 0.05, 0.04, 0.04];
+    let gyro = [gyro_peak_dps, 0.5, 0.5, 0.5, 0.45, 0.45];
+    let yaw = [0.0_f32, 0.01, 0.02, 0.03, 0.04, 0.05];
+    let mut samples = [PostMotionRestSample {
+        window_id,
+        since_brake_ms: 0,
+        accel_residual_g: 0.0,
+        gyro_rate_dps: 0.0,
+        yaw_deg: 0.0,
+    }; 6];
+    for (index, slot) in samples.iter_mut().enumerate() {
+        *slot = PostMotionRestSample {
+            window_id,
+            since_brake_ms: 250 + 50 * u64::try_from(index).unwrap_or(0),
+            accel_residual_g: accel[index],
+            gyro_rate_dps: gyro[index],
+            yaw_deg: yaw[index],
+        };
+    }
+    samples
+}
+
+#[test]
+fn post_motion_uses_the_median_window_peak_so_one_noisy_window_does_not_dominate() {
+    // Four moderate-stop windows: three realistic brake/step settle peaks
+    // (1.5 dps gyro, 0.12 g accel) and one noisy-but-accepted window near the
+    // contamination ceiling (6 dps gyro, 0.2 g accel). The median window peak
+    // keeps the threshold at the typical settle, not the noisiest window.
+    let windows = [
+        post_motion_window(0, 0.12, 1.5),
+        post_motion_window(1, 0.12, 1.5),
+        post_motion_window(2, 0.20, 6.0),
+        post_motion_window(3, 0.12, 1.5),
+    ];
+    let mut samples = [PostMotionRestSample {
+        window_id: 0,
+        since_brake_ms: 0,
+        accel_residual_g: 0.0,
+        gyro_rate_dps: 0.0,
+        yaw_deg: 0.0,
+    }; 24];
+    for (window_index, window) in windows.iter().enumerate() {
+        samples[window_index * 6..(window_index + 1) * 6].copy_from_slice(window);
+    }
+    let still = match derive_post_motion_still_tuning(&samples) {
+        Ok(still) => still,
+        Err(error) => panic!("median post-motion rest must derive: {error:?}"),
+    };
+    assert_close(still.still_gyro_dps, 1.5 * POST_MOTION_SETTLE_PEAK_HEADROOM);
+    assert_close(still.still_accel_residual_g, 0.12 * POST_MOTION_SETTLE_PEAK_HEADROOM);
+    // The noisiest window's peak is not the applied threshold.
+    assert!(still.still_gyro_dps < 6.0 * POST_MOTION_SETTLE_PEAK_HEADROOM);
+}
+
+#[test]
+fn post_motion_rejects_a_contaminated_window_and_needs_enough_windows() {
+    // A single hand-nudged window (about 9.4 dps settled peak, the capture-05
+    // contamination) is rejected as motion instead of inflating the record,
+    // even when the other three windows are quiet.
+    let quiet = post_motion_window(0, 0.12, 1.5);
+    let contaminated = post_motion_window(1, 0.12, POST_MOTION_WINDOW_MAX_SETTLED_GYRO_DPS + 1.4);
+    let mut samples = [PostMotionRestSample {
+        window_id: 0,
+        since_brake_ms: 0,
+        accel_residual_g: 0.0,
+        gyro_rate_dps: 0.0,
+        yaw_deg: 0.0,
+    }; 18];
+    samples[0..6].copy_from_slice(&quiet);
+    samples[6..12].copy_from_slice(&contaminated);
+    samples[12..18].copy_from_slice(&post_motion_window(2, 0.12, 1.5));
+    assert_eq!(
+        derive_post_motion_still_tuning(&samples),
+        Err(DerivationError::ContaminatedRestWindow {
+            field: TuningField::StillGyroDps
+        })
+    );
+
+    let contaminated_accel = post_motion_window(1, POST_MOTION_WINDOW_MAX_SETTLED_ACCEL_RESIDUAL_G + 0.01, 1.5);
+    samples[6..12].copy_from_slice(&contaminated_accel);
+    assert_eq!(
+        derive_post_motion_still_tuning(&samples),
+        Err(DerivationError::ContaminatedRestWindow {
+            field: TuningField::StillAccelResidualG
+        })
+    );
+
+    // One window alone (four or more settled samples) is not enough.
+    let single_window = post_motion_window(0, 0.12, 1.5);
+    assert_eq!(
+        derive_post_motion_still_tuning(&single_window),
+        Err(DerivationError::InsufficientRestWindows {
+            required: MIN_POST_MOTION_SETTLE_WINDOWS,
+            found: 1
+        })
+    );
+
+    // The operator-visible reasons name the problem.
+    assert_eq!(
+        DerivationError::ContaminatedRestWindow {
+            field: TuningField::StillGyroDps
+        }
+        .label(),
+        "rest window gyro too high"
+    );
+    assert_eq!(
+        DerivationError::InsufficientRestWindows { required: 2, found: 1 }.label(),
+        "not enough rest windows"
+    );
+}
+
+#[test]
+fn landing_stop_single_window_drives_thresholds_above_the_capture_four_record() {
+    // The landing-like forward stop window alone (one window is enough for the
+    // primary landing input) settles above the moderate brake/step windows. Its
+    // settled peak 0.10 g / 1.2 dps with 25 % headroom derives 0.125 g / 1.5 dps,
+    // above the capture-04 working record thresholds (0.0735 g / 0.844 dps) with
+    // margin; the moderate windows (0.06 g / 0.8 dps -> 0.075 g / 1.0 dps) stay
+    // supplementary through the per-field covering maximum.
+    let landing = post_motion_window(0, 0.10, 1.2);
+    let landing_still = match derive_landing_stop_still_tuning(&landing) {
+        Ok(still) => still,
+        Err(error) => panic!("single landing window must derive: {error:?}"),
+    };
+    assert_close(
+        landing_still.still_accel_residual_g,
+        0.10 * POST_MOTION_SETTLE_PEAK_HEADROOM,
+    );
+    assert_close(landing_still.still_gyro_dps, 1.2 * POST_MOTION_SETTLE_PEAK_HEADROOM);
+    assert!(landing_still.still_accel_residual_g > 0.0735);
+    assert!(landing_still.still_gyro_dps > 0.844);
+
+    // The same single window is not enough for the supplementary moderate-stop
+    // derivation, which keeps its two-window minimum.
+    assert_eq!(
+        derive_post_motion_still_tuning(&landing),
+        Err(DerivationError::InsufficientRestWindows {
+            required: MIN_POST_MOTION_SETTLE_WINDOWS,
+            found: 1
+        })
+    );
+
+    let moderate_windows = [
+        post_motion_window(0, 0.06, 0.8),
+        post_motion_window(1, 0.06, 0.8),
+        post_motion_window(2, 0.06, 0.8),
+        post_motion_window(3, 0.06, 0.8),
+    ];
+    let mut moderate = [PostMotionRestSample {
+        window_id: 0,
+        since_brake_ms: 0,
+        accel_residual_g: 0.0,
+        gyro_rate_dps: 0.0,
+        yaw_deg: 0.0,
+    }; 24];
+    for (index, window) in moderate_windows.iter().enumerate() {
+        moderate[index * 6..(index + 1) * 6].copy_from_slice(window);
+    }
+    let moderate_still = match derive_post_motion_still_tuning(&moderate) {
+        Ok(still) => still,
+        Err(error) => panic!("moderate windows must derive: {error:?}"),
+    };
+    let post_still = landing_still.covering(moderate_still);
+    assert_close(post_still.still_accel_residual_g, landing_still.still_accel_residual_g);
+    assert_close(post_still.still_gyro_dps, landing_still.still_gyro_dps);
+    assert!(post_still.still_accel_residual_g > 0.0735);
+    assert!(post_still.still_gyro_dps > 0.844);
+}
+
+#[test]
+fn landing_stop_window_applies_contamination_and_settle_rules() {
+    // A motion-dominated landing window is rejected instead of loosening the
+    // record, for either field, as with the supplementary windows.
+    let mut contaminated = post_motion_window(0, 0.10, POST_MOTION_WINDOW_MAX_SETTLED_GYRO_DPS + 0.5);
+    assert_eq!(
+        derive_landing_stop_still_tuning(&contaminated),
+        Err(DerivationError::ContaminatedRestWindow {
+            field: TuningField::StillGyroDps
+        })
+    );
+    contaminated = post_motion_window(0, POST_MOTION_WINDOW_MAX_SETTLED_ACCEL_RESIDUAL_G + 0.05, 1.2);
+    assert_eq!(
+        derive_landing_stop_still_tuning(&contaminated),
+        Err(DerivationError::ContaminatedRestWindow {
+            field: TuningField::StillAccelResidualG
+        })
+    );
+
+    // A landing window that never leaves the braking transient has no settled
+    // samples and is rejected before the window count is checked.
+    let braking_only = [PostMotionRestSample {
+        window_id: 0,
+        since_brake_ms: 100,
+        accel_residual_g: 0.3,
+        gyro_rate_dps: 12.0,
+        yaw_deg: 0.0,
+    }; 4];
+    assert_eq!(
+        derive_landing_stop_still_tuning(&braking_only),
+        Err(DerivationError::InsufficientSamples {
+            required: MIN_REST_CAPTURE_SAMPLES,
+            found: 0
+        })
+    );
+
+    // Fewer than four settled samples in the one window is too few.
+    let short = post_motion_window(0, 0.10, 1.2);
+    assert_eq!(
+        derive_landing_stop_still_tuning(&short[..3]),
+        Err(DerivationError::InsufficientSamples {
+            required: MIN_REST_CAPTURE_SAMPLES,
+            found: 3
+        })
+    );
+}
+
+#[test]
+fn derivation_errors_name_the_offending_field_in_operator_reasons() {
+    assert_eq!(
+        DerivationError::OutOfRange {
+            field: TuningField::BrakeRateDegPerMs
+        }
+        .label(),
+        "brake rate out of range"
+    );
+    assert_eq!(
+        DerivationError::OutOfRange {
+            field: TuningField::StillGyroDps
+        }
+        .label(),
+        "stillness gyro threshold out of range"
+    );
+    assert_eq!(
+        DerivationError::NonFinite {
+            field: TuningField::BrakeRestDeltaDeg
+        }
+        .label(),
+        "brake rest delta not finite"
+    );
+    assert_eq!(
+        DerivationError::OutOfRange {
+            field: TuningField::HeadingPlantGain
+        }
+        .label(),
+        "heading plant gain out of range"
+    );
+    assert_eq!(
+        DerivationError::HeadingPlantNotOpposite.label(),
+        "heading bursts not opposite"
+    );
+
+    // Every field has a distinct operator phrase that fits the held Result
+    // Report footer (`Not saved: ` plus the reason fits the 48-byte row).
+    const FIELDS: [TuningField; 30] = [
+        TuningField::StillAccelResidualG,
+        TuningField::StillGyroDps,
+        TuningField::RestDeltaDeg,
+        TuningField::DefaultStopTimeMs,
+        TuningField::MinStopTimeMs,
+        TuningField::MaxStopTimeMs,
+        TuningField::MinStopObserveRateDegPerMs,
+        TuningField::MinStopObserveRateRevsPerMs,
+        TuningField::FineStopObserveRateDegPerMs,
+        TuningField::MotionOnsetRateDegPerMs,
+        TuningField::MotionOnsetRateRevsPerMs,
+        TuningField::StepSpeedStart,
+        TuningField::StepSpeedMin,
+        TuningField::StepSpeedMax,
+        TuningField::StraightImuKp,
+        TuningField::StraightImuKi,
+        TuningField::StraightImuKd,
+        TuningField::AccelResidualG,
+        TuningField::GyroRateDps,
+        TuningField::YawDeg,
+        TuningField::BrakeRateDegPerMs,
+        TuningField::BrakeRestDeltaDeg,
+        TuningField::BrakeStopTimeMs,
+        TuningField::StepEffortPercent,
+        TuningField::StepOnsetDelayMs,
+        TuningField::StepOnsetRateDegPerMs,
+        TuningField::StepRestDeltaDeg,
+        TuningField::HeadingDifferentialCommand,
+        TuningField::HeadingYawRateDegPerS,
+        TuningField::HeadingPlantGain,
+    ];
+    const MAX_REASON_LEN: usize = 37;
+    for (index, field) in FIELDS.into_iter().enumerate() {
+        let out_of_range = DerivationError::OutOfRange { field }.label();
+        let non_finite = DerivationError::NonFinite { field }.label();
+        assert!(
+            out_of_range.len() <= MAX_REASON_LEN,
+            "{out_of_range:?} must fit the Result Report footer"
+        );
+        assert!(
+            non_finite.len() <= MAX_REASON_LEN,
+            "{non_finite:?} must fit the Result Report footer"
+        );
+        assert!(!out_of_range.is_empty(), "field {field:?} at {index} has a reason");
+        assert!(!non_finite.is_empty(), "field {field:?} at {index} has a reason");
+        for other in FIELDS.into_iter().skip(index + 1) {
+            assert_ne!(out_of_range, DerivationError::OutOfRange { field: other }.label());
+            assert_ne!(non_finite, DerivationError::NonFinite { field: other }.label());
+        }
+    }
 }
 
 #[test]
@@ -860,28 +1361,49 @@ fn heading_derivation_identifies_the_plant_and_verifies_the_loop() {
             yaw_rate_deg_per_s: -9.0,
         },
     ];
+    // Both command signs: the plant is the signed slope between the median
+    // responses, not the ratio of magnitudes. +10 samples (rates -4 and -9)
+    // give r+ = -6.5 deg/s, the -10 sample gives r- = +5 deg/s, so the slope is
+    // |−6.5 − 5| / |10 − (−10)| = 0.575 deg/s/unit and the implied bias is
+    // (−6.5 + 5) / 2 = −0.75 deg/s.
+    let identification = match identify_heading_plant(&samples) {
+        Ok(identification) => identification,
+        Err(error) => panic!("nominal plant samples must derive: {error:?}"),
+    };
+    assert_close(identification.gain, 0.575);
+    assert_close(identification.bias_deg_per_s, -0.75);
     let gain = match derive_heading_plant_gain(&samples) {
         Ok(gain) => gain,
         Err(error) => panic!("nominal plant samples must derive: {error:?}"),
     };
-    assert_close(gain, 0.5);
+    assert_close(gain, 0.575);
 
     let gains = match derive_heading_gains(&samples) {
         Ok(gains) => gains,
         Err(error) => panic!("nominal heading gains must derive: {error:?}"),
     };
-    assert_close(gains.straight_imu_kp, 2.25);
-    assert_close(gains.straight_imu_ki, 0.625);
-    assert_close(gains.straight_imu_kd, 0.5);
-    assert_eq!(gains.straight_imu_kp, 2.25);
+    assert_close(gains.straight_imu_kp, 1.956_522);
+    assert_close(gains.straight_imu_ki, 0.543_478);
+    assert_close(gains.straight_imu_kd, 0.434_783);
 
     let estimate = match verify_heading_gains(gains, gain) {
         Ok(estimate) => estimate,
         Err(error) => panic!("derived gains must verify: {error:?}"),
     };
-    assert_close(estimate.plant_gain_deg_per_s_per_unit, 0.5);
+    assert_close(estimate.plant_gain_deg_per_s_per_unit, 0.575);
     assert_close(estimate.damping_ratio, 0.9);
     assert_close(estimate.natural_freq_rad_per_s, 0.5);
+
+    // The 2027-01-01 reference-surface capture's operating-speed-style plant
+    // gain 0.408 deg/s/unit derives and verifies inside every band.
+    let capture_gains = match heading_gains_for_plant(0.408) {
+        Ok(gains) => gains,
+        Err(error) => panic!("capture plant gain must derive: {error:?}"),
+    };
+    assert_close(capture_gains.straight_imu_kp, 2.757_353);
+    assert_close(capture_gains.straight_imu_ki, 0.765_931);
+    assert_close(capture_gains.straight_imu_kd, 0.612_745);
+    assert!(verify_heading_gains(capture_gains, 0.408).is_ok());
 
     let gains_at_floor = match heading_gains_for_plant(0.02) {
         Ok(gains) => gains,
@@ -952,6 +1474,115 @@ fn heading_derivation_identifies_the_plant_and_verifies_the_loop() {
             field: TuningField::HeadingPlantGain
         })
     );
+    // Capture 04's three operating-speed +/-8 pairs: this robot has a standing
+    // yaw bias, so the magnitudes differ by a ratio of 1.44, 1.70 and 2.14. All
+    // three now pass with the signed-slope plant (the old magnitude-ratio
+    // rejection is gone), and the gen-2 slope is identical to the mean of the
+    // magnitudes that was saved before.
+    let capture_gen2 = [
+        HeadingPlantSample {
+            differential_command: 8.0,
+            yaw_rate_deg_per_s: -11.207_885,
+        },
+        HeadingPlantSample {
+            differential_command: -8.0,
+            yaw_rate_deg_per_s: 7.792_870_5,
+        },
+    ];
+    let gen2 = match identify_heading_plant(&capture_gen2) {
+        Ok(identification) => identification,
+        Err(error) => panic!("capture 04 gen-2 pair must derive: {error:?}"),
+    };
+    assert_close(gen2.gain, 1.187_547_2);
+    assert_close(gen2.bias_deg_per_s, -1.707_507_3);
+    let gen2_mean_of_magnitudes = (11.207_885 + 7.792_870_5) / 16.0;
+    assert_close(gen2.gain, gen2_mean_of_magnitudes);
+
+    let capture_gen3 = [
+        HeadingPlantSample {
+            differential_command: 8.0,
+            yaw_rate_deg_per_s: -9.126_609,
+        },
+        HeadingPlantSample {
+            differential_command: -8.0,
+            yaw_rate_deg_per_s: 5.360_743_5,
+        },
+    ];
+    let gen3 = match identify_heading_plant(&capture_gen3) {
+        Ok(identification) => identification,
+        Err(error) => panic!("capture 04 gen-3 biased pair must derive: {error:?}"),
+    };
+    assert_close(gen3.gain, 0.905_459_5);
+    assert_close(gen3.bias_deg_per_s, -1.882_932_8);
+    let gen3_gains = match heading_gains_for_plant(gen3.gain) {
+        Ok(gains) => gains,
+        Err(error) => panic!("gen-3 plant gain must derive gains: {error:?}"),
+    };
+    assert!(verify_heading_gains(gen3_gains, gen3.gain).is_ok());
+
+    let capture_gen5 = [
+        HeadingPlantSample {
+            differential_command: 8.0,
+            yaw_rate_deg_per_s: -8.781_667,
+        },
+        HeadingPlantSample {
+            differential_command: -8.0,
+            yaw_rate_deg_per_s: 4.108_057_5,
+        },
+    ];
+    let gen5 = match identify_heading_plant(&capture_gen5) {
+        Ok(identification) => identification,
+        Err(error) => panic!("capture 04 gen-5 biased pair must derive: {error:?}"),
+    };
+    assert_close(gen5.gain, 0.805_607_8);
+    assert_close(gen5.bias_deg_per_s, -2.336_804_7);
+
+    // A pair whose signed responses do not straddle zero (one burst did not
+    // respond in the opposite direction) is still rejected.
+    let same_response_direction = [
+        HeadingPlantSample {
+            differential_command: 8.0,
+            yaw_rate_deg_per_s: -2.0,
+        },
+        HeadingPlantSample {
+            differential_command: -8.0,
+            yaw_rate_deg_per_s: -3.0,
+        },
+    ];
+    assert_eq!(
+        derive_heading_plant_gain(&same_response_direction),
+        Err(DerivationError::HeadingPlantNotOpposite)
+    );
+    let symmetric_operating_pair = [
+        HeadingPlantSample {
+            differential_command: 8.0,
+            yaw_rate_deg_per_s: -3.2,
+        },
+        HeadingPlantSample {
+            differential_command: -8.0,
+            yaw_rate_deg_per_s: 3.2,
+        },
+    ];
+    let symmetric = match identify_heading_plant(&symmetric_operating_pair) {
+        Ok(identification) => identification,
+        Err(error) => panic!("symmetric operating pair must derive: {error:?}"),
+    };
+    assert_close(symmetric.gain, 0.4);
+    assert_close(symmetric.bias_deg_per_s, 0.0);
+
+    // Single-sign fallback keeps the median of |rate| / |command| and reports
+    // no identifiable bias.
+    let single_sign = [HeadingPlantSample {
+        differential_command: 8.0,
+        yaw_rate_deg_per_s: -3.2,
+    }];
+    let single = match identify_heading_plant(&single_sign) {
+        Ok(identification) => identification,
+        Err(error) => panic!("single-sign sample must derive: {error:?}"),
+    };
+    assert_close(single.gain, 0.4);
+    assert_close(single.bias_deg_per_s, 0.0);
+
     let mut non_finite = samples[0];
     non_finite.differential_command = f32::NAN;
     assert_eq!(

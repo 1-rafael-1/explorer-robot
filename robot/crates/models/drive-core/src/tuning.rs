@@ -19,8 +19,8 @@
 //! | Classification | Constants |
 //! | --- | --- |
 //! | Calibrated robot tuning (in [`DriveTuning`] and the stored record) | [`STILL_ACCEL_RESIDUAL_G`], [`STILL_GYRO_DPS`], [`REST_DELTA_DEG`], [`DEFAULT_STOP_TIME_MS`], [`MIN_STOP_TIME_MS`], [`MAX_STOP_TIME_MS`], [`MIN_STOP_OBSERVE_RATE_DEG_PER_MS`], [`MIN_STOP_OBSERVE_RATE_REVS_PER_MS`], [`FINE_STOP_OBSERVE_RATE_DEG_PER_MS`], [`MOTION_ONSET_RATE_DEG_PER_MS`], [`MOTION_ONSET_RATE_REVS_PER_MS`], [`STRAIGHT_IMU_KP`], [`STRAIGHT_IMU_KI`], [`STRAIGHT_IMU_KD`] |
-//! | Derived from existing calibration inputs | [`STEP_SPEED_START`], [`STEP_SPEED_MIN`], [`STEP_SPEED_MAX`] (derived from the loaded Motor Calibration Curve floor by [`DriveTuning::with_motor_floor`]); the approach floor stays an input in `IntentParams::DriveDistance { approach_floor }` |
-//! | Fixed design policy — Travel Landing and straight heading | [`MAX_SPEED`], [`RAMP_DOWN_START_REVS`], [`APPROACH_END_SPEED`], [`HANDOFF_MARGIN_REVS`], [`STRAIGHT_PROGRESS_TOLERANCE_REVS`], [`LANDING_TIMEOUT_MS`], [`MIN_PREDICTED_STEP_DELTA_REVS`], [`STOP_ENCODER_MOVEMENT_REVS`], [`MAX_IMU_INTEGRATION_GAP_MS`], [`STRAIGHT_IMU_MAX_CORRECTION`], [`STRAIGHT_IMU_CORRECTION_SCALE`], [`STRAIGHT_IMU_HEADING_FILTER_TAU_MS`], [`STRAIGHT_IMU_CORRECTION_RATE_PER_100MS`], [`STRAIGHT_IMU_DEADBAND_ENTER_DEG`], [`STRAIGHT_IMU_DEADBAND_EXIT_DEG`], [`STRAIGHT_HEADING_TOLERANCE_DEG`], [`STRAIGHT_HEADING_FALLBACK_TOLERANCE_DEG`], [`HEADING_LANDING_TIMEOUT_MS`] |
+//! | Derived from existing calibration inputs | [`STEP_SPEED_START`], [`STEP_SPEED_MIN`], [`STEP_SPEED_MAX`] (derived from the loaded Motor Calibration Curve floor by [`DriveTuning::with_motor_floor`]); the approach floor stays an input in `IntentParams::DriveDistance { approach_floor }` and [`APPROACH_FLOOR_MARGIN`] is added above it |
+//! | Fixed design policy — Travel Landing and straight heading | [`MAX_SPEED`], [`RAMP_DOWN_START_REVS`], [`APPROACH_END_SPEED`], [`APPROACH_FLOOR_MARGIN`], [`HANDOFF_MARGIN_REVS`], [`STRAIGHT_PROGRESS_TOLERANCE_REVS`], [`LANDING_TIMEOUT_MS`], [`MIN_PREDICTED_STEP_DELTA_REVS`], [`STOP_ENCODER_MOVEMENT_REVS`], [`MAX_IMU_INTEGRATION_GAP_MS`], [`STRAIGHT_IMU_MAX_CORRECTION`], [`STRAIGHT_IMU_CORRECTION_SCALE`], [`STRAIGHT_IMU_HEADING_FILTER_TAU_MS`], [`STRAIGHT_IMU_CORRECTION_RATE_PER_100MS`], [`STRAIGHT_IMU_DEADBAND_ENTER_DEG`], [`STRAIGHT_IMU_DEADBAND_EXIT_DEG`], [`STRAIGHT_HEADING_TOLERANCE_DEG`], [`STRAIGHT_HEADING_FALLBACK_TOLERANCE_DEG`], [`HEADING_LANDING_TIMEOUT_MS`] |
 //! | Fixed design policy — encoder detection, body and Fine Correction | [`ENCODER_ANOMALY_WINDOW_MS`], [`STARTUP_GRACE_MS`], [`STALL_TIMEOUT_MS`], [`ENCODER_TIMEOUT_MS`], [`BODY_MOTION_STALE_MS`], [`MAX_ITERATIONS`], [`FINE_EARLY_STOP_STEP_FRACTION`], [`REST_TIMEOUT_MS`], [`REST_POLL_MS`], [`REST_WINDOW_MS`], [`STEP_RESPONSE_KEEP_EFFORT`], [`STEP_RESPONSE_FULL_REDUCTION`], [`STEP_SPEED_RETRY_STEP`], [`STEP_TIMEOUT_MS`], [`STALL_WINDOW_MS`], [`POLL_INTERVAL_MS`], [`RESPONSE_GAIN_ALPHA`], [`MIN_RESPONSE_GAIN`], [`MAX_RESPONSE_GAIN`], [`MIN_PREDICTED_STEP_DELTA_DEG`] |
 //! | Fixed design policy — rotation main phase | [`SPEED_MAX`], [`SPEED_MIN`], [`STATIONARY_SPEED_MIN`], [`STATIONARY_STALL_SPEED`], [`MAIN_STALL_MOVE_DEG`], [`MAIN_STALL_WINDOW_MS`], [`TOLERANCE_DEG`], [`CORRECTION_DEADBAND_DEG`], [`CORRECTION_TIMEOUT_MS`], [`RAMP_DOWN_START_DEG`], [`CORRECTION_MAX_FLIPS`], [`TIMEOUT_MS`], [`IMU_WAIT_TIMEOUT_MS`], [`ROTATION_CONTROL_INTERVAL_MS`], [`SPEED_DIFF_MAX`], [`HANDOFF_MARGIN_DEG`] |
 //! | Fixed design policy — yaw-rate filtering and stop blending | [`RATE_FILTER_TAU_MS`], [`FINE_STEP_RATE_FILTER_TAU_MS`], [`MAX_SAMPLE_GAP_MS`], [`STOP_OBSERVE_ALPHA`] |
@@ -31,8 +31,14 @@
 //! [`STILL_GYRO_DPS`] are calibrated thresholds applied to the per-sample
 //! gravity-referenced residual from [`crate::BodyMotion::from_observation`] and
 //! the raw gyro. Gravity is cancelled per sample from the DMP roll/pitch
-//! attitude, and sensor bias is handled by the DMP Bias Snapshot calibration;
-//! no static accelerometer reference is captured at rest.
+//! attitude, and the signal is the raw (uncorrected) accelerometer and gyro: the
+//! DMP Bias Snapshot's bias words only correct the DMP's own calibrated outputs
+//! and its fusion, so static sensor offsets and any remaining attitude error are
+//! absorbed into these calibrated thresholds, which the Drive Tuning Calibration
+//! measures on the same raw signal. The calibration covers the quiet static
+//! rest lower bound with measured post-motion Braked Rest windows, so the stored
+//! thresholds reflect a real stop; no default floor is applied and no static
+//! accelerometer reference is captured at rest.
 //!
 //! True physics and hardware-geometry constants do not belong here: standard
 //! gravity stays with the logged-only accelerometer displacement in the Travel
@@ -207,6 +213,24 @@ pub const RAMP_DOWN_START_REVS: f32 = 0.75;
 /// speed; it is low enough to shrink the stop distance and its
 /// surface-dependent spread.
 pub const APPROACH_END_SPEED: u8 = 15;
+
+/// Stall-safe margin held above the loaded Calibration Floor during the approach
+/// (whole percent).
+///
+/// Provenance: capture-diagnosed from the 2027-01-01 Drive Tuning hardware
+/// capture, where the gen-3 verification drive's approach held a track at the
+/// loaded 30 % Calibration Floor and that track stopped counting while the
+/// other kept moving for more than the 200 ms anomaly window (yaw error grew to
+/// −1.9° and the drive faulted `EncoderAnomaly`). The
+/// Calibration Floor is the highest **Breakaway** across the four Motor
+/// Calibration Test Legs, so a rolling track held exactly at it has no stall
+/// margin. Five percentage points matches the Correction Step ladder's derived
+/// start offset (`floor + 5` in [`DriveTuning::with_motor_floor`]) and stays
+/// inside one 10 % Power Step. It is added only when the requested base speed is
+/// at or above the floor (a sub-floor drive keeps the 15 % low rolling approach)
+/// and is capped at the current requested base/command speed so the approach
+/// never lifts a drive above what it asked for.
+pub const APPROACH_FLOOR_MARGIN: u8 = 5;
 
 /// Margin by which the Undershoot Handoff leaves the robot short of the target
 /// (sprocket revolutions).
@@ -438,8 +462,11 @@ pub const BODY_MOTION_STALE_MS: u64 = 500;
 /// (g).
 ///
 /// Applied to the per-sample attitude-compensated residual from
-/// [`crate::BodyMotion::from_observation`]; sensor bias is owned by the DMP
-/// Bias Snapshot calibration.
+/// [`crate::BodyMotion::from_observation`], computed from the raw (uncorrected)
+/// accelerometer and gyro: the DMP Bias Snapshot's bias words do not reach this
+/// path, so static sensor offsets and any remaining attitude error are absorbed
+/// into this calibrated threshold, which the Drive Tuning Calibration measures
+/// on the same raw signal.
 ///
 /// Provenance: provisional; set from the floor captures, not guessed in
 /// advance.

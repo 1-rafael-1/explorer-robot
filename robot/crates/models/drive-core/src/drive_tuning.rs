@@ -13,13 +13,25 @@
 //!
 //! # Commissioning sequence (pure derivation)
 //!
-//! 1. **Static rest capture** — [`RestCaptureSample`]s of the gravity-referenced
+//! 1. **Rest capture** — [`RestCaptureSample`]s of the gravity-referenced
 //!    accelerometer residual, gyro rate and DMP yaw produce
 //!    [`StillTuning`] (`still_accel_residual_g`, `still_gyro_dps` and
-//!    `rest_delta_deg`). The still thresholds sit a multiple of the robust MAD
-//!    above the median noise with headroom and are clamped to their plausibility
-//!    bands; `rest_delta_deg` is a multiple of the robust yaw jitter above the
-//!    median and is likewise clamped.
+//!    `rest_delta_deg`). The quiet motors-off static capture is the lower bound:
+//!    the procedure also samples the real post-brake body motion from the
+//!    landing-like **forward stop burst** (rolling straight at the Travel
+//!    Landing's approach end speed and braking, which is the stop a drive's
+//!    Braked Rest check faces) and, as supplementary input, from the moderate
+//!    brake and step bursts over the drive's Braked Rest timeout (the higher-speed
+//!    heading bursts are excluded because their settle is not comparable to a
+//!    landing stop) and derives the post-motion threshold from the median of the
+//!    per-window settled peaks ([`derive_post_motion_still_tuning`], with the
+//!    landing stop as the primary single-window input through
+//!    [`derive_landing_stop_still_tuning`]). [`derive_combined_still_tuning`]
+//!    takes the per-field covering maximum of the static and post-motion
+//!    derivations. The robust formula sits a multiple of the MAD above the median
+//!    noise with headroom and `rest_delta_deg` is a multiple of the robust yaw
+//!    jitter; all values are clamped to their plausibility bands (except a
+//!    motion-dominated settled window, which is rejected).
 //! 2. **Brake/stop response** — [`BrakeStopSample`]s (brake-time yaw rate, rest
 //!    delta and the computed stop time) produce [`StopTuning`]: the median stop
 //!    time is the default, the minimum/maximum are fixed ratios of it within
@@ -33,13 +45,20 @@
 //!    [`DriveTuning::with_motor_floor`] (floor + 5 / floor - 5 / floor + 30).
 //! 4. **Heading plant burst** — [`HeadingPlantSample`]s (differential command
 //!    units and measured rolling yaw rate in degrees per second) identify the
-//!    plant gain `k = |yaw rate| / |differential command|` and derive
-//!    [`HeadingGainTuning`] (`straight_imu_kp`, `straight_imu_ki`,
-//!    `straight_imu_kd`) from fixed loop-shaping targets, clamped to
-//!    conservative bands. [`verify_heading_gains`] is the closed-loop
-//!    verification predicate for the procedure: the predicted damping ratio and
-//!    natural frequency of the identified plant under the derived gains must
-//!    sit inside the conservative bounds.
+//!    plant gain and the implied standing yaw-rate bias with
+//!    [`identify_heading_plant`], and derive [`HeadingGainTuning`]
+//!    (`straight_imu_kp`, `straight_imu_ki`, `straight_imu_kd`) from fixed
+//!    loop-shaping targets, clamped to conservative bands. The procedure drives
+//!    the bursts at the operating speed (both tracks well above the breakaway
+//!    knee) with opposite differentials. With both command signs the plant is
+//!    the slope of the signed responses, `|r+ − r−| / |d+ − d−|`, and the
+//!    implied bias is `(r+ + r−) / 2`, so a robot with a standing yaw bias is
+//!    identified correctly instead of rejected; a pair whose responses do not
+//!    straddle zero (the bias dominates / one burst did not respond in the
+//!    opposite direction) is rejected. [`verify_heading_gains`] is the
+//!    closed-loop verification predicate for the procedure: the predicted
+//!    damping ratio and natural frequency of the identified plant under the
+//!    derived gains must sit inside the conservative bounds.
 //!
 //! # Stored record
 //!
@@ -76,9 +95,16 @@ use crate::tuning::{
 
 /// Format version this module writes.
 ///
-/// Any other version is rejected rather than guessed at; a later record
-/// section (for example arc tuning) bumps this version and the encoded length.
-pub const DRIVE_TUNING_RECORD_VERSION: u8 = 1;
+/// Version 2 keeps the 70-byte layout and fields unchanged but changes the
+/// meaning and provenance of the stillness thresholds and heading gains: the
+/// thresholds are derived from the static rest lower bound covered by measured
+/// post-motion **Braked Rest** samples, and the heading gains are identified at
+/// the operating speed and validated by a forward-then-reverse verification
+/// drive. A version 1 record was derived from the static-only method, so those
+/// values must not load silently; any other version is rejected rather than
+/// guessed at. A later record section (for example arc tuning) bumps this
+/// version and the encoded length.
+pub const DRIVE_TUNING_RECORD_VERSION: u8 = 2;
 
 /// The fixed encoded length of a [`DriveTuningRecord`], in bytes.
 pub const DRIVE_TUNING_RECORD_ENCODED_LEN: usize = CHECKSUM_OFFSET + CHECKSUM_ENCODED_LEN;
@@ -121,10 +147,29 @@ const STAT_BUFFER_CAPACITY: usize = 64;
 
 // ── Bounded input limits ─────────────────────────────────────────────────────
 
-/// Minimum static-rest capture samples for a robust statistic.
+/// Minimum rest-capture samples for a robust statistic (static or post-motion).
 pub const MIN_REST_CAPTURE_SAMPLES: usize = 4;
 
-/// Maximum static-rest capture samples accepted by [`derive_still_tuning`].
+/// Minimum post-motion settle windows that must contribute settled samples to
+/// [`derive_post_motion_still_tuning`].
+///
+/// The procedure samples two brake-burst and two step-burst windows. Requiring
+/// at least two windows keeps the per-window median meaningful and stops a run
+/// whose windows all lost their settled samples from being accepted silently.
+/// The landing-like forward stop is the primary single-window input and uses
+/// [`MIN_LANDING_STOP_SETTLE_WINDOWS`] instead.
+pub const MIN_POST_MOTION_SETTLE_WINDOWS: usize = 2;
+
+/// Minimum settle windows required by [`derive_landing_stop_still_tuning`].
+///
+/// The procedure measures one landing-like forward stop burst (a short straight
+/// roll at the approach end speed followed by a brake), so one settled window
+/// with at least [`MIN_REST_CAPTURE_SAMPLES`] settled samples is the primary
+/// landing input.
+pub const MIN_LANDING_STOP_SETTLE_WINDOWS: usize = 1;
+
+/// Maximum rest-capture samples accepted by [`derive_still_tuning`] (static or
+/// post-motion).
 pub const MAX_REST_CAPTURE_SAMPLES: usize = STAT_BUFFER_CAPACITY;
 
 /// Maximum brake/stop samples accepted by [`derive_stop_tuning`].
@@ -215,10 +260,75 @@ pub const PLAUSIBLE_MIN_STRAIGHT_IMU_KD: f32 = 0.0;
 pub const PLAUSIBLE_MAX_STRAIGHT_IMU_KD: f32 = 2.0;
 
 /// Smallest plausible heading plant gain (deg/s per speed unit).
+///
+/// Provenance: provisional. The 2027-01-01 reference-surface captures measured
+/// 0.269-1.037 deg/s/unit at the old 40 % base speed; the operating-speed
+/// bursts are expected in the same conservative band.
 pub const MIN_HEADING_PLANT_GAIN: f32 = 0.02;
 
 /// Largest plausible heading plant gain (deg/s per speed unit).
+///
+/// Provenance: provisional; see [`MIN_HEADING_PLANT_GAIN`].
 pub const MAX_HEADING_PLANT_GAIN: f32 = 5.0;
+
+/// Time after the brake command before post-motion samples count as the
+/// settled portion of a burst's window (ms).
+///
+/// Provenance: provisional, derived from the drive's Braked Rest timing and the
+/// 2027-01-01 Drive Tuning hardware captures. The drive accepts a Braked Rest
+/// only after `REST_WINDOW_MS` (150 ms) of continuous still samples inside
+/// `REST_TIMEOUT_MS` (500 ms), so its last possible still window starts at
+/// 350 ms; the second half of the 500 ms window (250-500 ms) covers that
+/// confirmation interval with poll margin while excluding the braking transient
+/// (capture 04's derived stop time was 71.2 ms default and 222.5 ms maximum).
+/// Samples before this time are deceleration/braking motion, not rest, and are
+/// ignored by [`derive_post_motion_still_tuning`].
+pub const POST_MOTION_SETTLE_START_MS: u64 = crate::tuning::REST_TIMEOUT_MS / 2;
+
+/// Latest time after the brake command covered by a post-motion window (ms).
+///
+/// Provenance: matches the drive's `REST_TIMEOUT_MS` (500 ms), the deadline a
+/// real Braked Rest must confirm inside.
+pub const POST_MOTION_SETTLE_WINDOW_MS: u64 = crate::tuning::REST_TIMEOUT_MS;
+
+/// Headroom multiplier applied to the settled-portion peak residual
+/// (dimensionless).
+///
+/// Provenance: provisional, from the 2027-01-01 Drive Tuning hardware captures.
+/// Capture 03 saved quiet-tail thresholds of 0.664 dps gyro and 0.0336 g accel
+/// that never confirmed a real 80 % stop, while capture 04's post-motion
+/// thresholds (0.844 dps, 0.0735 g) confirmed every stop. The drive's rest check
+/// samples the settle residual from the start of its 500 ms timeout, not only
+/// the quiescent tail, so the post-motion threshold covers the measured
+/// settled-portion peak of both accel and gyro with 25 % headroom. That stays
+/// well below motion: capture 04's slow step-burst onset rate was
+/// 0.004-0.008 deg/ms (4-8 dps) and a brake-burst spin rate was about
+/// 12-25 dps.
+pub const POST_MOTION_SETTLE_PEAK_HEADROOM: f32 = 1.25;
+
+/// Largest settled-portion gyro rate a post-motion rest window may show before
+/// it is treated as motion contamination rather than rest (degrees per second).
+///
+/// Provenance: provisional, from the 2027-01-01 Drive Tuning hardware captures.
+/// The accepted moderate-stop (brake and step) settle peaks were at most about
+/// 2.6 dps (the capture-05 applied thresholds of 3.188 and 2.245 dps are those
+/// peaks with headroom); the 80 % heading-burst rocking that used to set the
+/// loose 6.195 dps threshold is excluded by window selection, and the
+/// hand-contaminated window that recorded an 11.75 dps applied threshold had a
+/// settled peak of about 9.4 dps. The step-burst motion-onset rate was
+/// 0.004-0.008 deg/ms (4-8 dps), so a settled peak above 8 dps is motion, not
+/// rest, and rejects the whole window instead of inflating the record.
+pub const POST_MOTION_WINDOW_MAX_SETTLED_GYRO_DPS: f32 = 8.0;
+
+/// Largest settled-portion accelerometer residual a post-motion rest window
+/// may show before it is treated as motion contamination rather than rest (g).
+///
+/// Provenance: provisional, from the 2027-01-01 Drive Tuning hardware captures.
+/// The accepted moderate-stop settle peaks were at most about 0.124 g (the
+/// capture-05 applied thresholds topped out at 0.155 g with headroom); 0.25 g
+/// is about twice that and half the 0.5 g plausibility ceiling, so a settled
+/// peak above it is motion, not rest.
+pub const POST_MOTION_WINDOW_MAX_SETTLED_ACCEL_RESIDUAL_G: f32 = 0.25;
 
 /// Smallest accepted heading burst differential command magnitude (speed units).
 const MIN_HEADING_DIFFERENTIAL_COMMAND: f32 = 0.5;
@@ -271,12 +381,20 @@ const MAX_REST_YAW_SAMPLE_DEG: f32 = 360.0;
 // ── Fixed derivation formula constants (provisional) ─────────────────────────
 
 /// Multiple of robust MAD added above the median for the still thresholds.
+///
+/// Provenance: provisional. The same robust formula is applied to both the
+/// quiet motors-off static rest and the measured post-motion Braked Rest
+/// windows; the combined derivation takes the per-field covering maximum.
 pub const STILL_STAT_MAD_MULTIPLE: f32 = 4.0;
 
 /// Headroom multiplier applied to the still threshold statistic.
+///
+/// Provenance: provisional; see [`STILL_STAT_MAD_MULTIPLE`].
 pub const STILL_HEADROOM_MULTIPLE: f32 = 1.5;
 
 /// Multiple of robust yaw jitter used for the rest yaw delta.
+///
+/// Provenance: provisional; see [`STILL_STAT_MAD_MULTIPLE`].
 pub const REST_DELTA_JITTER_MULTIPLE: f32 = 6.0;
 
 /// Minimum-to-default stop-time ratio.
@@ -430,6 +548,93 @@ impl TuningField {
             Self::HeadingPlantGain => "heading_plant_gain",
         }
     }
+
+    /// The operator-visible reason when this field is not finite.
+    ///
+    /// Kept short enough for the held Result Report footer (`Not saved: ...`
+    /// fits the 48-byte panel row) while naming the offending field.
+    const fn non_finite_reason(self) -> &'static str {
+        match self {
+            Self::StillAccelResidualG => "stillness accel not finite",
+            Self::StillGyroDps => "stillness gyro threshold not finite",
+            Self::RestDeltaDeg => "rest yaw delta not finite",
+            Self::DefaultStopTimeMs => "default stop time not finite",
+            Self::MinStopTimeMs => "min stop time not finite",
+            Self::MaxStopTimeMs => "max stop time not finite",
+            Self::MinStopObserveRateDegPerMs => "stop observe rate not finite",
+            Self::MinStopObserveRateRevsPerMs => "travel stop observe rate not finite",
+            Self::FineStopObserveRateDegPerMs => "fine stop observe rate not finite",
+            Self::MotionOnsetRateDegPerMs => "motion onset rate not finite",
+            Self::MotionOnsetRateRevsPerMs => "travel onset rate not finite",
+            Self::StepSpeedStart => "step start effort not finite",
+            Self::StepSpeedMin => "step min effort not finite",
+            Self::StepSpeedMax => "step max effort not finite",
+            Self::StraightImuKp => "heading KP not finite",
+            Self::StraightImuKi => "heading KI not finite",
+            Self::StraightImuKd => "heading KD not finite",
+            Self::AccelResidualG => "rest accel sample not finite",
+            Self::GyroRateDps => "rest gyro sample not finite",
+            Self::YawDeg => "rest yaw sample not finite",
+            Self::BrakeRateDegPerMs => "brake rate not finite",
+            Self::BrakeRestDeltaDeg => "brake rest delta not finite",
+            Self::BrakeStopTimeMs => "brake stop time not finite",
+            Self::StepEffortPercent => "step effort not finite",
+            Self::StepOnsetDelayMs => "step onset delay not finite",
+            Self::StepOnsetRateDegPerMs => "step onset rate not finite",
+            Self::StepRestDeltaDeg => "step rest delta not finite",
+            Self::HeadingDifferentialCommand => "heading differential not finite",
+            Self::HeadingYawRateDegPerS => "heading yaw rate not finite",
+            Self::HeadingPlantGain => "heading plant gain not finite",
+        }
+    }
+
+    /// The operator-visible reason when a post-motion rest window's settled
+    /// portion was motion-dominated, kept short enough for the held Result
+    /// Report footer.
+    const fn rest_window_motion_reason(self) -> &'static str {
+        match self {
+            Self::StillAccelResidualG => "rest window accel too high",
+            Self::StillGyroDps => "rest window gyro too high",
+            _ => "rest window shows motion",
+        }
+    }
+
+    /// The operator-visible reason when this field is out of its plausibility
+    /// band, kept short enough for the held Result Report footer.
+    const fn out_of_range_reason(self) -> &'static str {
+        match self {
+            Self::StillAccelResidualG => "stillness accel out of range",
+            Self::StillGyroDps => "stillness gyro threshold out of range",
+            Self::RestDeltaDeg => "rest yaw delta out of range",
+            Self::DefaultStopTimeMs => "default stop time out of range",
+            Self::MinStopTimeMs => "min stop time out of range",
+            Self::MaxStopTimeMs => "max stop time out of range",
+            Self::MinStopObserveRateDegPerMs => "stop observe rate out of range",
+            Self::MinStopObserveRateRevsPerMs => "travel stop observe rate out of range",
+            Self::FineStopObserveRateDegPerMs => "fine stop observe rate out of range",
+            Self::MotionOnsetRateDegPerMs => "motion onset rate out of range",
+            Self::MotionOnsetRateRevsPerMs => "travel onset rate out of range",
+            Self::StepSpeedStart => "step start effort out of range",
+            Self::StepSpeedMin => "step min effort out of range",
+            Self::StepSpeedMax => "step max effort out of range",
+            Self::StraightImuKp => "heading KP out of range",
+            Self::StraightImuKi => "heading KI out of range",
+            Self::StraightImuKd => "heading KD out of range",
+            Self::AccelResidualG => "rest accel sample out of range",
+            Self::GyroRateDps => "rest gyro sample out of range",
+            Self::YawDeg => "rest yaw sample out of range",
+            Self::BrakeRateDegPerMs => "brake rate out of range",
+            Self::BrakeRestDeltaDeg => "brake rest delta out of range",
+            Self::BrakeStopTimeMs => "brake stop time out of range",
+            Self::StepEffortPercent => "step effort out of range",
+            Self::StepOnsetDelayMs => "step onset delay out of range",
+            Self::StepOnsetRateDegPerMs => "step onset rate out of range",
+            Self::StepRestDeltaDeg => "step rest delta out of range",
+            Self::HeadingDifferentialCommand => "heading differential out of range",
+            Self::HeadingYawRateDegPerS => "heading yaw rate out of range",
+            Self::HeadingPlantGain => "heading plant gain out of range",
+        }
+    }
 }
 
 /// Why a calibration measurement or derived tuning was rejected.
@@ -459,6 +664,20 @@ pub enum DerivationError {
         /// The offending field.
         field: TuningField,
     },
+    /// Fewer post-motion settle windows had settled samples than the derivation
+    /// needs.
+    InsufficientRestWindows {
+        /// Minimum windows required.
+        required: usize,
+        /// Windows with settled samples supplied.
+        found: usize,
+    },
+    /// A post-motion rest window's settled portion was motion-dominated, not
+    /// rest, so the window is rejected instead of inflating the thresholds.
+    ContaminatedRestWindow {
+        /// The contaminated field (gyro rate or accelerometer residual).
+        field: TuningField,
+    },
     /// Derived stop-time bounds did not satisfy `min <= default <= max`.
     InconsistentStopTimes,
     /// The fine stop-observation gate exceeded the rotation gate.
@@ -476,22 +695,30 @@ pub enum DerivationError {
         /// Predicted closed-loop natural frequency in rad/s.
         natural_freq_rad_per_s: f32,
     },
+    /// The opposite-differential heading plant bursts did not respond in
+    /// opposite directions (their signed rates do not straddle zero, so the
+    /// yaw bias dominates or one burst did not respond).
+    HeadingPlantNotOpposite,
 }
 
 impl DerivationError {
-    /// A short, stable phrase naming the rejection reason.
+    /// A short, stable phrase naming the rejection reason and, for a field
+    /// error, the offending measurement or tuning field.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::InsufficientSamples { .. } => "not enough samples",
             Self::TooManySamples { .. } => "too many samples",
-            Self::NonFinite { .. } => "non-finite calibration value",
-            Self::OutOfRange { .. } => "calibration value out of range",
+            Self::NonFinite { field } => field.non_finite_reason(),
+            Self::OutOfRange { field } => field.out_of_range_reason(),
+            Self::InsufficientRestWindows { .. } => "not enough rest windows",
+            Self::ContaminatedRestWindow { field } => field.rest_window_motion_reason(),
             Self::InconsistentStopTimes => "inconsistent stop-time bounds",
             Self::FineStopGateAboveRotationGate => "fine stop gate above rotation gate",
             Self::InconsistentHeadingGains => "inconsistent heading gains",
             Self::DampingBelowMinimum { .. } => "heading damping below minimum",
             Self::ResponseOutsideBounds { .. } => "heading response outside bounds",
+            Self::HeadingPlantNotOpposite => "heading bursts not opposite",
         }
     }
 }
@@ -614,6 +841,22 @@ pub struct StillTuning {
     pub rest_delta_deg: f32,
 }
 
+impl StillTuning {
+    /// The per-field covering maximum of two stillness derivations.
+    ///
+    /// A threshold must be wide enough for both the quiet static rest and the
+    /// real post-motion Braked Rest, so each field takes the larger of the two
+    /// measured thresholds rather than choosing one whole struct.
+    #[must_use]
+    pub const fn covering(self, other: Self) -> Self {
+        Self {
+            still_accel_residual_g: self.still_accel_residual_g.max(other.still_accel_residual_g),
+            still_gyro_dps: self.still_gyro_dps.max(other.still_gyro_dps),
+            rest_delta_deg: self.rest_delta_deg.max(other.rest_delta_deg),
+        }
+    }
+}
+
 /// One brake/stop response measurement.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BrakeStopSample {
@@ -677,6 +920,35 @@ pub struct HeadingPlantSample {
     /// Measured steady rolling yaw rate at that command (degrees per second,
     /// signed).
     pub yaw_rate_deg_per_s: f32,
+}
+
+/// Identified heading plant gain and the signed yaw-rate bias implied by the
+/// opposite-differential bursts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeadingPlantIdentification {
+    /// Identified plant gain (deg/s per speed unit).
+    pub gain: f32,
+    /// Implied standing yaw-rate bias `(r+ + r−) / 2` (degrees per second).
+    ///
+    /// Zero when only one differential command sign was measured, because no
+    /// opposite-sign pair exists to separate the plant slope from the bias.
+    pub bias_deg_per_s: f32,
+}
+
+/// One body-motion sample captured after a calibration burst's brake command.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PostMotionRestSample {
+    /// Burst window identifier; samples with the same value belong to one
+    /// post-brake window.
+    pub window_id: u8,
+    /// Time elapsed since that burst's brake command, in milliseconds.
+    pub since_brake_ms: u64,
+    /// Gravity-referenced accelerometer residual norm, in g.
+    pub accel_residual_g: f32,
+    /// Raw gyro rate magnitude, in degrees per second.
+    pub gyro_rate_dps: f32,
+    /// DMP yaw relative to the window's first sample, in degrees.
+    pub yaw_deg: f32,
 }
 
 /// Derived conservative straight heading loop gains.
@@ -1051,12 +1323,17 @@ pub const fn resolve_drive_tuning(
 
 // ── Bounded derivation functions ─────────────────────────────────────────────
 
-/// Derive the stillness thresholds and rest yaw delta from static-rest capture
-/// samples.
+/// Derive the stillness thresholds and rest yaw delta from rest-capture samples.
 ///
-/// The accelerometer and gyro thresholds are `(median + 4 × MAD) × 1.5`,
-/// clamped to their plausibility bands; the rest yaw delta is `6 × MAD` of the
-/// yaw samples, clamped to its plausibility band. Values are provisional.
+/// The same robust formula serves both the quiet motors-off static rest and the
+/// post-motion **Braked Rest** windows measured after motion: the accelerometer
+/// and gyro thresholds are `(median + 4 × MAD) × 1.5`, clamped to their
+/// plausibility bands, and the rest yaw delta is `6 × MAD` of the yaw samples,
+/// clamped to its plausibility band. The static capture is only the quiet lower
+/// bound; [`derive_combined_still_tuning`] covers it with the post-motion rest.
+/// Post-motion samples must carry yaw relative to the start of their own rest
+/// window so the yaw statistic measures within-window jitter rather than the
+/// heading changes between windows. Values are provisional.
 ///
 /// # Errors
 ///
@@ -1119,6 +1396,227 @@ pub fn derive_still_tuning(samples: &[RestCaptureSample]) -> Result<StillTuning,
         still_gyro_dps,
         rest_delta_deg,
     })
+}
+
+/// Derive the stillness thresholds and rest yaw delta from the post-brake body
+/// motion sampled after a calibration burst.
+///
+/// Only the settled portion of each window ([`POST_MOTION_SETTLE_START_MS`]
+/// through [`POST_MOTION_SETTLE_WINDOW_MS`] after the brake command) is rest:
+/// the earlier samples are the braking/deceleration transient and are ignored so
+/// they cannot inflate the threshold to something that accepts a moving robot.
+/// The settled samples of all windows are pooled for the robust formula in
+/// [`derive_still_tuning`] (per-window yaw relative to the settled start).
+///
+/// The accel and gyro thresholds additionally cover the **median of the
+/// per-window settled peaks** times [`POST_MOTION_SETTLE_PEAK_HEADROOM`], so the
+/// drive's rest check accepts the settle residual it sees from the start of its
+/// 500 ms timeout, not only the quiescent tail, while one noisier moderate-stop
+/// window cannot dominate the stored thresholds the way a bare per-field maximum
+/// over all bursts did. A window whose settled peak is motion, not rest, is
+/// rejected as contaminated ([`POST_MOTION_WINDOW_MAX_SETTLED_GYRO_DPS`],
+/// [`POST_MOTION_WINDOW_MAX_SETTLED_ACCEL_RESIDUAL_G`]) instead of inflating the
+/// thresholds, and at least [`MIN_POST_MOTION_SETTLE_WINDOWS`] windows must have
+/// settled samples. A derived peak statistic whose headroom-covered value still
+/// exceeds the plausibility ceiling is rejected as before. Values are
+/// provisional.
+///
+/// # Errors
+///
+/// Returns [`DerivationError::InsufficientSamples`] when fewer than
+/// [`MIN_REST_CAPTURE_SAMPLES`] settled samples exist,
+/// [`DerivationError::InsufficientRestWindows`] when fewer than
+/// [`MIN_POST_MOTION_SETTLE_WINDOWS`] windows have settled samples,
+/// [`DerivationError::ContaminatedRestWindow`] when a window's settled peak is
+/// motion rather than rest, the sample-count, non-finite or out-of-range errors
+/// from [`derive_still_tuning`], or an [`DerivationError::OutOfRange`]
+/// still-threshold error when the derived statistic is too large to be a rest
+/// measurement.
+pub fn derive_post_motion_still_tuning(samples: &[PostMotionRestSample]) -> Result<StillTuning, DerivationError> {
+    derive_post_motion_still_tuning_with_min_windows(samples, MIN_POST_MOTION_SETTLE_WINDOWS)
+}
+
+/// Derive the stillness thresholds and rest yaw delta from the landing-like
+/// forward stop burst's post-brake body motion.
+///
+/// The landing-like stop rolls straight at the Travel Landing's approach end
+/// speed and brakes, so its settle is the primary input for the thresholds the
+/// drive's Braked Rest check applies at a landing. It uses the same settled
+/// portion ([`POST_MOTION_SETTLE_START_MS`] through
+/// [`POST_MOTION_SETTLE_WINDOW_MS`]), robust formula, per-window settled-peak
+/// cover with [`POST_MOTION_SETTLE_PEAK_HEADROOM`], per-window
+/// motion-contamination rejection ([`POST_MOTION_WINDOW_MAX_SETTLED_GYRO_DPS`],
+/// [`POST_MOTION_WINDOW_MAX_SETTLED_ACCEL_RESIDUAL_G`]) and plausibility bands
+/// as [`derive_post_motion_still_tuning`], but accepts a single settled window
+/// ([`MIN_LANDING_STOP_SETTLE_WINDOWS`]) because the procedure measures one
+/// landing-like burst.
+///
+/// # Errors
+///
+/// Returns the sample-count, window-count, contaminated-window, non-finite or
+/// out-of-range errors described by [`derive_post_motion_still_tuning`].
+pub fn derive_landing_stop_still_tuning(samples: &[PostMotionRestSample]) -> Result<StillTuning, DerivationError> {
+    derive_post_motion_still_tuning_with_min_windows(samples, MIN_LANDING_STOP_SETTLE_WINDOWS)
+}
+
+/// Shared post-motion derivation with an explicit minimum settled-window count.
+fn derive_post_motion_still_tuning_with_min_windows(
+    samples: &[PostMotionRestSample],
+    min_windows: usize,
+) -> Result<StillTuning, DerivationError> {
+    ensure_sample_count(samples.len(), 1, MAX_REST_CAPTURE_SAMPLES)?;
+    let mut settled = [RestCaptureSample {
+        accel_residual_g: 0.0,
+        gyro_rate_dps: 0.0,
+        yaw_deg: 0.0,
+    }; STAT_BUFFER_CAPACITY];
+    let mut settled_count = 0usize;
+    let mut window_ids = [0_u8; STAT_BUFFER_CAPACITY];
+    let mut window_base_yaw = [0.0_f32; STAT_BUFFER_CAPACITY];
+    let mut window_peak_accel = [0.0_f32; STAT_BUFFER_CAPACITY];
+    let mut window_peak_gyro = [0.0_f32; STAT_BUFFER_CAPACITY];
+    let mut window_count = 0usize;
+    for sample in samples {
+        check_input(
+            TuningField::AccelResidualG,
+            sample.accel_residual_g,
+            0.0,
+            MAX_REST_ACCEL_RESIDUAL_SAMPLE_G,
+        )?;
+        check_input(
+            TuningField::GyroRateDps,
+            sample.gyro_rate_dps,
+            0.0,
+            MAX_REST_GYRO_SAMPLE_DPS,
+        )?;
+        check_input(
+            TuningField::YawDeg,
+            sample.yaw_deg,
+            -MAX_REST_YAW_SAMPLE_DEG,
+            MAX_REST_YAW_SAMPLE_DEG,
+        )?;
+        if !(POST_MOTION_SETTLE_START_MS..=POST_MOTION_SETTLE_WINDOW_MS).contains(&sample.since_brake_ms) {
+            continue;
+        }
+        let base_index = window_ids[..window_count]
+            .iter()
+            .position(|&id| id == sample.window_id)
+            .unwrap_or_else(|| {
+                let index = window_count;
+                window_ids[index] = sample.window_id;
+                window_base_yaw[index] = sample.yaw_deg;
+                window_count += 1;
+                index
+            });
+        settled[settled_count] = RestCaptureSample {
+            accel_residual_g: sample.accel_residual_g,
+            gyro_rate_dps: sample.gyro_rate_dps,
+            yaw_deg: sample.yaw_deg - window_base_yaw[base_index],
+        };
+        settled_count += 1;
+        window_peak_accel[base_index] = window_peak_accel[base_index].max(sample.accel_residual_g);
+        window_peak_gyro[base_index] = window_peak_gyro[base_index].max(sample.gyro_rate_dps);
+    }
+    if settled_count < MIN_REST_CAPTURE_SAMPLES {
+        return Err(DerivationError::InsufficientSamples {
+            required: MIN_REST_CAPTURE_SAMPLES,
+            found: settled_count,
+        });
+    }
+    reject_contaminated_windows(&window_peak_accel[..window_count], &window_peak_gyro[..window_count])?;
+    if window_count < min_windows {
+        return Err(DerivationError::InsufficientRestWindows {
+            required: min_windows,
+            found: window_count,
+        });
+    }
+    let robust = derive_still_tuning(&settled[..settled_count])?;
+    let accel_cover = median_window_peak_cover(&window_peak_accel[..window_count]);
+    let gyro_cover = median_window_peak_cover(&window_peak_gyro[..window_count]);
+    if !accel_cover.is_finite() {
+        return Err(DerivationError::NonFinite {
+            field: TuningField::StillAccelResidualG,
+        });
+    }
+    if accel_cover > PLAUSIBLE_MAX_STILL_ACCEL_RESIDUAL_G {
+        return Err(DerivationError::OutOfRange {
+            field: TuningField::StillAccelResidualG,
+        });
+    }
+    if !gyro_cover.is_finite() {
+        return Err(DerivationError::NonFinite {
+            field: TuningField::StillGyroDps,
+        });
+    }
+    if gyro_cover > PLAUSIBLE_MAX_STILL_GYRO_DPS {
+        return Err(DerivationError::OutOfRange {
+            field: TuningField::StillGyroDps,
+        });
+    }
+    Ok(StillTuning {
+        still_accel_residual_g: robust.still_accel_residual_g.max(accel_cover).clamp(
+            PLAUSIBLE_MIN_STILL_ACCEL_RESIDUAL_G,
+            PLAUSIBLE_MAX_STILL_ACCEL_RESIDUAL_G,
+        ),
+        still_gyro_dps: robust
+            .still_gyro_dps
+            .max(gyro_cover)
+            .clamp(PLAUSIBLE_MIN_STILL_GYRO_DPS, PLAUSIBLE_MAX_STILL_GYRO_DPS),
+        rest_delta_deg: robust.rest_delta_deg,
+    })
+}
+
+/// Reject any post-motion window whose settled peak is motion, not rest.
+///
+/// A window above either documented contamination bound
+/// ([`POST_MOTION_WINDOW_MAX_SETTLED_ACCEL_RESIDUAL_G`],
+/// [`POST_MOTION_WINDOW_MAX_SETTLED_GYRO_DPS`]) fails the derivation with a
+/// [`DerivationError::ContaminatedRestWindow`] naming the field instead of being
+/// averaged into a threshold that would accept a moving robot.
+fn reject_contaminated_windows(window_peak_accel: &[f32], window_peak_gyro: &[f32]) -> Result<(), DerivationError> {
+    for (accel, gyro) in window_peak_accel.iter().zip(window_peak_gyro.iter()) {
+        if *accel > POST_MOTION_WINDOW_MAX_SETTLED_ACCEL_RESIDUAL_G {
+            return Err(DerivationError::ContaminatedRestWindow {
+                field: TuningField::StillAccelResidualG,
+            });
+        }
+        if *gyro > POST_MOTION_WINDOW_MAX_SETTLED_GYRO_DPS {
+            return Err(DerivationError::ContaminatedRestWindow {
+                field: TuningField::StillGyroDps,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Median of the per-window settled peaks times
+/// [`POST_MOTION_SETTLE_PEAK_HEADROOM`].
+fn median_window_peak_cover(window_peaks: &[f32]) -> f32 {
+    let mut buffer = [0.0_f32; STAT_BUFFER_CAPACITY];
+    median(window_peaks, &mut buffer) * POST_MOTION_SETTLE_PEAK_HEADROOM
+}
+
+/// Derive the stillness thresholds and rest yaw delta from the static-rest
+/// capture covered by measured post-motion Braked Rest windows.
+///
+/// The static capture uses [`derive_still_tuning`]'s robust formula and the
+/// moderate-stop post-brake windows use [`derive_post_motion_still_tuning`];
+/// the result is the per-field maximum through [`StillTuning::covering`], so a
+/// quiet static capture never lowers a threshold below what a real stop needs
+/// and a noisy post-motion sample never lowers the static bound. Values are
+/// provisional.
+///
+/// # Errors
+///
+/// Returns the sample-count, non-finite or out-of-range errors from either
+/// derivation.
+pub fn derive_combined_still_tuning(
+    static_samples: &[RestCaptureSample],
+    post_motion_samples: &[PostMotionRestSample],
+) -> Result<StillTuning, DerivationError> {
+    let static_still = derive_still_tuning(static_samples)?;
+    let post_motion_still = derive_post_motion_still_tuning(post_motion_samples)?;
+    Ok(static_still.covering(post_motion_still))
 }
 
 /// Derive the stop-time default/limits and stop-observation gates from
@@ -1265,18 +1763,39 @@ pub fn derive_motion_onset_tuning(samples: &[StepBurstSample]) -> Result<MotionO
     })
 }
 
-/// Identifies the heading plant gain from heading plant burst measurements.
+/// Identifies the heading plant gain and implied yaw bias from heading plant
+/// burst measurements.
 ///
-/// The gain is the median of `|yaw_rate_deg_per_s| / |differential_command|`
-/// across the samples, in deg/s per speed unit.
+/// With both differential command signs present, the signed yaw rates pair as
+/// `plant × differential + bias`, so the plant is the slope between the two
+/// signs' median responses and commands,
+/// `|r+ − r−| / |d+ − d−|` (deg/s per speed unit), and the implied standing
+/// bias is `(r+ + r−) / 2` (deg/s). A standing yaw bias therefore does not
+/// distort the plant or reject a valid pair; only a pair whose median responses
+/// do not straddle zero (the bias dominates or one burst did not respond in the
+/// opposite direction) or whose samples disagree on the response direction is
+/// rejected. With only one command sign present the bias cannot be separated,
+/// so the gain falls back to the median of `|yaw_rate| / |differential|` and
+/// the reported bias is zero. For a symmetric pair the slope equals the mean of
+/// the magnitudes, so accepted-pair gains are unchanged.
 ///
 /// # Errors
 ///
 /// Returns the sample-count, non-finite or out-of-range errors for an empty,
-/// oversized or implausible measurement.
-pub fn derive_heading_plant_gain(samples: &[HeadingPlantSample]) -> Result<f32, DerivationError> {
+/// oversized or implausible measurement, [`DerivationError::OutOfRange`] for a
+/// derived gain outside the plausibility band, or
+/// [`DerivationError::HeadingPlantNotOpposite`] when the responses do not
+/// oppose the commands consistently.
+pub fn identify_heading_plant(samples: &[HeadingPlantSample]) -> Result<HeadingPlantIdentification, DerivationError> {
     ensure_sample_count(samples.len(), 1, MAX_HEADING_PLANT_SAMPLES)?;
     let mut gains = [0.0_f32; STAT_BUFFER_CAPACITY];
+    let mut positive_rates = [0.0_f32; STAT_BUFFER_CAPACITY];
+    let mut negative_rates = [0.0_f32; STAT_BUFFER_CAPACITY];
+    let mut positive_commands = [0.0_f32; STAT_BUFFER_CAPACITY];
+    let mut negative_commands = [0.0_f32; STAT_BUFFER_CAPACITY];
+    let mut positive_count = 0usize;
+    let mut negative_count = 0usize;
+    let mut response_sign: Option<bool> = None;
     for (index, sample) in samples.iter().enumerate() {
         let command = sample.differential_command.abs();
         check_input(
@@ -1292,17 +1811,51 @@ pub fn derive_heading_plant_gain(samples: &[HeadingPlantSample]) -> Result<f32, 
             MIN_HEADING_YAW_RATE_DEG_PER_S,
             MAX_HEADING_YAW_RATE_DEG_PER_S,
         )?;
-        let gain = yaw_rate / command;
+        let direction = sample.yaw_rate_deg_per_s * sample.differential_command > 0.0;
+        match response_sign {
+            Some(expected) if expected != direction => {
+                return Err(DerivationError::HeadingPlantNotOpposite);
+            }
+            Some(_) => {}
+            None => response_sign = Some(direction),
+        }
+        gains[index] = yaw_rate / command;
+        if sample.differential_command > 0.0 {
+            positive_rates[positive_count] = sample.yaw_rate_deg_per_s;
+            positive_commands[positive_count] = sample.differential_command;
+            positive_count += 1;
+        } else {
+            negative_rates[negative_count] = sample.yaw_rate_deg_per_s;
+            negative_commands[negative_count] = sample.differential_command;
+            negative_count += 1;
+        }
+    }
+    let len = samples.len();
+    let mut buffer = [0.0_f32; STAT_BUFFER_CAPACITY];
+    if positive_count > 0 && negative_count > 0 {
+        let positive_rate = median(&positive_rates[..positive_count], &mut buffer);
+        let negative_rate = median(&negative_rates[..negative_count], &mut buffer);
+        if positive_rate * negative_rate >= 0.0 {
+            return Err(DerivationError::HeadingPlantNotOpposite);
+        }
+        let positive_command = median(&positive_commands[..positive_count], &mut buffer);
+        let negative_command = median(&negative_commands[..negative_count], &mut buffer);
+        let command_span = (positive_command - negative_command).abs();
+        if command_span <= 0.0 || !command_span.is_finite() {
+            return Err(DerivationError::HeadingPlantNotOpposite);
+        }
+        let gain = (positive_rate - negative_rate).abs() / command_span;
         check_input(
             TuningField::HeadingPlantGain,
             gain,
             MIN_HEADING_PLANT_GAIN,
             MAX_HEADING_PLANT_GAIN,
         )?;
-        gains[index] = gain;
+        return Ok(HeadingPlantIdentification {
+            gain,
+            bias_deg_per_s: positive_rate.midpoint(negative_rate),
+        });
     }
-    let len = samples.len();
-    let mut buffer = [0.0_f32; STAT_BUFFER_CAPACITY];
     let median_gain = median(&gains[..len], &mut buffer);
     check_input(
         TuningField::HeadingPlantGain,
@@ -1310,7 +1863,24 @@ pub fn derive_heading_plant_gain(samples: &[HeadingPlantSample]) -> Result<f32, 
         MIN_HEADING_PLANT_GAIN,
         MAX_HEADING_PLANT_GAIN,
     )?;
-    Ok(median_gain)
+    Ok(HeadingPlantIdentification {
+        gain: median_gain,
+        bias_deg_per_s: 0.0,
+    })
+}
+
+/// Identifies the heading plant gain from heading plant burst measurements.
+///
+/// Returns [`identify_heading_plant`]'s gain (deg/s per speed unit).
+///
+/// # Errors
+///
+/// Returns the sample-count, non-finite or out-of-range errors for an empty,
+/// oversized or implausible measurement, or
+/// [`DerivationError::HeadingPlantNotOpposite`] when the responses do not
+/// oppose the commands consistently.
+pub fn derive_heading_plant_gain(samples: &[HeadingPlantSample]) -> Result<f32, DerivationError> {
+    Ok(identify_heading_plant(samples)?.gain)
 }
 
 /// Apply the fixed heading loop-shaping formulas to an identified plant gain.

@@ -117,7 +117,7 @@ pub async fn get_latest_body_motion_sample() -> Option<BodyMotionSample> {
 ///
 /// The timestamp is the oldest acquisition time of the three readings, so a
 /// partially updated snapshot cannot look newer than its stalest component.
-fn map_body_motion(readings: &ImuReadings) -> Option<BodyMotionSample> {
+pub fn map_body_motion(readings: &ImuReadings) -> Option<BodyMotionSample> {
     let orientation = readings.orientation?;
     let accel = readings.raw_accel?;
     let gyro = readings.raw_gyro?;

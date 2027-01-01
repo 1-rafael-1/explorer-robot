@@ -5,9 +5,11 @@
 //! Rest** plus a margin. **Braked Rest** is confirmed from the body — the
 //! gravity-referenced accelerometer and quiet gyro of [`BodyMotion`] — never
 //! from encoder silence alone. Gravity is cancelled per sample from the DMP
-//! roll/pitch attitude and sensor bias is owned by the DMP Bias Snapshot
-//! calibration; there is no per-stop static accelerometer reference, and the
-//! calibrated stillness thresholds apply to that per-sample residual.
+//! roll/pitch attitude; the residual is computed from the raw (uncorrected)
+//! accelerometer and gyro, so static sensor offsets and any remaining attitude
+//! error are absorbed into the calibrated stillness thresholds that apply to
+//! that per-sample residual. There is no per-stop static accelerometer
+//! reference.
 //!
 //! The stop is measured from the encoder travel through the brake while the IMU
 //! is the motion and slip truth. A movement-vs-still disagreement between the
@@ -41,9 +43,9 @@ use crate::{
     body_motion::gravity_residual_g,
     correction_step::{CorrectionStepState, Phase, RestConfirmation, RestPurpose, travel_step_speeds},
     tuning::{
-        APPROACH_END_SPEED, DriveTuning, ENCODER_TIMEOUT_MS, HANDOFF_MARGIN_REVS, LANDING_TIMEOUT_MS,
-        MAX_IMU_INTEGRATION_GAP_MS, MAX_SPEED, MIN_PREDICTED_STEP_DELTA_REVS, POLL_INTERVAL_MS, RAMP_DOWN_START_REVS,
-        REST_POLL_MS, REST_WINDOW_MS, STOP_ENCODER_MOVEMENT_REVS,
+        APPROACH_END_SPEED, APPROACH_FLOOR_MARGIN, DriveTuning, ENCODER_TIMEOUT_MS, HANDOFF_MARGIN_REVS,
+        LANDING_TIMEOUT_MS, MAX_IMU_INTEGRATION_GAP_MS, MAX_SPEED, MIN_PREDICTED_STEP_DELTA_REVS, POLL_INTERVAL_MS,
+        RAMP_DOWN_START_REVS, REST_POLL_MS, REST_WINDOW_MS, STOP_ENCODER_MOVEMENT_REVS,
     },
     yaw_rate::PositionRateEstimator,
 };
@@ -53,25 +55,42 @@ const GRAVITY_MPS2: f32 = 9.806_65;
 
 // ── Shared approach helpers ───────────────────────────────────────────────────
 
+/// The approach end speed for a drive requested at `base_speed` with the loaded
+/// calibration floor `approach_floor`.
+///
+/// When the requested base speed is at or above the loaded calibration floor the
+/// end speed is the floor raised by the stall-safe [`APPROACH_FLOOR_MARGIN`]
+/// (and at least the low rolling [`APPROACH_END_SPEED`]), capped at the
+/// requested base speed and [`MAX_SPEED`]. The floor is the highest Breakaway of
+/// the Motor Calibration legs, so holding a rolling track exactly at it gives no
+/// stall margin; the margin keeps the approach above the breakaway knee while
+/// never lifting the drive above what it asked for. A drive requested below the
+/// floor (or with no loaded curve, `approach_floor == 0`) keeps the low rolling
+/// [`APPROACH_END_SPEED`].
+#[must_use]
+pub fn approach_end_speed(base_speed: u8, approach_floor: u8) -> u8 {
+    let rolling = APPROACH_END_SPEED.min(MAX_SPEED);
+    if approach_floor == 0 || base_speed < approach_floor {
+        return rolling;
+    }
+    let floor_end = APPROACH_END_SPEED.max(approach_floor.saturating_add(APPROACH_FLOOR_MARGIN).min(MAX_SPEED));
+    floor_end.min(base_speed).max(rolling)
+}
+
 /// Compute the ramp-down speed for a travel drive approaching its target.
 ///
-/// The ramp end speed is the low rolling approach speed. When the requested
-/// base speed is at or above the loaded calibration floor, the ramp end speed
-/// is raised to that floor (capped at [`MAX_SPEED`]) so the slowest approach
-/// keeps the Motor Calibration Curve and Direction Speed Trim in force. A drive
-/// requested below the floor is not lifted to it: its ramp end speed stays the
-/// low rolling [`APPROACH_END_SPEED`], where the curve and trim are bypassed
+/// The ramp end speed is [`approach_end_speed`]: the low rolling speed, or the
+/// loaded calibration floor raised by the stall-safe margin when the requested
+/// base speed is at or above the floor (capped at the requested base speed). A
+/// drive requested below the floor is not lifted to it: its ramp end speed stays
+/// the low rolling [`APPROACH_END_SPEED`], where the curve and trim are bypassed
 /// anyway.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn approach_speed(base_speed: u8, remaining_revs: f32, approach_floor: u8) -> u8 {
     if remaining_revs <= RAMP_DOWN_START_REVS {
         let factor = (remaining_revs / RAMP_DOWN_START_REVS).clamp(0.0, 1.0);
         let scaled = roundf(f32::from(base_speed) * factor) as u8;
-        let end_speed = if base_speed >= approach_floor {
-            APPROACH_END_SPEED.max(approach_floor).min(MAX_SPEED)
-        } else {
-            APPROACH_END_SPEED.min(MAX_SPEED)
-        };
+        let end_speed = approach_end_speed(base_speed, approach_floor);
         scaled.clamp(end_speed, MAX_SPEED)
     } else {
         base_speed.min(MAX_SPEED)

@@ -125,6 +125,14 @@ fn drive_tuning_result_rows_show_record_values_and_status() {
     let unconfirmed = saved.with_status(SummaryStatus::Unconfirmed("save timed out"));
     assert_eq!(unconfirmed.row(11).as_str(), "Unconfirmed: save timed out");
 
+    // The longest field-specific derivation reason must still fit the held
+    // Result Report footer row.
+    let longest_field_reason = saved.with_status(SummaryStatus::NotSaved("stillness gyro threshold out of range"));
+    assert_eq!(
+        longest_field_reason.row(11).as_str(),
+        "Not saved: stillness gyro threshold out of range"
+    );
+
     let empty = DriveTuningResult::empty();
     assert_eq!(empty.row(0).as_str(), "Run  --");
     assert_eq!(empty.row(1).as_str(), "Motor run  --");
