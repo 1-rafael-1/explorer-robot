@@ -35,6 +35,8 @@
 //!    state mutex is held
 //! 10) `ATTITUDE_CAL_STATE` — independent leaf; never taken while another state
 //!     mutex is held
+//! 11) `MOTOR_ENABLE` — independent lock-free leaf (`AtomicBool`); never taken
+//!     with another state lock
 
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
 use touch_ui::{Procedure, buffer::TextBuf};

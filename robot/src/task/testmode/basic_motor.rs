@@ -182,8 +182,7 @@ async fn basic_motor_test_task(claim: Claim) {
         .build()
         .with_corrected_check(corrected);
     motor_readout::publish_summary(summary).await;
-    motor_driver::send_motor_command(MotorCommand::CoastAll).await;
-    motor_driver::send_motor_command(MotorCommand::SetAllDriversEnable { enabled: false }).await;
+    motor_driver::release_drivers_idle().await;
     claim.complete("Basic motor test complete").await;
 }
 
@@ -200,8 +199,7 @@ async fn abandon(end: SweepEnd, claim: &Claim) -> bool {
             // An operator Stop ends the run with no Result Report, so nothing of
             // this run may linger on the panel.
             motor_readout::clear().await;
-            motor_driver::send_motor_command(MotorCommand::CoastAll).await;
-            motor_driver::send_motor_command(MotorCommand::SetAllDriversEnable { enabled: false }).await;
+            motor_driver::release_drivers_idle().await;
             claim.finish().await;
         }
         SweepEnd::Aborted(reason) => {

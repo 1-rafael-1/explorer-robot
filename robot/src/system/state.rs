@@ -7,7 +7,8 @@
 //! synchronization. Shared enums live here; domain state lives in dedicated
 //! submodules (e.g. `power`, `motion`, `perception`, `calibration`, `activity`,
 //! `link`, `boot`, `imu_test`, `rangefinder`, `rangefinder_test`,
-//! `motor_readout`, `drive_test_readout`, `dmp_cal`, `attitude_cal`).
+//! `motor_enable`, `motor_readout`, `drive_test_readout`, `dmp_cal`,
+//! `attitude_cal`).
 
 use defmt::Format;
 
@@ -20,6 +21,7 @@ pub mod drive_test_readout;
 pub mod imu_test;
 pub mod link;
 pub mod motion;
+pub mod motor_enable;
 pub mod motor_readout;
 pub mod perception;
 pub mod power;

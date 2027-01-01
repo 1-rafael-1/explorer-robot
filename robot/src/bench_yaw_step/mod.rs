@@ -85,10 +85,6 @@ const READY_POLL_MS: u64 = 50;
 /// per second.
 const ROLLING_RATE_MIN_DEG_PER_S: f32 = 1.0;
 
-/// Brief delay after enabling the drivers before the sampler starts, in
-/// milliseconds.
-const DRIVER_ENABLE_DELAY_MS: u64 = 10;
-
 /// Delay around the sampler stop, reset and start, in milliseconds.
 const SAMPLER_DELAY_MS: u64 = 100;
 
@@ -225,8 +221,7 @@ async fn wait_for_imu() -> Result<(), &'static str> {
 
 /// Enable the drivers, clear the encoder counters and start high-rate sampling.
 async fn start_sampling() {
-    motor_driver::send_motor_command(MotorCommand::SetAllDriversEnable { enabled: true }).await;
-    Timer::after(Duration::from_millis(DRIVER_ENABLE_DELAY_MS)).await;
+    motor_driver::wake_drivers().await;
 
     encoders::send_command(EncoderCommand::Stop).await;
     Timer::after(Duration::from_millis(SAMPLER_DELAY_MS)).await;

@@ -198,8 +198,7 @@ const WARMUP_PROBE_STEPS: [(Direction, u8, u64); 4] = [
 /// last. Clearing the drive-side sample after the reset means the first read can
 /// only be a fresh one.
 pub async fn start_encoders() {
-    motor_driver::send_motor_command(MotorCommand::SetAllDriversEnable { enabled: true }).await;
-    Timer::after(Duration::from_millis(10)).await;
+    motor_driver::wake_drivers().await;
 
     encoders::send_command(EncoderCommand::Stop).await;
     Timer::after(Duration::from_millis(100)).await;
@@ -648,7 +647,7 @@ where
 /// which runs outside a Procedure. A Stop is reported as [`SweepEnd::Stopped`]
 /// without braking here — the Procedure's stop path handles the terminal motion.
 pub async fn run_warm_up(claim: Option<&Claim>, progress: SweepProgress) -> SweepEnd {
-    motor_driver::send_motor_command(MotorCommand::SetAllDriversEnable { enabled: true }).await;
+    motor_driver::wake_drivers().await;
 
     let mut step_index = 0usize;
     for direction in DIRECTIONS {

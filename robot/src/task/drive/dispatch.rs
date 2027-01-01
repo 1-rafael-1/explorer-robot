@@ -9,17 +9,21 @@
 //! channels (left track, right track).
 
 use defmt::info;
+use drive_core::standby::{StandbyPlan, standby_plan};
 use embassy_futures::select::{Either, select};
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Instant, Timer};
 use rangefinder::{GateRefusal, gate};
 
 use crate::{
-    system::state::{motion, perception},
+    system::state::{motion, motor_enable, perception},
     task::{
         drive::{
             api::{self, DriveCommandEnvelope},
             brake_coast, differential, distance, rotation,
-            sensors::{control as lifecycle, data::IMU_FEEDBACK_CHANNEL},
+            sensors::{
+                control as lifecycle,
+                data::{IMU_FEEDBACK_CHANNEL, clear_imu_measurements},
+            },
             state::DriveLoop,
             types::{self, CompletionStatus, DriveAction, DriveCommand, DriveCompletion, IntentTeardown},
         },
@@ -170,21 +174,15 @@ impl DriveLoop {
         true
     }
 
-    /// Wake motor drivers from standby if the action is a movement command.
-    async fn wake_from_standby(&mut self, action: &DriveAction) {
-        if !self.standby_enabled {
-            return;
-        }
-        match action {
-            DriveAction::Differential { .. }
-            | DriveAction::RotateExact { .. }
-            | DriveAction::DriveDistance { .. }
-            | DriveAction::DriveContinuous { .. } => {
-                motor_driver::send_motor_command(MotorCommand::SetAllDriversEnable { enabled: true }).await;
-                self.standby_enabled = false;
-                Timer::after(Duration::from_millis(100)).await;
-            }
-            _ => {}
+    /// Wake the motor drivers when a movement action needs them.
+    ///
+    /// The motor driver task publishes the applied enable state; this acts on
+    /// that state instead of a private cache and waits only when the drivers were
+    /// actually in standby, so a calibration toggling them cannot desynchronise
+    /// the drive loop.
+    async fn wake_from_standby(&self, action: &DriveAction) {
+        if action_requires_motion(action) {
+            motor_driver::wake_drivers().await;
         }
     }
 
@@ -260,17 +258,20 @@ impl DriveLoop {
     }
 
     /// Handle a `Standby` command.
-    async fn handle_standby(&mut self) {
+    ///
+    /// Reads the motor driver's published enable state: when the drivers are
+    /// enabled (including having been enabled by a calibration), brake, coast and
+    /// disable them; when they are already in standby nothing is sent.
+    async fn handle_standby(&self) {
         crate::task::sensors::rangefinder::disable().await;
         lifecycle::stop_encoder_sampling().await;
 
-        if !self.standby_enabled {
+        if matches!(standby_plan(motor_enable::get()), StandbyPlan::BrakeCoastDisable) {
             motor_driver::send_motor_command(MotorCommand::BrakeAll).await;
             Timer::after(Duration::from_millis(100)).await;
             motor_driver::send_motor_command(MotorCommand::CoastAll).await;
             Timer::after(Duration::from_millis(100)).await;
-            motor_driver::send_motor_command(MotorCommand::SetAllDriversEnable { enabled: false }).await;
-            self.standby_enabled = true;
+            motor_driver::disable_drivers_if_enabled().await;
             motion::set_track_speeds(0, 0).await;
         }
     }
@@ -373,10 +374,18 @@ pub(super) async fn execute_intent_teardown(teardown: IntentTeardown) {
     }
 }
 
-/// Stop the distance intent's encoder sampling and IMU stream.
+/// Stop the distance intent's encoder sampling and IMU stream, bounded-waiting
+/// for the IMU task to acknowledge the stop.
 async fn stop_distance_sensors() {
     lifecycle::stop_encoder_sampling().await;
     lifecycle::stop_distance_imu(&types::DriveDistanceKind::Straight { distance_cm: 0.0 });
+    let deadline = Instant::now() + Duration::from_millis(IMU_STOP_ACK_TIMEOUT_MS);
+    while crate::task::sensors::imu::IMU_READY.load(core::sync::atomic::Ordering::Relaxed) {
+        if Instant::now() >= deadline {
+            break;
+        }
+        Timer::after(Duration::from_millis(5)).await;
+    }
 }
 
 /// Send the completion for a failed pre-flight.
@@ -428,18 +437,30 @@ fn preflight_gate() -> Result<(), GateRefusal> {
 /// DMP filter settling wait after a fresh IMU start, in milliseconds.
 const DMP_SETTLING_MS: u64 = 150;
 
+/// Bounded wait for the IMU task to acknowledge a distance-drive teardown stop,
+/// in milliseconds.
+///
+/// The teardown stops the IMU stream so the next drive command takes the normal
+/// fresh-start path. Waiting for `IMU_READY` to clear (the IMU task acknowledges
+/// within its 4 ms poll) removes the race where a following queued leg's
+/// pre-flight still sees `IMU_READY` true and skips its start/settling wait.
+const IMU_STOP_ACK_TIMEOUT_MS: u64 = 200;
+
 /// Ensure the IMU is streaming settled data.
 ///
 /// On first call (and after every IMU stop): starts the IMU with default fusion
 /// mode, waits for the first DMP FIFO sample (1 s timeout), waits 150 ms for DMP
-/// Settling, drains stale samples. Returns `true` if the IMU is ready; `false` on
-/// timeout. If the IMU is already streaming, returns `true` immediately.
+/// Settling, drains stale samples. If the IMU is already streaming, drains any
+/// queued feedback and returns `true` immediately, so no drive can capture a
+/// stale sample as its heading reference regardless of who started the stream.
+/// Returns `true` if the IMU is ready; `false` on timeout.
 async fn ensure_imu_ready() -> bool {
     use embassy_time::{Duration, Instant, Timer};
 
     const IMU_WAIT_TIMEOUT_MS: u64 = 1000;
 
     if crate::task::sensors::imu::IMU_READY.load(core::sync::atomic::Ordering::Relaxed) {
+        clear_imu_measurements();
         return true;
     }
 

@@ -97,6 +97,18 @@
 //! from zero, while a [`TrackPolicy::CORRECTION_STEP`] command clears it and
 //! applies its duty at once.
 //!
+//! # Standby enable state
+//!
+//! The motor driver task is the sole owner of the standby pin and the sole
+//! publisher of the shared enable state in [`crate::system::state::motor_enable`].
+//! It publishes [`DriverEnable::Enabled`](drive_core::standby::DriverEnable::Enabled)
+//! after enabling the pin at boot and publishes the applied state after every
+//! `SetAllDriversEnable` command. Every other path reads that published state
+//! through [`wake_drivers`], [`wake_drivers_if_standby`],
+//! [`disable_drivers_if_enabled`] and [`release_drivers_idle`] instead of keeping
+//! a private copy, so a hands-on calibration toggling the drivers cannot leave
+//! the drive loop or another procedure believing the opposite.
+//!
 //! # Hardware write order
 //!
 //! `write_track` chooses the pin/PWM order from the new electrical state. A new
@@ -133,6 +145,7 @@
 //! ```
 
 use defmt::{Format, debug, info, warn};
+use drive_core::standby::{DriverEnable, StandbyPlan, WakePlan, standby_plan, wake_plan};
 use embassy_futures::select::{Either, select};
 use embassy_rp::{
     gpio::{Level, Output},
@@ -144,7 +157,7 @@ use motor_cal::{Curve, DirectionSpeedTrim, Track as CurveTrack, resolve_track_sp
 use motor_inrush_guard::TrackOutput;
 use motor_output_stage::{DirectionState, MotorOutputStage, StopKind, Track as OutputTrack, electrical_output};
 
-use crate::system::state::{calibration, motion, power};
+use crate::system::state::{calibration, motion, motor_enable, power};
 
 /// Target motor voltage (we compensate battery voltage down to this).
 pub const TARGET_MOTOR_VOLTAGE: f32 = 6.0;
@@ -172,6 +185,53 @@ static MOTOR_COMMAND_CHANNEL: Channel<CriticalSectionRawMutex, MotorCommand, COM
 /// Send a motor command to the driver task.
 pub async fn send_motor_command(command: MotorCommand) {
     MOTOR_COMMAND_CHANNEL.sender().send(command).await;
+}
+
+/// Delay after enabling the motor drivers from standby before the first motor
+/// command, in milliseconds.
+pub const DRIVER_WAKE_MS: u64 = 100;
+
+/// Enable the motor drivers when the published state is standby.
+///
+/// Returns `true` when an enable command was sent and the wake delay applies;
+/// `false` when the motor driver task already reports the drivers enabled.
+pub async fn wake_drivers_if_standby() -> bool {
+    match wake_plan(motor_enable::get()) {
+        WakePlan::AlreadyEnabled => false,
+        WakePlan::EnableAndWait => {
+            send_motor_command(MotorCommand::SetAllDriversEnable { enabled: true }).await;
+            true
+        }
+    }
+}
+
+/// Enable the motor drivers from standby and wait the wake delay only when a
+/// wake was actually needed.
+pub async fn wake_drivers() {
+    if wake_drivers_if_standby().await {
+        Timer::after(Duration::from_millis(DRIVER_WAKE_MS)).await;
+    }
+}
+
+/// Disable the motor drivers when the published state is enabled.
+///
+/// Returns `true` when a disable command was sent; callers stop or coast the
+/// tracks first, and this only changes the standby pin through the motor driver
+/// task.
+pub async fn disable_drivers_if_enabled() -> bool {
+    match standby_plan(motor_enable::get()) {
+        StandbyPlan::AlreadyStandby => false,
+        StandbyPlan::BrakeCoastDisable => {
+            send_motor_command(MotorCommand::SetAllDriversEnable { enabled: false }).await;
+            true
+        }
+    }
+}
+
+/// Coast both tracks and disable the motor drivers when they are enabled.
+pub async fn release_drivers_idle() {
+    send_motor_command(MotorCommand::CoastAll).await;
+    disable_drivers_if_enabled().await;
 }
 
 async fn receive_motor_command() -> MotorCommand {
@@ -582,6 +642,7 @@ async fn process_command(
             } else {
                 standby.set_low();
             }
+            motor_enable::publish(DriverEnable::from_enabled(enabled));
         }
     }
 }
@@ -661,8 +722,10 @@ pub async fn motor_driver(
         initial_voltage, applied_compensation
     );
 
-    // Enable driver
+    // Enable driver and publish the applied state so every command path sees
+    // the boot state.
     standby.set_high();
+    motor_enable::publish(DriverEnable::BOOT_ENABLED);
     info!("Motor driver enabled");
 
     // Track whether motors are currently active (any motor speed != 0)

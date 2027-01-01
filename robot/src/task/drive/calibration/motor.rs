@@ -271,8 +271,7 @@ async fn wait_for_rail(claim: &Claim) -> RailCheck {
 /// Stop the sampler, coast both tracks and put the drivers in standby.
 async fn release_idle() {
     motor_sweep::stop_encoders().await;
-    motor_driver::send_motor_command(MotorCommand::CoastAll).await;
-    motor_driver::send_motor_command(MotorCommand::SetAllDriversEnable { enabled: false }).await;
+    motor_driver::release_drivers_idle().await;
 }
 
 /// End a stopped run: no Result Report and nothing of this run left on the panel.

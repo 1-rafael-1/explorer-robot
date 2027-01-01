@@ -18,6 +18,7 @@
 //! 5) `ACTIVITY_STATE` (use accessor functions, see `activity` module)
 //! 6) `IMU_TEST_STATE` — independent leaf; never taken while another state mutex is held
 //! 7) `RANGEFINDER_STATE` / `RANGEFINDER_TEST_STATE` — independent leaves; never taken while another state mutex is held
+//! 8) `MOTOR_ENABLE` — independent lock-free leaf (`AtomicBool`); never taken with another state lock
 
 use core::sync::atomic::{AtomicBool, Ordering};
 

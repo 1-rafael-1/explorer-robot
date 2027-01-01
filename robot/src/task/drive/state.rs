@@ -26,8 +26,10 @@
 //!
 //! - [`ActiveIntent`]: the currently executing drive intent, together with its
 //!   completion flag, teardown descriptor, and runtime state.
-//! - [`DriveLoop`]: top-level state struct — holds `standby_enabled` and the
-//!   active intent (if any).
+//! - [`DriveLoop`]: top-level state struct — holds the active intent (if any).
+//!   Motor-driver standby state is not cached here; the motor driver task
+//!   publishes it in `system::state::motor_enable` and the dispatch reads that
+//!   single authoritative state.
 
 use drive_core::Intent;
 use embassy_time::Instant;
@@ -78,20 +80,20 @@ pub(super) enum ActiveIntent {
 }
 
 /// Top-level state for the drive task's main control loop.
+///
+/// The motor drivers' enable state is not cached here: the motor driver task is
+/// the only owner of the standby pin and publishes its applied state in
+/// `system::state::motor_enable`, which the dispatch reads for every wake and
+/// Standby decision.
 pub(super) struct DriveLoop {
-    /// Whether the motor drivers are currently in low-power standby mode.
-    pub(super) standby_enabled: bool,
     /// The intent currently being executed, if any.
     pub(super) active_intent: Option<ActiveIntent>,
 }
 
 impl DriveLoop {
-    /// Create a new `DriveLoop` with standby enabled and no active intent.
+    /// Create a new `DriveLoop` with no active intent.
     pub(super) const fn new() -> Self {
-        Self {
-            standby_enabled: true,
-            active_intent: None,
-        }
+        Self { active_intent: None }
     }
 }
 
