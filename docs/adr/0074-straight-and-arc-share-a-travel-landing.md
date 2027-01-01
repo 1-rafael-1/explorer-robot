@@ -10,7 +10,8 @@ approach, **Undershoot Handoff**, IMU-confirmed **Braked Rest**, a stop measured
 and cross-checked by IMU body motion, then travel **Correction Steps**. The final heading of an arc
 stays a separate shared **Fine Correction** extracted from Rotate Exact.
 
-**Status:** accepted; amended 2027-01-01 (straight rest heading landing).
+**Status:** accepted; amended 2027-01-01 (straight rest heading landing); amended 2027-01-01
+(straight in-flight heading loop quieted).
 
 **Considered Options**
 
@@ -108,3 +109,16 @@ encoder behaviour and completes at Braked Rest. The **Travel Landing** itself re
 heading-agnostic and shared, and the in-flight straight heading loop and the parked straight-wobble
 scope stay unchanged. The overall heading-landing deadline fails with `HeadingTimeout`; existing
 fault labels are unchanged and there is no wire, Bridge or Remote change.
+
+---
+
+**Amendment (2027-01-01, straight in-flight heading loop quieted).** The straight **target-drive**
+in-flight heading correction now acts on a low-pass filtered heading error, rate-limits changes
+in the commanded correction and uses a small hysteresis deadband, while keeping the
+proportional law, the existing speed-scaled clamp and the captured heading reference. The first
+untethered **Straight Drive** captures showed the P-only loop acting on raw, noisy 112 Hz DMP yaw
+samples and commanding a sustained/dithering left/right differential that scrubbed the tracks
+and biased straight and reverse travel. The trace keeps the raw heading error and yaw; only the
+control correction is filtered. **Continuous drive** keeps its unchanged raw proportional
+heading law. The **Travel Landing**, the **approach floor** clamp and the straight rest
+heading landing are unchanged, and there is no wire, Bridge or Remote change.

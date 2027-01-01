@@ -125,8 +125,9 @@ fn a_continuous_drive_holds_the_captured_heading() {
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
 
-    // Five degrees off the captured heading clamp to 8 speed units, exactly as
-    // on a target straight drive.
+    // Continuous drive keeps the raw proportional law: five degrees off the
+    // captured heading clamp to 8 speed units immediately, unlike the quieted
+    // target straight drive.
     assert_eq!(
         step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(15.0, 1_040)),
         IntentAction::SetTracks { left: 68, right: 52 }

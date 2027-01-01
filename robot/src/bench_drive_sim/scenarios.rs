@@ -241,6 +241,26 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: distance_heading_correction,
     },
     Scenario {
+        name: "distance_heading_sustained",
+        run: distance_heading_sustained,
+    },
+    Scenario {
+        name: "distance_heading_quiet_noise",
+        run: distance_heading_quiet_noise,
+    },
+    Scenario {
+        name: "distance_heading_rate_limit",
+        run: distance_heading_rate_limit,
+    },
+    Scenario {
+        name: "distance_heading_deadband_small_offset",
+        run: distance_heading_deadband_small_offset,
+    },
+    Scenario {
+        name: "distance_heading_deadband_release",
+        run: distance_heading_deadband_release,
+    },
+    Scenario {
         name: "distance_heading_approach_floor",
         run: distance_heading_approach_floor,
     },
@@ -2521,10 +2541,165 @@ fn distance_heading_correction() -> Result<(), &'static str> {
         (encoder, Some(sample(now, yaw_deg)))
     })?;
 
+    // The first 40 ms tick is filtered and rate-limited to a 0.8 speed-unit
+    // correction: 61 / 59, not the raw-law 68 / 52.
     expect_actions(
         &run,
-        &[set_tracks(60, 60), wait(1_020), wait(1_040), set_tracks(68, 52)],
+        &[set_tracks(60, 60), wait(1_020), wait(1_040), set_tracks(61, 59)],
     )
+}
+
+/// A sustained heading error still converges through the filter and rate limit
+/// to the 8 speed-unit clamp.
+fn distance_heading_sustained() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(162), |now| {
+        let encoder = match now {
+            1_020 => encoder(500, 500, now),
+            now if now >= 1_040 => {
+                let tick = (now - 1_040) / 20;
+                let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+                encoder(counts, counts, now)
+            }
+            _ => None,
+        };
+        let yaw_deg = if now >= 1_040 { 5.0 } else { 0.0 };
+        (encoder, Some(sample(now, yaw_deg)))
+    })?;
+
+    expect_prefix(
+        &run,
+        &[
+            set_tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(61, 59),
+            wait(1_060),
+        ],
+    )?;
+    if run.last_two[1] != Some(set_tracks(68, 52)) {
+        return Err("sustained heading correction did not converge");
+    }
+    Ok(())
+}
+
+/// Raw yaw noise plus a 0.6° burst does not command differential chatter.
+fn distance_heading_quiet_noise() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(42), |now| {
+        let encoder = match now {
+            1_020 => encoder(500, 500, now),
+            now if now >= 1_040 => {
+                let tick = (now - 1_040) / 20;
+                let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+                encoder(counts, counts, now)
+            }
+            _ => None,
+        };
+        let tick = now.saturating_sub(1_040) / 20;
+        let yaw_deg = if now < 1_040 {
+            0.0
+        } else if (8..13).contains(&tick) {
+            0.6
+        } else if tick % 2 == 0 {
+            0.16
+        } else {
+            -0.16
+        };
+        (encoder, Some(sample(now, yaw_deg)))
+    })?;
+
+    expect_track_commands(&run, &[(60, 60); 21])?;
+    if run.last_two[1] != Some(set_tracks(60, 60)) {
+        return Err("noise commanded a differential");
+    }
+    Ok(())
+}
+
+/// A 5° step moves the correction at the bounded rate instead of jumping to the
+/// clamp.
+fn distance_heading_rate_limit() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(6), |now| {
+        let encoder = match now {
+            1_020 => encoder(500, 500, now),
+            1_040 => encoder(1_000, 1_000, now),
+            1_060 => encoder(1_001, 1_001, now),
+            _ => None,
+        };
+        let yaw_deg = if now >= 1_040 { 5.0 } else { 0.0 };
+        (encoder, Some(sample(now, yaw_deg)))
+    })?;
+
+    expect_actions(
+        &run,
+        &[
+            set_tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(61, 59),
+            wait(1_060),
+            set_tracks(61, 59),
+        ],
+    )
+}
+
+/// A small sustained offset stays inside the deadband and never commands a
+/// differential.
+fn distance_heading_deadband_small_offset() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(22), |now| {
+        let encoder = match now {
+            1_020 => encoder(500, 500, now),
+            now if now >= 1_040 => {
+                let tick = (now - 1_040) / 20;
+                let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+                encoder(counts, counts, now)
+            }
+            _ => None,
+        };
+        let yaw_deg = if now >= 1_040 { 0.15 } else { 0.0 };
+        (encoder, Some(sample(now, yaw_deg)))
+    })?;
+
+    expect_track_commands(&run, &[(60, 60); 11])?;
+    if run.last_two[1] != Some(set_tracks(60, 60)) {
+        return Err("deadband commanded a differential");
+    }
+    Ok(())
+}
+
+/// After a large error activates the correction, a small error releases it.
+fn distance_heading_deadband_release() -> Result<(), &'static str> {
+    let params = straight(100.0, DRIVE_FORWARD, 60)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(222), |now| {
+        let encoder = match now {
+            1_020 => encoder(500, 500, now),
+            now if now >= 1_040 => {
+                let tick = (now - 1_040) / 20;
+                let counts = 1_000 + u16::try_from(tick).unwrap_or(u16::MAX);
+                encoder(counts, counts, now)
+            }
+            _ => None,
+        };
+        let tick = now.saturating_sub(1_040) / 20;
+        let yaw_deg = if now < 1_040 {
+            0.0
+        } else if tick < 30 {
+            5.0
+        } else {
+            0.05
+        };
+        (encoder, Some(sample(now, yaw_deg)))
+    })?;
+
+    if !run.track_commands.contains(&(68, 52)) {
+        return Err("large error did not activate the correction");
+    }
+    if run.last_two[1] != Some(set_tracks(60, 60)) {
+        return Err("small error did not release the correction");
+    }
+    Ok(())
 }
 
 /// Heading correction raises the outer track to hold the loaded Calibration
@@ -2541,9 +2716,11 @@ fn distance_heading_approach_floor() -> Result<(), &'static str> {
         (encoder, Some(sample(now, yaw_deg)))
     })?;
 
+    // The first 40 ms tick gives a rate-limited 0.8 correction: 51 / 49, raised
+    // by the 1-unit floor shortfall to 52 / 50.
     expect_actions(
         &run,
-        &[set_tracks(50, 50), wait(1_020), wait(1_040), set_tracks(62, 50)],
+        &[set_tracks(50, 50), wait(1_020), wait(1_040), set_tracks(52, 50)],
     )
 }
 

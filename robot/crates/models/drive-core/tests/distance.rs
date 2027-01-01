@@ -178,6 +178,20 @@ fn start(intent: &mut Intent, yaw_deg: f32) -> IntentAction {
     first
 }
 
+/// Feed fresh 20 ms encoder and yaw samples from `first_ms` for `ticks` control
+/// ticks with the encoders advancing one count per track per tick so the drive
+/// stays in flight. Returns the last action.
+fn hold_heading(intent: &mut Intent, first_ms: u64, ticks: u32, yaw_deg: f32, counts_before: u16) -> IntentAction {
+    let mut counts = counts_before;
+    let mut action = IntentAction::Finished;
+    for tick in 0..ticks {
+        counts = counts.wrapping_add(1);
+        let now_ms = first_ms + 20 * u64::from(tick);
+        action = step(intent, now_ms, enc(counts, counts, now_ms), yaw(yaw_deg, now_ms));
+    }
+    action
+}
+
 /// Assert two floats are the same worked-example value.
 fn assert_close(actual: f32, expected: f32) {
     assert!((actual - expected).abs() < 1e-3, "expected {expected}, got {actual}");
@@ -1234,9 +1248,10 @@ fn a_reverse_curve_negates_the_expected_yaw() {
 
 #[test]
 fn the_heading_correction_holds_the_calibration_floor_at_base_speed() {
-    // 3° at the 50 % base with a 50 % floor: correction 6 gives 56 / 44. The
-    // slower track is raised to the 50 % floor and the outer track rises by the
-    // same 6-unit shortfall, keeping the 12-unit differential: 62 / 50.
+    // A sustained 3° at the 50 % base with a 50 % floor settles at correction 6
+    // (56 / 44); the slower track is raised to the 50 % floor and the outer track
+    // rises by the same 6-unit shortfall, keeping the 12-unit differential:
+    // 62 / 50. The filter and rate limit only slow the approach to that law.
     let mut intent = Intent::new(straight_with_floor(100.0, FORWARD, 50, 50), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 50, right: 50 });
     assert_eq!(
@@ -1245,15 +1260,15 @@ fn the_heading_correction_holds_the_calibration_floor_at_base_speed() {
     );
 
     assert_eq!(
-        step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(3.0, 1_040)),
+        hold_heading(&mut intent, 1_040, 80, 3.0, 999),
         IntentAction::SetTracks { left: 62, right: 50 }
     );
 }
 
 #[test]
 fn the_heading_correction_holds_the_calibration_floor_above_base_speed() {
-    // 3° at 55 % with a 50 % floor: correction 6 gives 61 / 49; the 1-unit
-    // shortfall raises both to 62 / 50.
+    // A sustained 3° at 55 % with a 50 % floor settles at correction 6 (61 / 49);
+    // the 1-unit shortfall raises both to 62 / 50.
     let mut intent = Intent::new(straight_with_floor(100.0, FORWARD, 55, 50), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 55, right: 55 });
     assert_eq!(
@@ -1262,16 +1277,17 @@ fn the_heading_correction_holds_the_calibration_floor_above_base_speed() {
     );
 
     assert_eq!(
-        step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(3.0, 1_040)),
+        hold_heading(&mut intent, 1_040, 80, 3.0, 999),
         IntentAction::SetTracks { left: 62, right: 50 }
     );
 }
 
 #[test]
 fn the_heading_correction_does_not_lift_a_base_below_the_floor() {
-    // 5° at a 40 % base with a 50 % floor: the correction clamp is 6, giving
-    // 46 / 34. The effective floor is min(40, 50) = 40, so the 6-unit shortfall
-    // raises both to 52 / 40 rather than lifting both to the 50 % floor.
+    // A sustained 5° at a 40 % base with a 50 % floor settles at the 6-unit
+    // clamp, giving 46 / 34. The effective floor is min(40, 50) = 40, so the
+    // 6-unit shortfall raises both to 52 / 40 rather than lifting both to the
+    // 50 % floor.
     let mut intent = Intent::new(straight_with_floor(100.0, FORWARD, 40, 50), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 40, right: 40 });
     assert_eq!(
@@ -1280,14 +1296,14 @@ fn the_heading_correction_does_not_lift_a_base_below_the_floor() {
     );
 
     assert_eq!(
-        step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(5.0, 1_040)),
+        hold_heading(&mut intent, 1_040, 80, 5.0, 999),
         IntentAction::SetTracks { left: 52, right: 40 }
     );
 }
 
 #[test]
 fn the_heading_correction_has_no_floor_without_a_loaded_curve() {
-    // With no curve loaded (floor 0) the 3° correction at 50 % stays 56 / 44.
+    // With no curve loaded (floor 0) a sustained 3° at 50 % settles at 56 / 44.
     let mut intent = Intent::new(straight(100.0, FORWARD, 50), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 50, right: 50 });
     assert_eq!(
@@ -1296,15 +1312,15 @@ fn the_heading_correction_has_no_floor_without_a_loaded_curve() {
     );
 
     assert_eq!(
-        step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(3.0, 1_040)),
+        hold_heading(&mut intent, 1_040, 80, 3.0, 999),
         IntentAction::SetTracks { left: 56, right: 44 }
     );
 }
 
 #[test]
 fn the_heading_correction_holds_the_calibration_floor_in_reverse() {
-    // The reverse mirror: 3° at −50 % gives −44 / −56, raised by the 6-unit
-    // shortfall to −50 / −62 with the same 12-unit differential.
+    // The reverse mirror: a sustained 3° at −50 % settles at −44 / −56, raised by
+    // the 6-unit shortfall to −50 / −62 with the same 12-unit differential.
     let mut intent = Intent::new(straight_with_floor(100.0, REVERSE, 50, 50), START_MS);
     assert_eq!(
         start(&mut intent, 0.0),
@@ -1316,7 +1332,7 @@ fn the_heading_correction_holds_the_calibration_floor_in_reverse() {
     );
 
     assert_eq!(
-        step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(3.0, 1_040)),
+        hold_heading(&mut intent, 1_040, 80, 3.0, 999),
         IntentAction::SetTracks { left: -50, right: -62 }
     );
 }
@@ -1334,16 +1350,18 @@ fn a_straight_drive_holds_the_captured_heading() {
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
 
-    // Five degrees off the captured 10°: clamped to 8 speed units.
+    // A sustained 5° off the captured 10° converges through the filter and rate
+    // limit to the 8 speed-unit clamp: 68 / 52.
     assert_eq!(
-        step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(15.0, 1_040)),
+        hold_heading(&mut intent, 1_040, 80, 15.0, 999),
         IntentAction::SetTracks { left: 68, right: 52 }
     );
 }
 
 #[test]
 fn heading_error_wraps_across_the_seam() {
-    // 179° → −179° is +2° off the reference, not −358°.
+    // 179° → −179° is +2° off the reference, not −358°; a sustained +2°
+    // converges to the 4-unit correction: 64 / 56.
     let mut plus = Intent::new(straight(100.0, FORWARD, 60), START_MS);
     assert_eq!(start(&mut plus, 179.0), IntentAction::SetTracks { left: 60, right: 60 });
     assert_eq!(
@@ -1351,7 +1369,7 @@ fn heading_error_wraps_across_the_seam() {
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
     assert_eq!(
-        step(&mut plus, 1_040, enc(1_000, 1_000, 1_040), yaw(-179.0, 1_040)),
+        hold_heading(&mut plus, 1_040, 80, -179.0, 999),
         IntentAction::SetTracks { left: 64, right: 56 }
     );
 
@@ -1366,14 +1384,14 @@ fn heading_error_wraps_across_the_seam() {
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
     assert_eq!(
-        step(&mut minus, 1_040, enc(1_000, 1_000, 1_040), yaw(179.0, 1_040)),
+        hold_heading(&mut minus, 1_040, 80, 179.0, 999),
         IntentAction::SetTracks { left: 56, right: 64 }
     );
 }
 
 #[test]
 fn the_heading_correction_clamps_with_the_current_speed() {
-    // 5° at 60 %: 2 × 5 = 10 clamped to min(60 × 0.15, 8) = 8 → 68 / 52.
+    // A sustained 5° at 60 % settles at min(2 × 5, min(60 × 0.15, 8)) = 8 → 68 / 52.
     let mut fast = Intent::new(straight(100.0, FORWARD, 60), START_MS);
     assert_eq!(start(&mut fast, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
     assert_eq!(
@@ -1381,11 +1399,11 @@ fn the_heading_correction_clamps_with_the_current_speed() {
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
     assert_eq!(
-        step(&mut fast, 1_040, enc(1_000, 1_000, 1_040), yaw(5.0, 1_040)),
+        hold_heading(&mut fast, 1_040, 80, 5.0, 999),
         IntentAction::SetTracks { left: 68, right: 52 }
     );
 
-    // 5° at 40 %: the clamp scales down to 6 → 46 / 34.
+    // A sustained 5° at 40 %: the clamp scales down to 6 → 46 / 34.
     let mut slow = Intent::new(straight(100.0, FORWARD, 40), START_MS);
     assert_eq!(start(&mut slow, 0.0), IntentAction::SetTracks { left: 40, right: 40 });
     assert_eq!(
@@ -1393,11 +1411,11 @@ fn the_heading_correction_clamps_with_the_current_speed() {
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
     assert_eq!(
-        step(&mut slow, 1_040, enc(1_000, 1_000, 1_040), yaw(5.0, 1_040)),
+        hold_heading(&mut slow, 1_040, 80, 5.0, 999),
         IntentAction::SetTracks { left: 46, right: 34 }
     );
 
-    // 5° at 90 %: the clamp is the absolute maximum of 8 → 98 / 82.
+    // A sustained 5° at 90 %: the clamp is the absolute maximum of 8 → 98 / 82.
     let mut full = Intent::new(straight(100.0, FORWARD, 90), START_MS);
     assert_eq!(start(&mut full, 0.0), IntentAction::SetTracks { left: 90, right: 90 });
     assert_eq!(
@@ -1405,7 +1423,7 @@ fn the_heading_correction_clamps_with_the_current_speed() {
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
     assert_eq!(
-        step(&mut full, 1_040, enc(1_000, 1_000, 1_040), yaw(5.0, 1_040)),
+        hold_heading(&mut full, 1_040, 80, 5.0, 999),
         IntentAction::SetTracks { left: 98, right: 82 }
     );
 }
@@ -1422,11 +1440,102 @@ fn a_reverse_straight_drive_keeps_the_heading_sign() {
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
 
-    // The same +5° error as the forward case, added to the negative base:
-    // round(−60 + 8) = −52 and round(−60 − 8) = −68.
+    // The same sustained +5° error as the forward case, added to the negative
+    // base: round(−60 + 8) = −52 and round(−60 − 8) = −68.
+    assert_eq!(
+        hold_heading(&mut intent, 1_040, 80, 5.0, 999),
+        IntentAction::SetTracks { left: -52, right: -68 }
+    );
+}
+
+#[test]
+fn noisy_yaw_does_not_command_differential_chatter() {
+    // Raw DMP yaw noise of ±0.16° per sample plus a 0.6° burst over 100 ms stays
+    // inside the low-pass and deadband, so the tracks stay equal.
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    let mut counts = 999_u16;
+    for tick in 0..60_u32 {
+        counts = counts.wrapping_add(1);
+        let now_ms = 1_040 + 20 * u64::from(tick);
+        let yaw_deg = if (20..25).contains(&tick) {
+            0.6
+        } else if tick % 2 == 0 {
+            0.16
+        } else {
+            -0.16
+        };
+        assert_eq!(
+            step(&mut intent, now_ms, enc(counts, counts, now_ms), yaw(yaw_deg, now_ms)),
+            IntentAction::SetTracks { left: 60, right: 60 }
+        );
+    }
+}
+
+#[test]
+fn the_heading_correction_rate_limits_its_change() {
+    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    // A 5° step does not jump straight to the 8-unit clamp: the first two 20 ms
+    // ticks move the correction by at most 0.8 and then 0.4 speed units, so both
+    // show only a 1-unit differential instead of 68 / 52.
     assert_eq!(
         step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(5.0, 1_040)),
-        IntentAction::SetTracks { left: -52, right: -68 }
+        IntentAction::SetTracks { left: 61, right: 59 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_060, enc(1_001, 1_001, 1_060), yaw(5.0, 1_060)),
+        IntentAction::SetTracks { left: 61, right: 59 }
+    );
+
+    // Holding the same sustained error still converges to the full clamp.
+    assert_eq!(
+        hold_heading(&mut intent, 1_080, 28, 5.0, 1_001),
+        IntentAction::SetTracks { left: 68, right: 52 }
+    );
+}
+
+#[test]
+fn the_straight_heading_deadband_ignores_small_offsets_and_clears_small_errors() {
+    // A sustained 0.15° offset stays below the 0.2° deadband entry threshold, so
+    // it never commands a differential (the active-band output would also be
+    // sub-unit and quantised away).
+    let mut small = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    assert_eq!(start(&mut small, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut small, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    assert_eq!(
+        hold_heading(&mut small, 1_040, 80, 0.15, 999),
+        IntentAction::SetTracks { left: 60, right: 60 }
+    );
+
+    // A large sustained error activates the correction, then a small error below
+    // the 0.1° exit threshold releases it back to neutral.
+    let mut large = Intent::new(straight(100.0, FORWARD, 60), START_MS);
+    assert_eq!(start(&mut large, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
+    assert_eq!(
+        step(&mut large, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+    assert_eq!(
+        hold_heading(&mut large, 1_040, 30, 5.0, 999),
+        IntentAction::SetTracks { left: 68, right: 52 }
+    );
+    assert_eq!(
+        hold_heading(&mut large, 1_640, 80, 0.05, 1_029),
+        IntentAction::SetTracks { left: 60, right: 60 }
     );
 }
 

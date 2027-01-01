@@ -245,7 +245,9 @@ fn a_distance_trace_carries_progress_heading_and_command() {
     ));
 
     // 100 counts is 0.5260 revolutions per track; the 15° sample is 5° off the
-    // 10° reference, clamped to an 8 speed-unit correction: 68 / 52.
+    // 10° reference. The quieted straight law filters the error and rate-limits
+    // the correction, so this first 40 ms tick moves at most 0.8 speed units:
+    // 61 / 59, while the trace still reports the raw 5.0° heading error.
     let progress = intent.step(&distance_observation(
         1_040,
         Some(EncoderSample {
@@ -258,7 +260,7 @@ fn a_distance_trace_carries_progress_heading_and_command() {
             timestamp_ms: 1_040,
         }),
     ));
-    assert_eq!(progress.action, IntentAction::SetTracks { left: 68, right: 52 });
+    assert_eq!(progress.action, IntentAction::SetTracks { left: 61, right: 59 });
     let progress_trace = trace_of(progress);
     assert_eq!(progress_trace.yaw_deg, Some(15.0));
     assert_eq!(progress_trace.target_yaw_deg, Some(10.0));
@@ -266,8 +268,8 @@ fn a_distance_trace_carries_progress_heading_and_command() {
     assert_close(progress_trace.achieved_left_revs, 0.5260);
     assert_close(progress_trace.achieved_right_revs, 0.5260);
     assert_eq!(progress_trace.heading_error_deg, Some(5.0));
-    assert_eq!(progress_trace.left, Some(68));
-    assert_eq!(progress_trace.right, Some(52));
+    assert_eq!(progress_trace.left, Some(61));
+    assert_eq!(progress_trace.right, Some(59));
     assert_eq!(progress_trace.deadline_ms, None);
 
     let wait_after = trace_of(intent.step(&distance_observation(

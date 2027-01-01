@@ -32,13 +32,16 @@
 //!
 //! Straight drives capture a heading reference on the first yaw sample and hold
 //! it with a proportional heading correction, clamped by the current ramp speed.
-//! Without a fresh yaw sample the drive keeps running open-loop on the encoders;
-//! there is no IMU-loss fault. The in-flight heading loop is unchanged by the
-//! landing: the drive ramps down, hands off short, brakes and lands its travel
-//! through the Travel Landing's Braked Rest, stop measurement and travel
-//! Correction Steps. A drive that captured a heading reference then closes its
-//! rest heading in place against that reference through the shared heading
-//! landing; a drive with no yaw reference completes at Braked Rest.
+//! On a target straight drive the heading error is low-pass filtered, the
+//! correction change is rate-limited and a small hysteresis deadband keeps an
+//! offset under the cross-track budget; the raw yaw and heading error stay in
+//! the trace. A continuous drive keeps the raw proportional law. Without a
+//! fresh yaw sample the drive keeps running open-loop on the encoders; there is
+//! no IMU-loss fault. The drive ramps down, hands off short, brakes and lands
+//! its travel through the Travel Landing's Braked Rest, stop measurement and
+//! travel Correction Steps. A drive that captured a heading reference then
+//! closes its rest heading in place against that reference through the shared
+//! heading landing; a drive with no yaw reference completes at Braked Rest.
 //!
 //! It is a pure step machine. It never reads a clock, starts a sensor, commands
 //! a motor or allocates: every timestamp comes from the [`Observation`], and
@@ -49,7 +52,7 @@ use drive_geometry::{
     SPROCKET_CIRCUMFERENCE_CM, TRACK_WIDTH_CM,
     angle::{normalize_angle_deg, yaw_delta_deg},
 };
-use libm::roundf;
+use libm::{expf, roundf};
 use motor_cal::{Direction, DirectionalDistanceScale};
 
 use crate::{
@@ -83,6 +86,36 @@ const STRAIGHT_IMU_KP: f32 = 2.0;
 const STRAIGHT_IMU_MAX_CORRECTION: f32 = 8.0;
 /// Correction clamp scales with current ramp speed: `min(MAX, speed * SCALE)`.
 const STRAIGHT_IMU_CORRECTION_SCALE: f32 = 0.15;
+/// Time constant of the one-pole low-pass on the straight target drive's
+/// in-flight heading error (milliseconds).
+///
+/// Provisional: capture-tuned from the straight untethered captures. The DMP
+/// yaw arrives at about 112.5 Hz with ±0.1-0.16° sample steps and up to about
+/// 0.6° per 100 ms, so the proportional law acting on a raw sample commands a
+/// dithering left/right differential. A 250 ms low-pass smooths the noise before
+/// the law sees it while still converging on a sustained heading error within a
+/// few hundred milliseconds.
+const STRAIGHT_IMU_HEADING_FILTER_TAU_MS: f32 = 250.0;
+/// Maximum change in the commanded straight heading correction per 100 ms
+/// (speed units).
+///
+/// Provisional: capture-tuned. The rate limiter bounds how fast a filtered
+/// error can change the left/right differential, so a noise spike that survives
+/// the low-pass cannot command an instant step.
+const STRAIGHT_IMU_CORRECTION_RATE_PER_100MS: f32 = 2.0;
+/// Straight heading-error deadband entry threshold (degrees).
+///
+/// Provisional: capture-tuned. Below this filtered error the correction stays
+/// off; a resting error at the threshold offsets a 150 cm straight by
+/// `150 cm × sin(0.2°) ≈ 0.52 cm`, inside the < 1 cm cross-track budget.
+const STRAIGHT_IMU_DEADBAND_ENTER_DEG: f32 = 0.2;
+/// Straight heading-error deadband exit threshold (degrees).
+///
+/// Provisional: capture-tuned hysteresis partner of
+/// [`STRAIGHT_IMU_DEADBAND_ENTER_DEG`]. Once correcting, the loop keeps
+/// correcting until the filtered error falls below this, so a corrected drive
+/// rests within `150 cm × sin(0.1°) ≈ 0.26 cm` of its heading reference.
+const STRAIGHT_IMU_DEADBAND_EXIT_DEG: f32 = 0.1;
 /// Stall timeout during distance driving (milliseconds).
 const STALL_TIMEOUT_MS: u64 = 1500;
 /// Startup grace for the single-track-zero Encoder Anomaly (milliseconds).
@@ -236,6 +269,18 @@ pub struct DistanceState {
     /// IMU reference yaw captured at the first valid sample for straight-line
     /// heading control.
     reference_yaw: Option<f32>,
+    /// Filtered heading error for the quieted straight target-drive correction
+    /// (degrees).
+    straight_heading_filtered_error_deg: f32,
+    /// Yaw sample timestamp last folded into the straight heading filter (ms).
+    straight_heading_filter_sample_ms: u64,
+    /// Whether the straight heading deadband hysteresis is currently active.
+    straight_heading_correction_active: bool,
+    /// Rate-limited straight heading correction currently commanded (speed
+    /// units).
+    straight_heading_correction: f32,
+    /// Control-tick time of the last straight heading correction update (ms).
+    straight_heading_correction_ms: u64,
     /// Newest yaw sample seen, for telemetry and the feature-gated trace.
     last_yaw_deg: Option<f32>,
     /// Timestamp of the newest yaw sample folded into the state (milliseconds).
@@ -364,6 +409,11 @@ impl DistanceState {
             curve_last_yaw_deg: None,
             curve_accumulated_yaw_deg: 0.0,
             reference_yaw: None,
+            straight_heading_filtered_error_deg: 0.0,
+            straight_heading_filter_sample_ms: 0,
+            straight_heading_correction_active: false,
+            straight_heading_correction: 0.0,
+            straight_heading_correction_ms: 0,
             last_yaw_deg: None,
             last_yaw_sample_ms: 0,
             last_progress_ms: started_at_ms,
@@ -507,9 +557,20 @@ impl DistanceState {
         self.last_yaw_deg = Some(sample.yaw_deg);
         self.last_yaw_sample_ms = sample.timestamp_ms;
         self.reference_yaw = Some(sample.yaw_deg);
+        self.reset_straight_heading_correction(sample.timestamp_ms);
         if matches!(self.kind, DriveDistanceKind::Straight { .. }) {
             self.heading_estimator.update(sample);
         }
+    }
+
+    /// Reset the quieted straight heading correction when the reference is
+    /// captured: the filter starts at zero error and the correction at zero.
+    const fn reset_straight_heading_correction(&mut self, timestamp_ms: u64) {
+        self.straight_heading_filtered_error_deg = 0.0;
+        self.straight_heading_filter_sample_ms = timestamp_ms;
+        self.straight_heading_correction_active = false;
+        self.straight_heading_correction = 0.0;
+        self.straight_heading_correction_ms = timestamp_ms;
     }
 
     /// Command the base speed scaled by the track ratios and wait one tick.
@@ -580,7 +641,7 @@ impl DistanceState {
 
         let latest_imu = self.drain_imu(obs.yaw);
         let signed_base = signed_speed(base_speed, self.direction);
-        let (left, right) = self.apply_imu_corrections(latest_imu, signed_base);
+        let (left, right) = self.apply_imu_corrections(latest_imu, signed_base, now_ms);
 
         let deadline_ms = now_ms.saturating_add(CONTROL_INTERVAL_MS);
         self.phase = Phase::Control { deadline_ms };
@@ -693,6 +754,7 @@ impl DistanceState {
             DriveDistanceKind::Straight { .. } => {
                 if self.reference_yaw.is_none() {
                     self.reference_yaw = Some(sample.yaw_deg);
+                    self.reset_straight_heading_correction(sample.timestamp_ms);
                 }
                 self.heading_estimator.update(sample);
             }
@@ -714,8 +776,11 @@ impl DistanceState {
     }
 
     /// Apply the curve-ratio correction or the straight heading correction.
+    ///
+    /// Only a target straight drive quiets its heading correction; a continuous
+    /// drive keeps the raw proportional law on the newest yaw sample.
     #[allow(clippy::cast_possible_truncation)]
-    fn apply_imu_corrections(&self, latest_imu: Option<YawSample>, signed_base: i8) -> (i8, i8) {
+    fn apply_imu_corrections(&mut self, latest_imu: Option<YawSample>, signed_base: i8, now_ms: u64) -> (i8, i8) {
         let mut left_ratio = self.left_ratio;
         let mut right_ratio = self.right_ratio;
 
@@ -744,13 +809,66 @@ impl DistanceState {
             let ramp_speed = signed_base.unsigned_abs();
             let max_correction =
                 (f32::from(ramp_speed) * STRAIGHT_IMU_CORRECTION_SCALE).min(STRAIGHT_IMU_MAX_CORRECTION);
-            let correction = (STRAIGHT_IMU_KP * heading_error).clamp(-max_correction, max_correction);
+            let correction = if self.mode == Mode::Target {
+                self.quieted_straight_heading_correction(sample, heading_error, max_correction, now_ms)
+            } else {
+                (STRAIGHT_IMU_KP * heading_error).clamp(-max_correction, max_correction)
+            };
             let corrected_left = (roundf(f32::from(left_speed) + correction) as i8).clamp(-100, 100);
             let corrected_right = (roundf(f32::from(right_speed) - correction) as i8).clamp(-100, 100);
             return self.clamp_approach_floor(corrected_left, corrected_right);
         }
 
         self.clamp_approach_floor(left_speed, right_speed)
+    }
+
+    /// The quieted straight target-drive heading correction for one control
+    /// tick, in speed units.
+    ///
+    /// The heading error passes through a one-pole low-pass advanced only by a
+    /// fresh yaw sample's timestamp, then a small hysteresis deadband, then the
+    /// unchanged proportional law and clamp. The commanded correction itself is
+    /// rate-limited so it cannot step. The trace keeps the raw heading error and
+    /// yaw; only this control correction is filtered.
+    #[allow(clippy::cast_precision_loss)]
+    fn quieted_straight_heading_correction(
+        &mut self,
+        sample: YawSample,
+        heading_error: f32,
+        max_correction: f32,
+        now_ms: u64,
+    ) -> f32 {
+        // Missing and duplicate samples do not advance the filter.
+        if sample.timestamp_ms > self.straight_heading_filter_sample_ms {
+            let dt_ms = sample.timestamp_ms - self.straight_heading_filter_sample_ms;
+            let alpha = 1.0 - expf(-(dt_ms as f32) / STRAIGHT_IMU_HEADING_FILTER_TAU_MS);
+            self.straight_heading_filtered_error_deg +=
+                alpha * (heading_error - self.straight_heading_filtered_error_deg);
+            self.straight_heading_filter_sample_ms = sample.timestamp_ms;
+        }
+
+        let magnitude = self.straight_heading_filtered_error_deg.abs();
+        if self.straight_heading_correction_active {
+            if magnitude < STRAIGHT_IMU_DEADBAND_EXIT_DEG {
+                self.straight_heading_correction_active = false;
+            }
+        } else if magnitude > STRAIGHT_IMU_DEADBAND_ENTER_DEG {
+            self.straight_heading_correction_active = true;
+        }
+        let gated_error = if self.straight_heading_correction_active {
+            self.straight_heading_filtered_error_deg
+        } else {
+            0.0
+        };
+
+        let target = (STRAIGHT_IMU_KP * gated_error).clamp(-max_correction, max_correction);
+        let elapsed_ms = now_ms.saturating_sub(self.straight_heading_correction_ms);
+        let max_step = STRAIGHT_IMU_CORRECTION_RATE_PER_100MS * (elapsed_ms as f32) / 100.0;
+        let change = (target - self.straight_heading_correction).clamp(-max_step, max_step);
+        self.straight_heading_correction =
+            (self.straight_heading_correction + change).clamp(-max_correction, max_correction);
+        self.straight_heading_correction_ms = now_ms;
+        self.straight_heading_correction
     }
 
     /// Hold both corrected track magnitudes at or above the approach floor.
