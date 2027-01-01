@@ -37,6 +37,13 @@ const MAX_STOP_TIME_MS: f32 = 250.0;
 /// Minimum brake-time rate magnitude for a stop observation to be trusted
 /// (degrees per millisecond).
 const MIN_STOP_OBSERVE_RATE_DEG_PER_MS: f32 = 0.01;
+/// Minimum brake-time linear rate magnitude for a travel stop observation to be
+/// trusted (sprocket revolutions per millisecond).
+///
+/// Provisional: tuned from the travel captures. Linear rates are much smaller
+/// than yaw rates in the same millisecond unit, so the rotation threshold would
+/// reject every travel stop.
+const MIN_STOP_OBSERVE_RATE_REVS_PER_MS: f32 = 0.000_05;
 /// Weight of a new observed stop in the blended stopping-time estimate.
 const STOP_OBSERVE_ALPHA: f32 = 0.5;
 
@@ -147,6 +154,76 @@ impl Default for YawRateEstimator {
     }
 }
 
+// ── Linear rate estimator (travel) ───────────────────────────────────────────
+
+/// A filtered linear-rate estimator for travel progress in revolutions.
+///
+/// It shares the yaw estimator's filter time constant and gap behaviour, but
+/// differences positions directly with no angular wrapping. The first valid
+/// difference seeds the filter; [`Self::reset_motion`] restarts it at rest so a
+/// travel Correction Step detects its own motion onset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PositionRateEstimator {
+    /// Last accepted sample as `(position_revs, timestamp_ms)`.
+    last_sample: Option<(f32, u64)>,
+    /// Filtered rate in revolutions per millisecond, if a difference exists.
+    filtered_rate: Option<f32>,
+    /// Whether the next valid difference seeds the filter directly.
+    restart_filter: bool,
+}
+
+impl PositionRateEstimator {
+    /// Create an estimator with no samples.
+    pub const fn new() -> Self {
+        Self {
+            last_sample: None,
+            filtered_rate: None,
+            restart_filter: false,
+        }
+    }
+
+    /// Feed one position sample in revolutions.
+    pub fn update(&mut self, position_revs: f32, timestamp_ms: u64) {
+        if !position_revs.is_finite() {
+            return;
+        }
+        let Some((last_position, last_ms)) = self.last_sample else {
+            self.last_sample = Some((position_revs, timestamp_ms));
+            return;
+        };
+        if timestamp_ms <= last_ms {
+            return;
+        }
+        let dt = timestamp_ms - last_ms;
+        self.last_sample = Some((position_revs, timestamp_ms));
+        if dt > MAX_SAMPLE_GAP_MS {
+            self.filtered_rate = None;
+            self.restart_filter = false;
+            return;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let dt_f = dt as f32;
+        let raw_rate = (position_revs - last_position) / dt_f;
+        let alpha = dt_f / (RATE_FILTER_TAU_MS + dt_f);
+        self.filtered_rate = Some(match self.filtered_rate {
+            Some(previous) if !self.restart_filter => previous + alpha * (raw_rate - previous),
+            _ => raw_rate,
+        });
+        self.restart_filter = false;
+    }
+
+    /// The filtered rate in revolutions per millisecond, if available.
+    pub const fn rate_per_ms(&self) -> Option<f32> {
+        self.filtered_rate
+    }
+
+    /// Mark the robot as confirmed at rest.
+    pub const fn reset_motion(&mut self) {
+        self.filtered_rate = Some(0.0);
+        self.restart_filter = true;
+    }
+}
+
 // ── Observed stop model ───────────────────────────────────────────────────────
 
 /// The observed stopping behaviour used to compute **Predicted Rest**.
@@ -182,7 +259,16 @@ impl StopModel {
     /// absolute yaw rate, or `None` for no motion.
     #[must_use]
     pub fn predicted_rest_yaw(&self, yaw_deg: f32, rate_deg_per_ms: Option<f32>) -> f32 {
-        yaw_deg + rate_deg_per_ms.unwrap_or(0.0) * self.stop_time_ms
+        self.predicted_rest_position(yaw_deg, rate_deg_per_ms)
+    }
+
+    /// The linear position the robot is predicted to rest at if it brakes now.
+    ///
+    /// `position` and `rate_per_ms` share one position unit (sprocket
+    /// revolutions for the travel landing); `None` means no motion.
+    #[must_use]
+    pub fn predicted_rest_position(&self, position: f32, rate_per_ms: Option<f32>) -> f32 {
+        position + rate_per_ms.unwrap_or(0.0) * self.stop_time_ms
     }
 
     /// Blend one observed stop into the stopping-time estimate.
@@ -192,13 +278,27 @@ impl StopModel {
     /// non-finite observation is ignored; a trusted one is clamped to the
     /// plausible band and blended with [`STOP_OBSERVE_ALPHA`].
     pub fn observe_stop(&mut self, brake_yaw_deg: f32, brake_rate_deg_per_ms: Option<f32>, rest_yaw_deg: f32) {
-        let Some(rate) = brake_rate_deg_per_ms else {
+        let delta = normalize_angle_deg(rest_yaw_deg - brake_yaw_deg);
+        self.observe_stop_delta(delta, brake_rate_deg_per_ms, MIN_STOP_OBSERVE_RATE_DEG_PER_MS);
+    }
+
+    /// Blend one observed linear stop into the stopping-time estimate.
+    ///
+    /// `brake_position`, `rest_position` and `brake_rate_per_ms` share one
+    /// position unit (sprocket revolutions for the travel landing).
+    pub fn observe_stop_position(&mut self, brake_position: f32, brake_rate_per_ms: Option<f32>, rest_position: f32) {
+        let delta = rest_position - brake_position;
+        self.observe_stop_delta(delta, brake_rate_per_ms, MIN_STOP_OBSERVE_RATE_REVS_PER_MS);
+    }
+
+    /// Blend one signed stop delta into the stopping-time estimate.
+    fn observe_stop_delta(&mut self, delta: f32, brake_rate: Option<f32>, min_rate: f32) {
+        let Some(rate) = brake_rate else {
             return;
         };
-        if !rate.is_finite() || rate.abs() < MIN_STOP_OBSERVE_RATE_DEG_PER_MS {
+        if !rate.is_finite() || rate.abs() < min_rate {
             return;
         }
-        let delta = normalize_angle_deg(rest_yaw_deg - brake_yaw_deg);
         let measured = delta / rate;
         if !measured.is_finite() || measured <= 0.0 {
             return;

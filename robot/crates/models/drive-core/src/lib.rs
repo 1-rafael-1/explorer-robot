@@ -27,6 +27,7 @@ mod correction;
 mod distance;
 mod idle;
 mod rotation;
+mod travel;
 mod turn_frame;
 #[cfg(any(feature = "bench", feature = "std"))]
 pub mod yaw_bench;
@@ -238,8 +239,8 @@ pub enum IntentAction {
     ///
     /// Unlike [`SetTracks`](Self::SetTracks), the adapter routes this through the
     /// dedicated correction-step motor command, which reaches the Motor Output
-    /// Stage's unshaped operation without a **Start Ramp**. Only Fine Correction
-    /// emits it.
+    /// Stage's unshaped operation without a **Start Ramp**. Fine Correction and
+    /// the Travel Landing's travel Correction Steps emit it.
     CorrectionStep {
         /// Left track speed.
         left: i8,
@@ -298,6 +299,9 @@ pub enum DriveFault {
     CorrectionTimeout,
     /// Every correction iteration was used without reaching tolerance.
     CorrectionExhausted,
+    /// The travel landing exceeded its overall time bound or could not confirm
+    /// Braked Rest inside the rest timeout.
+    TravelTimeout,
     /// The brake or coast command did not settle to rest inside the timeout.
     SettleTimeout,
 }
@@ -423,24 +427,45 @@ pub struct Trace {
     pub yaw_rate_deg_per_ms: Option<f32>,
     /// Absolute yaw the robot is predicted to rest at if it brakes now.
     pub predicted_rest_yaw_deg: Option<f32>,
+    /// Filtered travel rate in sprocket revolutions per millisecond, when
+    /// available.
+    pub travel_rate_revs_per_ms: Option<f32>,
+    /// Travel progress in sprocket revolutions the robot is predicted to rest
+    /// at if it brakes now.
+    pub predicted_rest_revs: Option<f32>,
+    /// Latest travel stop's slip flag: encoder travel and IMU body motion
+    /// disagreed.
+    pub travel_slip: Option<bool>,
+    /// Latest measured encoder travel through a travel brake, in sprocket
+    /// revolutions.
+    pub travel_stop_encoder_revs: Option<f32>,
+    /// Latest logged-only accelerometer-derived travel displacement, in
+    /// centimetres.
+    pub travel_imu_displacement_cm: Option<f32>,
+    /// Latest measured travel Step Response ratio (rest delta over predicted
+    /// delta).
+    pub travel_step_response: Option<f32>,
     /// Stationary rotation phase: main or Fine Correction; `None` otherwise.
     pub handoff_state: Option<HandoffState>,
-    /// Zero-based index of the current or latest Correction Step.
+    /// Zero-based index of the current or latest Correction Step (rotation or
+    /// travel).
     pub correction_step: Option<u8>,
-    /// The current or latest Correction Step outcome/detail.
+    /// The current or latest Correction Step outcome/detail (rotation or
+    /// travel).
     pub step_outcome: Option<StepOutcome>,
-    /// Latest measured Correction Step rest delta in the step's direction, in
-    /// degrees.
+    /// Latest measured rotation Correction Step rest delta in the step's
+    /// direction, in degrees.
     pub correction_rest_delta_deg: Option<f32>,
-    /// Adaptive heading target for the current or next Correction Step, in
-    /// degrees.
+    /// Adaptive heading target for the current or next rotation Correction Step,
+    /// in degrees.
     pub correction_step_target_yaw_deg: Option<f32>,
-    /// Current Correction Step effort (0-100 %).
+    /// Current Correction Step effort (0-100 %), rotation or travel.
     pub correction_effort: Option<u8>,
-    /// Stalled-step retries used on the current Correction Step.
+    /// Stalled-step retries used on the current Correction Step, rotation or
+    /// travel.
     pub correction_retry: Option<u8>,
     /// Whether the current or latest Correction Step has stalled and not yet
-    /// broken away.
+    /// broken away, rotation or travel.
     pub correction_stalled: Option<bool>,
 }
 
@@ -582,6 +607,7 @@ impl DriveFault {
             Self::CorrectionLimit => "RotateCorrectionLimit",
             Self::CorrectionTimeout => "RotateCorrectionTimeout",
             Self::CorrectionExhausted => "CorrectionExhausted",
+            Self::TravelTimeout => "TravelTimeout",
             Self::SettleTimeout => "encoder settle timeout",
         }
     }

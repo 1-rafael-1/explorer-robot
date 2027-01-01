@@ -61,21 +61,9 @@ impl BodyMotion {
         if obs.now_ms.saturating_sub(sample.timestamp_ms) > BODY_MOTION_STALE_MS {
             return None;
         }
-        if !sample_is_finite(sample) {
-            return None;
-        }
-        let roll = sample.roll_deg.to_radians();
-        let pitch = sample.pitch_deg.to_radians();
-        let (sin_roll, cos_roll) = (sinf(roll), cosf(roll));
-        let (sin_pitch, cos_pitch) = (sinf(pitch), cosf(pitch));
-        let expected_gravity_g = [-sin_pitch, sin_roll * cos_pitch, cos_roll * cos_pitch];
-        let accel_residual_g = norm3([
-            sample.accel_g[0] - expected_gravity_g[0],
-            sample.accel_g[1] - expected_gravity_g[1],
-            sample.accel_g[2] - expected_gravity_g[2],
-        ]);
+        let residual = gravity_residual_g(sample)?;
         Some(Self {
-            accel_residual_g,
+            accel_residual_g: norm3(residual),
             gyro_rate_dps: norm3(sample.gyro_dps),
         })
     }
@@ -86,6 +74,27 @@ impl BodyMotion {
     pub fn is_still(self) -> bool {
         self.accel_residual_g <= STILL_ACCEL_RESIDUAL_G && self.gyro_rate_dps <= STILL_GYRO_DPS
     }
+}
+
+/// The gravity-referenced accelerometer residual vector for one sample, in g.
+///
+/// Returns `None` when any component is non-finite. The residual's x axis is
+/// the sensor's forward axis, used by the travel landing's logged-only
+/// displacement estimate.
+pub fn gravity_residual_g(sample: BodyMotionSample) -> Option<[f32; 3]> {
+    if !sample_is_finite(sample) {
+        return None;
+    }
+    let roll = sample.roll_deg.to_radians();
+    let pitch = sample.pitch_deg.to_radians();
+    let (sin_roll, cos_roll) = (sinf(roll), cosf(roll));
+    let (sin_pitch, cos_pitch) = (sinf(pitch), cosf(pitch));
+    let expected_gravity_g = [-sin_pitch, sin_roll * cos_pitch, cos_roll * cos_pitch];
+    Some([
+        sample.accel_g[0] - expected_gravity_g[0],
+        sample.accel_g[1] - expected_gravity_g[1],
+        sample.accel_g[2] - expected_gravity_g[2],
+    ])
 }
 
 /// Whether every component of `sample` is finite.

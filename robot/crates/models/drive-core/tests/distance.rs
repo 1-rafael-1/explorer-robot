@@ -213,85 +213,10 @@ fn assert_distance_telemetry(
 // ── Target drives: progress, ramp, tolerance and telemetry ────────────────────
 
 #[test]
-fn a_straight_forward_drive_completes_on_its_target() {
-    // 100 cm at 60 %: 5.2604 revolutions and 1000 counts on both tracks.
-    let mut intent = Intent::new(straight(100.0, FORWARD, 60), START_MS);
-    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
-
-    // The first fresh sample only sets the delta baseline.
-    assert_eq!(
-        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
-        IntentAction::WaitUntil { deadline_ms: 1_040 }
-    );
-
-    // 500 counts is 2.6302 revolutions: half way, so the speed is unchanged.
-    assert_eq!(
-        step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(0.0, 1_040)),
-        IntentAction::SetTracks { left: 60, right: 60 }
-    );
-
-    // The next 500 counts reach 5.2604 revolutions: stop, then finish.
-    assert_eq!(
-        step(&mut intent, 1_060, enc(1_500, 1_500, 1_060), yaw(0.0, 1_060)),
-        IntentAction::SetTracks { left: 0, right: 0 }
-    );
-    assert_eq!(
-        step(&mut intent, 1_060, enc(1_500, 1_500, 1_060), yaw(0.0, 1_060)),
-        IntentAction::Finished
-    );
-
-    let telemetry = completed(intent.outcome());
-    assert_distance_telemetry(
-        telemetry,
-        (5.2604, 5.2604),
-        (1_000, 1_000),
-        (5.2604, 5.2604),
-        (Some(0.0), Some(0.0)),
-        60,
-    );
-}
-
-#[test]
-fn a_straight_reverse_drive_commands_negative_tracks() {
-    let mut intent = Intent::new(straight(100.0, REVERSE, 60), START_MS);
-    assert_eq!(
-        start(&mut intent, 0.0),
-        IntentAction::SetTracks { left: -60, right: -60 }
-    );
-
-    assert_eq!(
-        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
-        IntentAction::WaitUntil { deadline_ms: 1_040 }
-    );
-    assert_eq!(
-        step(&mut intent, 1_040, enc(1_000, 1_000, 1_040), yaw(0.0, 1_040)),
-        IntentAction::SetTracks { left: -60, right: -60 }
-    );
-    assert_eq!(
-        step(&mut intent, 1_060, enc(1_500, 1_500, 1_060), yaw(0.0, 1_060)),
-        IntentAction::SetTracks { left: 0, right: 0 }
-    );
-    assert_eq!(
-        step(&mut intent, 1_060, enc(1_500, 1_500, 1_060), yaw(0.0, 1_060)),
-        IntentAction::Finished
-    );
-
-    // Progress is always positive; only the command direction carries the sign.
-    let telemetry = completed(intent.outcome());
-    assert_distance_telemetry(
-        telemetry,
-        (5.2604, 5.2604),
-        (1_000, 1_000),
-        (5.2604, 5.2604),
-        (Some(0.0), Some(0.0)),
-        60,
-    );
-}
-
-#[test]
 fn a_straight_drive_selects_the_travel_directions_scale() {
-    // Forward is 10 counts/cm and Reverse is 20 counts/cm, so 100 cm needs
-    // 1 000 counts forward and 2 000 counts in reverse.
+    // Forward is 10 counts/cm and Reverse is 20 counts/cm. Target revolutions
+    // cancel the scale, but the same 1 000 counts is 5.2604 revs forward and
+    // 2.6302 revs reverse.
     let mut forward = Intent::new(straight_with_scale(100.0, FORWARD, 60, directional_scale()), START_MS);
     assert_eq!(
         start(&mut forward, 0.0),
@@ -301,10 +226,19 @@ fn a_straight_drive_selects_the_travel_directions_scale() {
         step(&mut forward, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
-    // 1 000 forward counts is 5.2604 revs: the forward leg completes.
+    // 1 000 forward counts reaches the target: the straight drive brakes for the
+    // Travel Landing instead of completing on the moving sample.
     assert_eq!(
         step(&mut forward, 1_040, enc(1_500, 1_500, 1_040), yaw(0.0, 1_040)),
-        IntentAction::SetTracks { left: 0, right: 0 }
+        IntentAction::BrakeAll
+    );
+    assert_distance_telemetry(
+        forward.cancellation_telemetry(1_040),
+        (5.2604, 5.2604),
+        (1_000, 1_000),
+        (5.2604, 5.2604),
+        (Some(0.0), Some(0.0)),
+        40,
     );
 
     let mut reverse = Intent::new(straight_with_scale(100.0, REVERSE, 60, directional_scale()), START_MS);
@@ -329,23 +263,6 @@ fn a_straight_drive_selects_the_travel_directions_scale() {
         (5.2604, 5.2604),
         (Some(0.0), Some(0.0)),
         40,
-    );
-    // Another 1 000 counts reaches the 2 000-count reverse target.
-    assert_eq!(
-        step(&mut reverse, 1_060, enc(2_500, 2_500, 1_060), yaw(0.0, 1_060)),
-        IntentAction::SetTracks { left: 0, right: 0 }
-    );
-    assert_eq!(
-        step(&mut reverse, 1_060, enc(2_500, 2_500, 1_060), yaw(0.0, 1_060)),
-        IntentAction::Finished
-    );
-    assert_distance_telemetry(
-        completed(reverse.outcome()),
-        (5.2604, 5.2604),
-        (2_000, 2_000),
-        (5.2604, 5.2604),
-        (Some(0.0), Some(0.0)),
-        60,
     );
 }
 
@@ -396,8 +313,11 @@ fn the_speed_ramps_down_inside_a_quarter_revolution() {
 }
 
 #[test]
-fn the_ramp_holds_the_minimum_speed_floor() {
-    let mut intent = Intent::new(straight(100.0, FORWARD, 100), START_MS);
+fn the_ramp_holds_the_approach_end_speed_floor() {
+    // 2.1 cm is 21 counts. After 15 counts, 6 counts (0.0316 rev) remain: the
+    // scale term round(100 × 0.0316 / 0.25) = 13 is floored to the low rolling
+    // approach speed of 15 %, not the retired 40 % floor.
+    let mut intent = Intent::new(straight(2.1, FORWARD, 100), START_MS);
     assert_eq!(
         start(&mut intent, 0.0),
         IntentAction::SetTracks { left: 100, right: 100 }
@@ -407,48 +327,9 @@ fn the_ramp_holds_the_minimum_speed_floor() {
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
 
-    // 995 counts leave 0.0263 revolutions: round(100 × 0.1052) = 11, floored
-    // to the minimum ramp speed of 40.
     assert_eq!(
-        step(&mut intent, 1_040, enc(1_495, 1_495, 1_040), yaw(0.0, 1_040)),
-        IntentAction::SetTracks { left: 40, right: 40 }
-    );
-}
-
-#[test]
-fn completion_fires_inside_the_tolerance_band() {
-    // 19.01 cm is one revolution.
-    let mut intent = Intent::new(straight(19.01, FORWARD, 60), START_MS);
-    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 60, right: 60 });
-    assert_eq!(
-        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
-        IntentAction::WaitUntil { deadline_ms: 1_040 }
-    );
-
-    // 188 counts is 0.9890 revolutions: 0.0110 remaining, outside the 0.01 band.
-    assert_eq!(
-        step(&mut intent, 1_040, enc(288, 288, 1_040), yaw(0.0, 1_040)),
-        IntentAction::SetTracks { left: 40, right: 40 }
-    );
-
-    // One more count is 0.9942 revolutions: 0.0058 remaining, inside the band.
-    assert_eq!(
-        step(&mut intent, 1_060, enc(289, 289, 1_060), yaw(0.0, 1_060)),
-        IntentAction::SetTracks { left: 0, right: 0 }
-    );
-    assert_eq!(
-        step(&mut intent, 1_060, enc(289, 289, 1_060), yaw(0.0, 1_060)),
-        IntentAction::Finished
-    );
-
-    let telemetry = completed(intent.outcome());
-    assert_distance_telemetry(
-        telemetry,
-        (0.9942, 0.9942),
-        (189, 189),
-        (1.0, 1.0),
-        (Some(0.0), Some(0.0)),
-        60,
+        step(&mut intent, 1_040, enc(515, 515, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 15, right: 15 }
     );
 }
 
@@ -1183,50 +1064,6 @@ fn a_drive_without_yaw_runs_open_loop() {
         IntentAction::SetTracks { left: 60, right: 60 }
     );
     assert_eq!(intent.outcome(), None);
-}
-
-#[test]
-fn a_straight_completion_carries_reference_and_final_yaw() {
-    // 19.01 cm is one revolution. The drive starts at 170° and reaches a
-    // completion tick that carries a fresh yaw sample.
-    let mut intent = Intent::new(straight(19.01, FORWARD, 60), START_MS);
-    assert_eq!(
-        start(&mut intent, 170.0),
-        IntentAction::SetTracks { left: 60, right: 60 }
-    );
-    assert_eq!(
-        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(170.0, 1_020)),
-        IntentAction::WaitUntil { deadline_ms: 1_040 }
-    );
-
-    // 100 counts is 0.5260 revolutions, still short of the target. The −179°
-    // sample is 11° off the 170° reference, clamped to an 8 speed-unit
-    // correction: 68 / 52.
-    assert_eq!(
-        step(&mut intent, 1_040, enc(200, 200, 1_040), yaw(-179.0, 1_040)),
-        IntentAction::SetTracks { left: 68, right: 52 }
-    );
-
-    // The completion tick folds in its own yaw sample, so the final yaw is
-    // 0° rather than the previously drained −179°.
-    assert_eq!(
-        step(&mut intent, 1_060, enc(289, 289, 1_060), yaw(0.0, 1_060)),
-        IntentAction::SetTracks { left: 0, right: 0 }
-    );
-    assert_eq!(
-        step(&mut intent, 1_060, enc(289, 289, 1_060), yaw(0.0, 1_060)),
-        IntentAction::Finished
-    );
-
-    let telemetry = completed(intent.outcome());
-    assert_distance_telemetry(
-        telemetry,
-        (0.9942, 0.9942),
-        (189, 189),
-        (1.0, 1.0),
-        (Some(170.0), Some(0.0)),
-        60,
-    );
 }
 
 #[test]

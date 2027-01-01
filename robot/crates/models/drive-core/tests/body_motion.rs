@@ -146,10 +146,10 @@ fn a_missing_sample_has_no_body_motion_result() {
     assert_eq!(BodyMotion::from_observation(&observation(START_MS, None)), None);
 }
 
-// ── Existing intents ignore the sample ───────────────────────────────────────
+// ── The straight approach does not consume the sample yet ─────────────────────
 
 #[test]
-fn a_distance_intent_ignores_the_body_motion_sample() {
+fn the_straight_approach_does_not_read_the_body_motion_sample() {
     let scale = match DistanceScale::from_counts_per_cm(10.0) {
         Ok(scale) => scale,
         Err(error) => panic!("10 counts/cm must be inside the plausibility band: {error:?}"),

@@ -7,9 +7,9 @@
 //! re-run of the model's arithmetic.
 
 use drive_core::{
-    CompletionTelemetry, DirectionalDistanceScale, DistanceScale, DriveDirection, DriveDistanceKind, DriveFault,
-    DriveOutcome, EncoderSample, Intent, IntentAction, IntentParams, Observation, RotationDirection, RotationMotion,
-    TurnDirection, YawSample,
+    BodyMotionSample, CompletionTelemetry, DirectionalDistanceScale, DistanceScale, DriveDirection, DriveDistanceKind,
+    DriveFault, DriveOutcome, EncoderSample, Intent, IntentAction, IntentParams, Observation, RotationDirection,
+    RotationMotion, TurnDirection, YawSample,
 };
 use heapless::Vec;
 
@@ -209,6 +209,22 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: distance_no_imu,
     },
     Scenario {
+        name: "distance_travel_correction_step",
+        run: distance_travel_correction_step,
+    },
+    Scenario {
+        name: "distance_travel_reversal",
+        run: distance_travel_reversal,
+    },
+    Scenario {
+        name: "distance_travel_stall_exhausted",
+        run: distance_travel_stall_exhausted,
+    },
+    Scenario {
+        name: "distance_travel_rest_timeout",
+        run: distance_travel_rest_timeout,
+    },
+    Scenario {
         name: "continuous_hold",
         run: continuous_hold,
     },
@@ -321,24 +337,47 @@ fn run_drive_sim_limited(
     action_limit: Option<usize>,
     mut observe: impl FnMut(u64) -> (Option<EncoderSample>, Option<YawSample>),
 ) -> Result<RunResult, &'static str> {
-    let (encoder, yaw) = observe(start_ms);
+    run_drive_sim_with_body_limited(params, start_ms, action_limit, move |now_ms| {
+        let (encoder, yaw) = observe(now_ms);
+        (encoder, yaw, None)
+    })
+}
+
+/// Run one straight intent with scripted encoder, yaw and body-motion feeds.
+fn run_drive_sim_body(
+    params: IntentParams,
+    start_ms: u64,
+    observe: impl FnMut(u64) -> (Option<EncoderSample>, Option<YawSample>, Option<BodyMotionSample>),
+) -> Result<RunResult, &'static str> {
+    run_drive_sim_with_body_limited(params, start_ms, None, observe)
+}
+
+/// Run one intent with scripted encoder, yaw and body-motion feeds, optionally
+/// stopping after `action_limit` actions.
+fn run_drive_sim_with_body_limited(
+    params: IntentParams,
+    start_ms: u64,
+    action_limit: Option<usize>,
+    mut observe: impl FnMut(u64) -> (Option<EncoderSample>, Option<YawSample>, Option<BodyMotionSample>),
+) -> Result<RunResult, &'static str> {
+    let (encoder, yaw, body_motion) = observe(start_ms);
     let initial = Observation {
         now_ms: start_ms,
         encoder,
         yaw,
-        body_motion: None,
+        body_motion,
     };
     run_sim_inner(
         params,
         start_ms,
         initial,
         move |now_ms| {
-            let (encoder, yaw) = observe(now_ms);
+            let (encoder, yaw, body_motion) = observe(now_ms);
             Observation {
                 now_ms,
                 encoder,
                 yaw,
-                body_motion: None,
+                body_motion,
             }
         },
         action_limit,
@@ -470,6 +509,45 @@ const fn encoder(left: u16, right: u16, timestamp_ms: u64) -> Option<EncoderSamp
         right,
         timestamp_ms,
     })
+}
+
+/// A table encoder feed sampled at the 20 ms cadence.
+fn encoder_table(entries: &[(u64, u16, u16)]) -> impl FnMut(u64) -> Option<EncoderSample> + '_ {
+    let mut next_sample_ms = 0_u64;
+    move |now_ms| {
+        if now_ms < next_sample_ms {
+            return None;
+        }
+        let (_, left, right) = entries
+            .iter()
+            .take_while(|(entry_ms, _, _)| *entry_ms <= now_ms)
+            .last()?;
+        next_sample_ms = now_ms.saturating_add(20);
+        Some(EncoderSample {
+            left: *left,
+            right: *right,
+            timestamp_ms: now_ms,
+        })
+    }
+}
+
+/// A table body-motion feed sampled at the 20 ms cadence.
+fn body_table(entries: &[(u64, bool)]) -> impl FnMut(u64) -> Option<BodyMotionSample> + '_ {
+    let mut next_sample_ms = 0_u64;
+    move |now_ms| {
+        if now_ms < next_sample_ms {
+            return None;
+        }
+        let (_, moving) = entries.iter().take_while(|(entry_ms, _)| *entry_ms <= now_ms).last()?;
+        next_sample_ms = now_ms.saturating_add(20);
+        Some(BodyMotionSample {
+            accel_g: if *moving { [0.2, 0.0, 1.0] } else { [0.0, 0.0, 1.0] },
+            gyro_dps: [0.0, 0.0, 0.0],
+            roll_deg: 0.0,
+            pitch_deg: 0.0,
+            timestamp_ms: now_ms,
+        })
+    }
 }
 
 /// The ten-counts-per-centimetre directional scales the distance host tests use.
@@ -1606,17 +1684,20 @@ fn rotate_correction_turn_timeout() -> Result<(), &'static str> {
 
 // ── Distance scenarios ────────────────────────────────────────────────────────
 
-/// Straight forward: baseline, two progress ticks and a completed target.
+/// Straight forward: ramp down, Undershoot Handoff, Braked Rest and completion.
 fn distance_straight_forward() -> Result<(), &'static str> {
-    let params = straight(100.0, DRIVE_FORWARD, 60)?;
-    let run = run_drive_sim(params, START_MS, |now| {
-        let encoder = match now {
-            1_020 => encoder(500, 500, now),
-            1_040 => encoder(1_000, 1_000, now),
-            1_060 => encoder(1_500, 1_500, now),
-            _ => None,
-        };
-        (encoder, Some(sample(now, 0.0)))
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let run = run_drive_sim_body(params, START_MS, |now| {
+        (encoder(now), Some(sample(now, 0.0)), body(now))
     })?;
 
     expect_actions(
@@ -1625,26 +1706,41 @@ fn distance_straight_forward() -> Result<(), &'static str> {
             set_tracks(60, 60),
             wait(1_020),
             wait(1_040),
-            set_tracks(60, 60),
+            set_tracks(24, 24),
             wait(1_060),
-            set_tracks(0, 0),
+            set_tracks(21, 21),
+            wait(1_080),
+            set_tracks(19, 19),
+            wait(1_100),
+            IntentAction::BrakeAll,
+            wait(1_150),
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
+            wait(1_350),
             FINISHED,
         ],
     )?;
-    expect_distance_completed(&run, (5.2604, 5.2604), (1_000, 1_000), (5.2604, 5.2604), 60)
+    if run.end_ms != 1_350 {
+        return Err("unexpected handoff end time");
+    }
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 350)
 }
 
-/// Straight reverse: the same progress with negative track commands.
+/// Straight reverse: the same Travel Landing with negative track commands.
 fn distance_straight_reverse() -> Result<(), &'static str> {
-    let params = straight(100.0, DRIVE_REVERSE, 60)?;
-    let run = run_drive_sim(params, START_MS, |now| {
-        let encoder = match now {
-            1_020 => encoder(500, 500, now),
-            1_040 => encoder(1_000, 1_000, now),
-            1_060 => encoder(1_500, 1_500, now),
-            _ => None,
-        };
-        (encoder, Some(sample(now, 0.0)))
+    let params = straight(2.08, DRIVE_REVERSE, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let run = run_drive_sim_body(params, START_MS, |now| {
+        (encoder(now), Some(sample(now, 0.0)), body(now))
     })?;
 
     expect_actions(
@@ -1653,13 +1749,25 @@ fn distance_straight_reverse() -> Result<(), &'static str> {
             set_tracks(-60, -60),
             wait(1_020),
             wait(1_040),
-            set_tracks(-60, -60),
+            set_tracks(-24, -24),
             wait(1_060),
-            set_tracks(0, 0),
+            set_tracks(-21, -21),
+            wait(1_080),
+            set_tracks(-19, -19),
+            wait(1_100),
+            IntentAction::BrakeAll,
+            wait(1_150),
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
+            wait(1_350),
             FINISHED,
         ],
     )?;
-    expect_distance_completed(&run, (5.2604, 5.2604), (1_000, 1_000), (5.2604, 5.2604), 60)
+    if run.end_ms != 1_350 {
+        return Err("unexpected reverse handoff end time");
+    }
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 350)
 }
 
 /// A target inside the tolerance finishes on the first step, with no motor command.
@@ -1673,33 +1781,25 @@ fn distance_short_early_finish() -> Result<(), &'static str> {
 
 /// The speed ramps down inside the final quarter revolution.
 fn distance_ramp_down() -> Result<(), &'static str> {
-    let params = straight(100.0, DRIVE_FORWARD, 60)?;
-    let run = run_drive_sim_limited(params, START_MS, Some(4), |now| {
-        let encoder = match now {
-            1_020 => encoder(500, 500, now),
-            1_040 => encoder(1_460, 1_460, now),
-            _ => None,
-        };
-        (encoder, Some(sample(now, 0.0)))
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[(1_020, 0, 0), (1_040, 2, 2)]);
+    let run = run_drive_sim_with_body_limited(params, START_MS, Some(4), |now| {
+        (encoder(now), Some(sample(now, 0.0)), None)
     })?;
 
     expect_actions(
         &run,
-        &[set_tracks(60, 60), wait(1_020), wait(1_040), set_tracks(50, 50)],
+        &[set_tracks(60, 60), wait(1_020), wait(1_040), set_tracks(24, 24)],
     )
 }
 
-/// One more count inside the tolerance completes the drive.
+/// A moving sample inside tolerance brakes for Braked Rest instead of completing.
 fn distance_tolerance_completion() -> Result<(), &'static str> {
-    let params = straight(19.01, DRIVE_FORWARD, 60)?;
-    let run = run_drive_sim(params, START_MS, |now| {
-        let encoder = match now {
-            1_020 => encoder(100, 100, now),
-            1_040 => encoder(288, 288, now),
-            1_060 => encoder(289, 289, now),
-            _ => None,
-        };
-        (encoder, Some(sample(now, 0.0)))
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[(1_020, 0, 0), (1_040, 22, 22)]);
+    let mut body = body_table(&[(1_090, false)]);
+    let run = run_drive_sim_body(params, START_MS, |now| {
+        (encoder(now), Some(sample(now, 0.0)), body(now))
     })?;
 
     expect_actions(
@@ -1708,32 +1808,61 @@ fn distance_tolerance_completion() -> Result<(), &'static str> {
             set_tracks(60, 60),
             wait(1_020),
             wait(1_040),
-            set_tracks(40, 40),
-            wait(1_060),
-            set_tracks(0, 0),
+            IntentAction::BrakeAll,
+            wait(1_090),
+            wait(1_140),
+            wait(1_190),
+            wait(1_240),
             FINISHED,
         ],
     )?;
-    expect_distance_completed(&run, (0.9942, 0.9942), (189, 189), (1.0, 1.0), 60)
+    if run.end_ms != 1_240 {
+        return Err("unexpected moving-sample completion time");
+    }
+    expect_distance_completed(&run, (0.1157, 0.1157), (22, 22), (0.1094, 0.1094), 240)
 }
 
-/// A 16-bit counter wrap counts the wrapped delta and completes the drive.
+/// A 16-bit counter wrap counts the wrapped delta through the Travel Landing.
 fn distance_wrap() -> Result<(), &'static str> {
-    let params = straight(10.0, DRIVE_FORWARD, 60)?;
-    let run = run_drive_sim(params, START_MS, |now| {
-        let encoder = match now {
-            1_020 => encoder(65_500, 65_500, now),
-            1_040 => encoder(100, 100, now),
-            _ => None,
-        };
-        (encoder, Some(sample(now, 0.0)))
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 65_535, 65_535),
+        (1_040, 1, 1),
+        (1_060, 3, 3),
+        (1_080, 5, 5),
+        (1_100, 7, 7),
+        (1_150, 18, 18),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let run = run_drive_sim_body(params, START_MS, |now| {
+        (encoder(now), Some(sample(now, 0.0)), body(now))
     })?;
 
     expect_actions(
         &run,
-        &[set_tracks(60, 60), wait(1_020), wait(1_040), set_tracks(0, 0), FINISHED],
+        &[
+            set_tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(24, 24),
+            wait(1_060),
+            set_tracks(21, 21),
+            wait(1_080),
+            set_tracks(19, 19),
+            wait(1_100),
+            IntentAction::BrakeAll,
+            wait(1_150),
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
+            wait(1_350),
+            FINISHED,
+        ],
     )?;
-    expect_distance_completed(&run, (0.7154, 0.7154), (136, 136), (0.5260, 0.5260), 40)
+    if run.end_ms != 1_350 {
+        return Err("unexpected wrap end time");
+    }
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 350)
 }
 
 /// A repeated sample timestamp never commands the tracks again.
@@ -1802,13 +1931,14 @@ fn distance_stall() -> Result<(), &'static str> {
     expect_distance_failed(&run, DriveFault::Stall, (0.0, 0.0), (0, 0), (5.2604, 5.2604), 1_500)
 }
 
-/// One moving track while the other stands still fails as an encoder anomaly.
+/// One moving track after both tracks started fails as an encoder anomaly.
 fn distance_encoder_anomaly() -> Result<(), &'static str> {
     let params = straight(100.0, DRIVE_FORWARD, 60)?;
     let run = run_drive_sim(params, START_MS, |now| {
         let encoder = match now {
             1_020 => encoder(100, 100, now),
-            1_040 => encoder(100, 200, now),
+            1_040 => encoder(200, 200, now),
+            1_060 => encoder(200, 300, now),
             _ => None,
         };
         (encoder, Some(sample(now, 0.0)))
@@ -1817,10 +1947,10 @@ fn distance_encoder_anomaly() -> Result<(), &'static str> {
     expect_distance_failed(
         &run,
         DriveFault::EncoderAnomaly,
-        (0.0, 0.0),
-        (0, 0),
+        (0.5260, 0.5260),
+        (100, 100),
         (5.2604, 5.2604),
-        40,
+        60,
     )
 }
 
@@ -1924,6 +2054,137 @@ fn distance_no_imu() -> Result<(), &'static str> {
             wait(1_090),
             set_tracks(60, 60),
         ],
+    )
+}
+
+/// One travel Correction Step ends on Predicted Rest and converges at Braked Rest.
+fn distance_travel_correction_step() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 10, 10),
+        (1_370, 11, 11),
+        (1_390, 12, 12),
+        (1_410, 13, 13),
+        (1_430, 14, 14),
+        (1_450, 15, 15),
+        (1_470, 16, 16),
+        (1_490, 17, 17),
+        (1_510, 18, 18),
+        (1_530, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let run = run_drive_sim_body(params, START_MS, |now| {
+        (encoder(now), Some(sample(now, 0.0)), body(now))
+    })?;
+
+    expect_track_commands(&run, &[(60, 60), (24, 24), (21, 21), (19, 19), (55, 55)])?;
+    if run.end_ms != 1_730 {
+        return Err("unexpected correction-step end time");
+    }
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 730)
+}
+
+/// A travel Correction Step reverses only after the rest genuinely overshoots.
+fn distance_travel_reversal() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 10, 10),
+        (1_370, 12, 12),
+        (1_390, 14, 14),
+        (1_410, 16, 16),
+        (1_460, 23, 23),
+        (1_680, 24, 24),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false), (1_460, true), (1_510, false)]);
+    let run = run_drive_sim_body(params, START_MS, |now| {
+        (encoder(now), Some(sample(now, 0.0)), body(now))
+    })?;
+
+    expect_track_commands(&run, &[(60, 60), (24, 24), (21, 21), (19, 19), (55, 55), (-55, -55)])?;
+    if run.end_ms != 1_880 {
+        return Err("unexpected reversal end time");
+    }
+    expect_distance_completed(&run, (0.1157, 0.1157), (22, 22), (0.1094, 0.1094), 880)
+}
+
+/// The bounded travel stall-retry ladder exhausts and fails deterministically.
+fn distance_travel_stall_exhausted() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 10, 10),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let run = run_drive_sim_body(params, START_MS, |now| {
+        (encoder(now), Some(sample(now, 0.0)), body(now))
+    })?;
+
+    expect_track_commands(
+        &run,
+        &[
+            (60, 60),
+            (24, 24),
+            (21, 21),
+            (19, 19),
+            (55, 55),
+            (65, 65),
+            (75, 75),
+            (80, 80),
+        ],
+    )?;
+    if run.end_ms != 2_750 {
+        return Err("unexpected stall-exhaustion end time");
+    }
+    expect_distance_failed(
+        &run,
+        DriveFault::CorrectionExhausted,
+        (0.0526, 0.0526),
+        (10, 10),
+        (0.1094, 0.1094),
+        1_750,
+    )
+}
+
+/// Encoder silence with a moving body never confirms Braked Rest.
+fn distance_travel_rest_timeout() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true)]);
+    let run = run_drive_sim_body(params, START_MS, |now| {
+        (encoder(now), Some(sample(now, 0.0)), body(now))
+    })?;
+
+    if run.end_ms != 1_600 {
+        return Err("unexpected rest-timeout end time");
+    }
+    expect_distance_failed(
+        &run,
+        DriveFault::TravelTimeout,
+        (0.0999, 0.0999),
+        (19, 19),
+        (0.1094, 0.1094),
+        600,
     )
 }
 

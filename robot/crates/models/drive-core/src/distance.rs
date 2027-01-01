@@ -1,10 +1,11 @@
 //! The distance and continuous drive control law.
 //!
-//! This module owns the `DriveDistance` and `DriveContinuous` intents, which
-//! share one controller: encoder progress, the stall/encoder-timeout/anomaly
-//! checks, the speed ramp and the IMU heading or curve-yaw correction. Only the
-//! end condition differs — a target drive completes inside a tolerance, a
-//! continuous drive never does.
+//! This module owns the `DriveDistance` and `DriveContinuous` intents: encoder
+//! progress, the stall/encoder-timeout/anomaly checks, the speed ramp and the
+//! in-flight IMU heading or curve-yaw correction. A straight target drive hands
+//! off to the shared **Travel Landing** in [`crate::travel`] and completes only
+//! at Braked Rest inside its progress tolerance; a continuous drive never
+//! completes.
 //!
 //! # Geometry
 //!
@@ -31,7 +32,10 @@
 //! Straight drives capture a heading reference on the first yaw sample and hold
 //! it with a proportional heading correction, clamped by the current ramp speed.
 //! Without a fresh yaw sample the drive keeps running open-loop on the encoders;
-//! there is no IMU-loss fault.
+//! there is no IMU-loss fault. The in-flight heading loop is unchanged by the
+//! Travel Landing: the drive ramps down, hands off short, brakes and completes
+//! through the landing's Braked Rest, stop measurement and travel Correction
+//! Steps.
 //!
 //! It is a pure step machine. It never reads a clock, starts a sensor, commands
 //! a motor or allocates: every timestamp comes from the [`Observation`], and
@@ -44,15 +48,16 @@ use motor_cal::{Direction, DirectionalDistanceScale};
 
 use crate::{
     CompletionTelemetry, DriveDirection, DriveDistanceKind, DriveFault, DriveOutcome, EncoderSample, IntentAction,
-    Observation, Step, TurnDirection, YawSample,
+    Observation, Step, StopModel, TurnDirection, YawSample,
+    travel::{
+        self, ProgressMeasure, STRAIGHT_PROGRESS_TOLERANCE_REVS, TravelHandoff, TravelHandoffTimes, TravelLanding,
+        TravelTrackSeed,
+    },
+    yaw_rate::PositionRateEstimator,
 };
 
 // ── Distance control constants ───────────────────────────────────────────────
 
-/// Distance drive ramp-down begins when remaining revolutions drop below this value.
-const RAMP_DOWN_START_REVS: f32 = 0.25;
-/// Minimum speed during ramp-down (0-100).
-const MIN_SPEED: u8 = 40;
 /// Maximum speed clamp for distance driving (0-100).
 const MAX_SPEED: u8 = 100;
 /// Completion tolerance for distance driving (revolutions).
@@ -115,18 +120,6 @@ const fn signed_speed(speed: u8, direction: DriveDirection) -> i8 {
     }
 }
 
-/// Compute the ramp-down speed for a drive approaching its target.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn ramp_speed(base_speed: u8, remaining: f32) -> u8 {
-    if remaining <= RAMP_DOWN_START_REVS {
-        let factor = (remaining / RAMP_DOWN_START_REVS).clamp(0.0, 1.0);
-        let scaled = roundf(f32::from(base_speed) * factor) as u8;
-        scaled.clamp(MIN_SPEED, MAX_SPEED)
-    } else {
-        base_speed.min(MAX_SPEED)
-    }
-}
-
 /// The next poll inside the heading-reference wait, never past its bound.
 const fn heading_poll_deadline(now_ms: u64, deadline_ms: u64) -> u64 {
     let polled = now_ms.saturating_add(HEADING_REFERENCE_POLL_MS);
@@ -161,6 +154,8 @@ enum Phase {
     },
     /// The completion stop has been emitted; the terminal `Finished` follows.
     Stopping,
+    /// The straight drive has handed off to the shared Travel Landing.
+    TravelLanding,
     /// The terminal `Finished` action has been emitted.
     Finished,
 }
@@ -233,6 +228,12 @@ pub struct DistanceState {
     right_moved_since_start: bool,
     /// Start time (ms) used for duration telemetry.
     started_at_ms: u64,
+    /// Filtered travel-rate estimator for the straight approach and handoff.
+    travel_estimator: PositionRateEstimator,
+    /// Observed stop behaviour used for the straight Predicted Rest handoff.
+    travel_stop_model: StopModel,
+    /// The Travel Landing, present once a straight drive has handed off.
+    travel: Option<TravelLanding>,
     /// Where the step machine is between adapter actions.
     phase: Phase,
     /// The terminal outcome, recorded when the completion stop is emitted and
@@ -332,6 +333,9 @@ impl DistanceState {
             left_moved_since_start: false,
             right_moved_since_start: false,
             started_at_ms,
+            travel_estimator: PositionRateEstimator::new(),
+            travel_stop_model: StopModel::new(),
+            travel: None,
             phase: Phase::Start,
             pending_outcome: None,
             outcome: None,
@@ -373,6 +377,7 @@ impl DistanceState {
                 self.phase = Phase::Finished;
                 self.make_step(IntentAction::Finished)
             }
+            Phase::TravelLanding => self.travel_step(obs),
             Phase::Finished => self.make_step(IntentAction::Finished),
         }
     }
@@ -392,7 +397,11 @@ impl DistanceState {
     fn start(&mut self, obs: &Observation) -> Step {
         // Early exit for a target inside the completion tolerance: finish with
         // zero progress before any motor command.
-        if self.mode == Mode::Target && self.target_inner_revs <= TOLERANCE_REVS {
+        let tolerance = match self.kind {
+            DriveDistanceKind::Straight { .. } => STRAIGHT_PROGRESS_TOLERANCE_REVS,
+            DriveDistanceKind::CurveArc { .. } => TOLERANCE_REVS,
+        };
+        if self.mode == Mode::Target && self.target_inner_revs <= tolerance {
             self.outcome = Some(DriveOutcome::Completed {
                 telemetry: CompletionTelemetry::DriveDistance {
                     achieved_left_revs: 0.0,
@@ -490,19 +499,30 @@ impl DistanceState {
 
         // Only a target drive can finish and ramp.
         let base_speed = match self.mode {
-            Mode::Target => {
-                let remaining = (self.target_inner_revs - self.inner_progress()).max(0.0);
-                if remaining <= TOLERANCE_REVS {
-                    // The terminal observation's yaw is the controller's final
-                    // heading even though no further correction is commanded.
-                    self.drain_imu(obs.yaw);
-                    let telemetry = self.make_telemetry(now_ms);
-                    self.pending_outcome = Some(DriveOutcome::Completed { telemetry });
-                    self.phase = Phase::Stopping;
-                    return self.make_step(IntentAction::SetTracks { left: 0, right: 0 });
+            Mode::Target => match self.kind {
+                DriveDistanceKind::Straight { .. } => {
+                    let remaining = self.target_inner_revs - self.inner_progress();
+                    if travel::should_handoff(remaining, self.travel_estimator.rate_per_ms(), self.travel_stop_model) {
+                        self.drain_imu(obs.yaw);
+                        self.begin_travel_landing(now_ms);
+                        return self.make_step(IntentAction::BrakeAll);
+                    }
+                    travel::approach_speed(self.base_speed, remaining.max(0.0))
                 }
-                ramp_speed(self.base_speed, remaining)
-            }
+                DriveDistanceKind::CurveArc { .. } => {
+                    let remaining = (self.target_inner_revs - self.inner_progress()).max(0.0);
+                    if remaining <= TOLERANCE_REVS {
+                        // The terminal observation's yaw is the controller's final
+                        // heading even though no further correction is commanded.
+                        self.drain_imu(obs.yaw);
+                        let telemetry = self.make_telemetry(now_ms);
+                        self.pending_outcome = Some(DriveOutcome::Completed { telemetry });
+                        self.phase = Phase::Stopping;
+                        return self.make_step(IntentAction::SetTracks { left: 0, right: 0 });
+                    }
+                    travel::approach_speed(self.base_speed, remaining)
+                }
+            },
             // No target: run at the commanded speed until an interrupt arrives.
             Mode::Continuous => self.base_speed.min(MAX_SPEED),
         };
@@ -571,6 +591,11 @@ impl DistanceState {
         self.accumulated_right_revs += f32::from(right_delta) / self.counts_per_rev;
         self.accumulated_left_counts = self.accumulated_left_counts.saturating_add(u32::from(left_delta));
         self.accumulated_right_counts = self.accumulated_right_counts.saturating_add(u32::from(right_delta));
+
+        if self.mode == Mode::Target && matches!(self.kind, DriveDistanceKind::Straight { .. }) {
+            let progress = self.inner_progress();
+            self.travel_estimator.update(progress, measurement.timestamp_ms);
+        }
 
         EncoderRead::Progress
     }
@@ -646,6 +671,57 @@ impl DistanceState {
         (left_speed, right_speed)
     }
 
+    /// Seed the shared Travel Landing from the straight Undershoot Handoff.
+    fn begin_travel_landing(&mut self, now_ms: u64) {
+        let seed = TravelTrackSeed {
+            counts_per_rev: self.counts_per_rev,
+            measure: ProgressMeasure::LimitingTrack,
+            left_revs: self.accumulated_left_revs,
+            right_revs: self.accumulated_right_revs,
+            left_counts: i32::try_from(self.accumulated_left_counts).unwrap_or(i32::MAX),
+            right_counts: i32::try_from(self.accumulated_right_counts).unwrap_or(i32::MAX),
+            last_encoder: self.last_encoder_measurement,
+            last_encoder_timestamp_ms: self.last_encoder_timestamp_ms,
+            last_encoder_seen_ms: self.last_encoder_seen_ms,
+        };
+        self.travel = Some(TravelLanding::new(TravelHandoff {
+            target_revs: self.target_inner_revs,
+            tolerance_revs: STRAIGHT_PROGRESS_TOLERANCE_REVS,
+            direction: self.direction,
+            track: seed,
+            times: TravelHandoffTimes { now_ms },
+            estimator: self.travel_estimator,
+            stop_model: self.travel_stop_model,
+        }));
+        self.phase = Phase::TravelLanding;
+    }
+
+    /// Advance the Travel Landing and publish its terminal outcome.
+    fn travel_step(&mut self, obs: &Observation) -> Step {
+        let Some(travel) = self.travel.as_mut() else {
+            return self.fail(DriveFault::TravelTimeout, obs.now_ms);
+        };
+        let action = travel.step(obs);
+        self.accumulated_left_revs = travel.left_revs();
+        self.accumulated_right_revs = travel.right_revs();
+        self.accumulated_left_counts = u32::try_from(travel.left_counts().max(0)).unwrap_or(u32::MAX);
+        self.accumulated_right_counts = u32::try_from(travel.right_counts().max(0)).unwrap_or(u32::MAX);
+
+        if matches!(action, IntentAction::Finished) {
+            let fault = travel
+                .take_terminal()
+                .map_or(Some(DriveFault::TravelTimeout), |terminal| terminal.fault);
+            let telemetry = self.make_telemetry(obs.now_ms);
+            self.outcome = Some(match fault {
+                Some(fault) => DriveOutcome::Failed { fault, telemetry },
+                None => DriveOutcome::Completed { telemetry },
+            });
+            self.phase = Phase::Finished;
+        }
+
+        self.make_step(action)
+    }
+
     /// Build the telemetry snapshot for a completion, failure or cancellation.
     const fn make_telemetry(&self, now_ms: u64) -> CompletionTelemetry {
         match self.mode {
@@ -711,14 +787,29 @@ impl DistanceState {
     /// latest yaw, the captured heading reference, the track speeds and the wait
     /// deadline are the useful fields.
     #[cfg(feature = "trace")]
-    const fn trace(&self, action: IntentAction) -> crate::Trace {
+    fn trace(&self, action: IntentAction) -> crate::Trace {
         let (left, right) = match action {
-            IntentAction::SetTracks { left, right } => (Some(left), Some(right)),
+            IntentAction::SetTracks { left, right } | IntentAction::CorrectionStep { left, right } => {
+                (Some(left), Some(right))
+            }
             _ => (None, None),
         };
         let deadline_ms = match action {
             IntentAction::WaitUntil { deadline_ms } => Some(deadline_ms),
             _ => None,
+        };
+        let travel = self.travel.as_ref();
+        let straight_target = self.mode == Mode::Target && matches!(self.kind, DriveDistanceKind::Straight { .. });
+        let (travel_rate_revs_per_ms, predicted_rest_revs) = match travel {
+            Some(travel) => (travel.rate_revs_per_ms(), Some(travel.predicted_rest_revs())),
+            None if straight_target => {
+                let rate = self.travel_estimator.rate_per_ms();
+                let predicted = self
+                    .travel_stop_model
+                    .predicted_rest_position(self.inner_progress(), rate);
+                (rate, Some(predicted))
+            }
+            None => (None, None),
         };
 
         crate::Trace {
@@ -747,14 +838,20 @@ impl DistanceState {
             deadline_ms,
             yaw_rate_deg_per_ms: None,
             predicted_rest_yaw_deg: None,
+            travel_rate_revs_per_ms,
+            predicted_rest_revs,
+            travel_slip: travel.and_then(TravelLanding::slip),
+            travel_stop_encoder_revs: travel.and_then(TravelLanding::stop_encoder_revs),
+            travel_imu_displacement_cm: travel.and_then(TravelLanding::imu_displacement_cm),
+            travel_step_response: travel.and_then(TravelLanding::step_response),
             handoff_state: None,
-            correction_step: None,
-            step_outcome: None,
+            correction_step: travel.map(TravelLanding::step_index),
+            step_outcome: travel.and_then(TravelLanding::step_outcome),
             correction_rest_delta_deg: None,
             correction_step_target_yaw_deg: None,
-            correction_effort: None,
-            correction_retry: None,
-            correction_stalled: None,
+            correction_effort: travel.map(TravelLanding::effort),
+            correction_retry: travel.map(TravelLanding::retry),
+            correction_stalled: travel.map(TravelLanding::stalled),
         }
     }
 }

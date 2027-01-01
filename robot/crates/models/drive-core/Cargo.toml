@@ -37,6 +37,10 @@ name = "distance"
 required-features = ["std"]
 
 [[test]]
+name = "travel"
+required-features = ["std"]
+
+[[test]]
 name = "continuous"
 required-features = ["std"]
 
