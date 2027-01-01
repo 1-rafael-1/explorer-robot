@@ -454,7 +454,9 @@ pub struct Trace {
     /// at if it brakes now.
     pub predicted_rest_revs: Option<f32>,
     /// Latest travel stop's slip flag: encoder travel and IMU body motion
-    /// disagreed.
+    /// disagreed on movement (a movement-vs-still diagnostic; magnitudes are
+    /// logged through `travel_stop_encoder_revs` and
+    /// `travel_imu_displacement_cm`).
     pub travel_slip: Option<bool>,
     /// Latest measured encoder travel through a travel brake, in sprocket
     /// revolutions.

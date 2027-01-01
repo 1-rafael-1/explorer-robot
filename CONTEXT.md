@@ -289,7 +289,7 @@ The `drive` module tree owns all motion control. Commands flow through a thin di
   _Avoid_: slip ratio, slip response (ambiguous with **Start Slip**)
 - **Predicted Rest** — The heading or the travel distance the robot is expected to come to rest at if it brakes now, estimated from the current rate and the observed stop behaviour; used to time the **Undershoot Handoff** and the end of a **Correction Step**.
   _Avoid_: predicted stop, stopping point
-- **Braked Rest** — The confirmed stationary state after a **Short Brake**: for a rotation, heading inside a small window for a hold period; for a travel, the body still by gravity-referenced accelerometer and quiet gyro. It is the only state where **Fine Correction** or a **Travel Landing** accepts convergence.
+- **Braked Rest** — The confirmed stationary state after a **Short Brake**: for a rotation, heading inside a small window for a hold period; for a travel, the body still by gravity-referenced accelerometer (gravity cancelled per sample from the DMP roll/pitch attitude, with sensor bias owned by the **DMP Bias Snapshot**) and quiet gyro. It is the only state where **Fine Correction** or a **Travel Landing** accepts convergence.
   _Avoid_: settle, settling (that is **DMP Settling**)
 - **DMP Settling** — The DMP filter's start-up transient after a fresh start, which must pass before a heading is anchored or trusted.
   _Avoid_: IMU warm-up, settle (unqualified)
@@ -305,7 +305,7 @@ The `drive` module tree owns all motion control. Commands flow through a thin di
 
 ### Travel Landing
 
-- **Travel Landing** — The shared end-of-drive phase of a straight or arc **Drive Distance**: a ramp-down to a low rolling speed, an **Undershoot Handoff**, an IMU-confirmed **Braked Rest**, a stop measured from the encoders with the IMU as motion and slip truth, and travel **Correction Steps** until progress is inside tolerance. It learns only at the stop where the robot actually is and carries nothing from an earlier drive.
+- **Travel Landing** — The shared end-of-drive phase of a straight or arc **Drive Distance**: a ramp-down to a low rolling speed, an **Undershoot Handoff**, an IMU-confirmed **Braked Rest**, a stop measured from the encoders with the IMU as motion and slip truth (the `slip` flag is a movement-vs-still disagreement; encoder stop travel and IMU displacement are logged separately), and travel **Correction Steps** until progress is inside tolerance. Gravity is cancelled per sample from the DMP attitude and sensor bias is owned by the **DMP Bias Snapshot**; the calibrated stillness thresholds are applied to that residual rather than to a per-stop static reference. It learns only the local per-stop **StopModel** and **Step Response** and carries nothing from an earlier drive.
   _Avoid_: arrival, auto-stop, position correction
 - **Travel Correction Step** — A **Correction Step** in the direction of travel, both tracks moving together from rest; otherwise the same adaptive effort, stall-retry ladder, **Step Response** adaptation and **Braked Rest** acceptance as a rotation step.
   _Avoid_: creep, nudge

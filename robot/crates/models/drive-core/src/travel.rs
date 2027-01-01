@@ -4,12 +4,18 @@
 //! speed and brakes short through an **Undershoot Handoff** using **Predicted
 //! Rest** plus a margin. **Braked Rest** is confirmed from the body — the
 //! gravity-referenced accelerometer and quiet gyro of [`BodyMotion`] — never
-//! from encoder silence alone.
+//! from encoder silence alone. Gravity is cancelled per sample from the DMP
+//! roll/pitch attitude and sensor bias is owned by the DMP Bias Snapshot
+//! calibration; there is no per-stop static accelerometer reference, and the
+//! calibrated stillness thresholds apply to that per-sample residual.
 //!
 //! The stop is measured from the encoder travel through the brake while the IMU
-//! is the motion and slip truth. A disagreement raises a slip flag and the
-//! accelerometer-derived displacement is recorded for the trace; neither ever
-//! enters the control loop. Encoders remain the distance measure.
+//! is the motion and slip truth. A movement-vs-still disagreement between the
+//! encoder travel and the body motion raises the slip flag, while the encoder
+//! stop travel and the logged-only accelerometer-derived displacement are
+//! recorded for the trace (a magnitude disagreement is visible through those
+//! two values, not the flag). Neither ever enters the control loop. Encoders
+//! remain the distance measure.
 //!
 //! Travel **Correction Steps** then close the remaining gap from rest, both
 //! tracks moving together in the travel direction through the guard-bypassing
@@ -49,15 +55,23 @@ const GRAVITY_MPS2: f32 = 9.806_65;
 
 /// Compute the ramp-down speed for a travel drive approaching its target.
 ///
-/// The ramp end speed is the low rolling approach speed, raised to the loaded
-/// calibration floor when that floor is higher so the slowest approach keeps
-/// the Motor Calibration Curve and Direction Speed Trim in force.
+/// The ramp end speed is the low rolling approach speed. When the requested
+/// base speed is at or above the loaded calibration floor, the ramp end speed
+/// is raised to that floor (capped at [`MAX_SPEED`]) so the slowest approach
+/// keeps the Motor Calibration Curve and Direction Speed Trim in force. A drive
+/// requested below the floor is not lifted to it: its ramp end speed stays the
+/// low rolling [`APPROACH_END_SPEED`], where the curve and trim are bypassed
+/// anyway.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn approach_speed(base_speed: u8, remaining_revs: f32, approach_floor: u8) -> u8 {
     if remaining_revs <= RAMP_DOWN_START_REVS {
         let factor = (remaining_revs / RAMP_DOWN_START_REVS).clamp(0.0, 1.0);
         let scaled = roundf(f32::from(base_speed) * factor) as u8;
-        let end_speed = APPROACH_END_SPEED.max(approach_floor).min(MAX_SPEED);
+        let end_speed = if base_speed >= approach_floor {
+            APPROACH_END_SPEED.max(approach_floor).min(MAX_SPEED)
+        } else {
+            APPROACH_END_SPEED.min(MAX_SPEED)
+        };
         scaled.clamp(end_speed, MAX_SPEED)
     } else {
         base_speed.min(MAX_SPEED)
@@ -361,7 +375,9 @@ pub struct TravelLanding {
     last_stop_encoder_revs: Option<f32>,
     /// Latest logged-only accelerometer-derived displacement (cm).
     last_imu_displacement_cm: Option<f32>,
-    /// Latest stop's slip flag: encoder travel and body motion disagreed.
+    /// Latest stop's slip flag: encoder travel and body motion disagreed on
+    /// whether the robot moved (a movement-vs-still diagnostic; magnitudes are
+    /// logged separately).
     last_slip: Option<bool>,
     /// Latest valid travel Step Response ratio.
     last_step_response: Option<f32>,
@@ -786,7 +802,12 @@ impl TravelLanding {
         self.estimator.rate_per_ms()
     }
 
-    /// The latest stop's slip flag.
+    /// The latest stop's slip flag: the encoder stop travel and body motion
+    /// disagreed on whether the robot moved.
+    ///
+    /// A magnitude disagreement is not included in the flag; the logged
+    /// `stop_encoder_revs` and `imu_displacement_cm` carry both magnitudes for
+    /// the trace.
     #[cfg(feature = "trace")]
     #[must_use]
     pub const fn slip(&self) -> Option<bool> {

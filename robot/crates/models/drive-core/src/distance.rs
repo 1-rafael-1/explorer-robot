@@ -782,10 +782,10 @@ impl DistanceState {
             };
             let corrected_left = (roundf(f32::from(left_speed) + correction) as i8).clamp(-100, 100);
             let corrected_right = (roundf(f32::from(right_speed) - correction) as i8).clamp(-100, 100);
-            return self.clamp_approach_floor(corrected_left, corrected_right);
+            return self.clamp_approach_floor(corrected_left, corrected_right, ramp_speed);
         }
 
-        self.clamp_approach_floor(left_speed, right_speed)
+        self.clamp_approach_floor(left_speed, right_speed, signed_base.unsigned_abs())
     }
 
     /// The quieted straight target-drive heading correction for one control
@@ -880,18 +880,21 @@ impl DistanceState {
 
     /// Hold both corrected track magnitudes at or above the approach floor.
     ///
-    /// The lower bound is the smaller of the intent's requested base speed and
-    /// the loaded calibration floor, so a drive requested below the floor is not
-    /// lifted to it. When heading correction pushes the slower track below the
-    /// bound, both tracks are raised by the shortfall: the slower track reaches
-    /// the floor and the faster track rises with it, preserving the heading
-    /// correction differential. The ±100 bounds still apply.
+    /// The lower bound is the loaded calibration floor capped by the current
+    /// pre-correction command speed (the ramped or base speed passed into the
+    /// heading correction) and `MAX_SPEED`. A drive requested below the floor is
+    /// therefore not lifted to it, and its approach ramp may slow below the base
+    /// speed without the heading correction raising it again. When heading
+    /// correction pushes the slower track below the bound, both tracks are
+    /// raised by the shortfall: the slower track reaches the bound and the faster
+    /// track rises with it, preserving the heading correction differential. The
+    /// ±100 bounds still apply.
     #[allow(clippy::cast_possible_wrap)]
-    fn clamp_approach_floor(&self, left: i8, right: i8) -> (i8, i8) {
+    fn clamp_approach_floor(&self, left: i8, right: i8, command_speed: u8) -> (i8, i8) {
         if self.mode != Mode::Target || self.approach_floor == 0 {
             return (left, right);
         }
-        let floor = self.approach_floor.min(self.base_speed).min(MAX_SPEED);
+        let floor = self.approach_floor.min(command_speed).min(MAX_SPEED);
         let left_magnitude = left.unsigned_abs();
         let right_magnitude = right.unsigned_abs();
         let min_magnitude = left_magnitude.min(right_magnitude);

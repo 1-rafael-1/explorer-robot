@@ -161,6 +161,10 @@ const HEADING_RATE_WINDOW_MS: u64 = 400;
 const VERIFY_DISTANCE_CM: f32 = 25.0;
 
 /// Speed of the candidate-tuning verification drive, in percent.
+///
+/// Below the usual calibrated floor: a sub-floor requested speed is not lifted
+/// to the floor, so the drive stays at 40 % and its approach ramp ends at the
+/// low rolling approach speed.
 const VERIFY_SPEED: u8 = 40;
 
 // ── Operator-visible reasons ─────────────────────────────────────────────────

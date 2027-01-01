@@ -185,6 +185,10 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: distance_approach_floor,
     },
     Scenario {
+        name: "distance_sub_floor_approach",
+        run: distance_sub_floor_approach,
+    },
+    Scenario {
         name: "distance_tolerance_completion",
         run: distance_tolerance_completion,
     },
@@ -291,6 +295,10 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "distance_heading_approach_floor",
         run: distance_heading_approach_floor,
+    },
+    Scenario {
+        name: "distance_heading_sub_floor_approach",
+        run: distance_heading_sub_floor_approach,
     },
     Scenario {
         name: "distance_no_imu",
@@ -2209,6 +2217,25 @@ fn distance_approach_floor() -> Result<(), &'static str> {
     )
 }
 
+/// A drive requested below the loaded Calibration Floor is not lifted to it:
+/// the ramp reaches the low rolling 15 % approach speed.
+fn distance_sub_floor_approach() -> Result<(), &'static str> {
+    let params = straight_with_floor(2.1, DRIVE_FORWARD, 40, 50)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(4), |now| {
+        let encoder = match now {
+            1_020 => encoder(500, 500, now),
+            1_040 => encoder(515, 515, now),
+            _ => None,
+        };
+        (encoder, Some(sample(now, 0.0)))
+    })?;
+
+    expect_actions(
+        &run,
+        &[set_tracks(40, 40), wait(1_020), wait(1_040), set_tracks(15, 15)],
+    )
+}
+
 /// A moving sample inside tolerance brakes for Braked Rest instead of completing.
 fn distance_tolerance_completion() -> Result<(), &'static str> {
     let params = straight(2.08, DRIVE_FORWARD, 60)?;
@@ -3118,6 +3145,28 @@ fn distance_heading_approach_floor() -> Result<(), &'static str> {
     expect_actions(
         &run,
         &[set_tracks(50, 50), wait(1_020), wait(1_040), set_tracks(52, 50)],
+    )
+}
+
+/// Heading correction on a sub-floor approach ramp holds the current 15 % ramp
+/// command as its floor instead of lifting the drive back to base or floor.
+fn distance_heading_sub_floor_approach() -> Result<(), &'static str> {
+    let params = straight_with_floor(20.0, DRIVE_FORWARD, 40, 50)?;
+    let run = run_drive_sim_limited(params, START_MS, Some(4), |now| {
+        let encoder = match now {
+            1_020 => encoder(0, 0, now),
+            1_040 => encoder(162, 162, now),
+            _ => None,
+        };
+        let yaw_deg = if now == 1_040 { 3.0 } else { 0.0 };
+        (encoder, Some(sample(now, yaw_deg)))
+    })?;
+
+    // The first 40 ms tick gives a rate-limited 0.8 correction: 16 / 14,
+    // raised by the 1-unit shortfall to the 15 % ramp speed to 17 / 15.
+    expect_actions(
+        &run,
+        &[set_tracks(40, 40), wait(1_020), wait(1_040), set_tracks(17, 15)],
     )
 }
 

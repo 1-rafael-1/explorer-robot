@@ -24,8 +24,15 @@
 //! | Fixed design policy — encoder detection, body and Fine Correction | [`ENCODER_ANOMALY_WINDOW_MS`], [`STARTUP_GRACE_MS`], [`STALL_TIMEOUT_MS`], [`ENCODER_TIMEOUT_MS`], [`BODY_MOTION_STALE_MS`], [`MAX_ITERATIONS`], [`FINE_EARLY_STOP_STEP_FRACTION`], [`REST_TIMEOUT_MS`], [`REST_POLL_MS`], [`REST_WINDOW_MS`], [`STEP_RESPONSE_KEEP_EFFORT`], [`STEP_RESPONSE_FULL_REDUCTION`], [`STEP_SPEED_RETRY_STEP`], [`STEP_TIMEOUT_MS`], [`STALL_WINDOW_MS`], [`POLL_INTERVAL_MS`], [`RESPONSE_GAIN_ALPHA`], [`MIN_RESPONSE_GAIN`], [`MAX_RESPONSE_GAIN`], [`MIN_PREDICTED_STEP_DELTA_DEG`] |
 //! | Fixed design policy — rotation main phase | [`SPEED_MAX`], [`SPEED_MIN`], [`STATIONARY_SPEED_MIN`], [`STATIONARY_STALL_SPEED`], [`MAIN_STALL_MOVE_DEG`], [`MAIN_STALL_WINDOW_MS`], [`TOLERANCE_DEG`], [`CORRECTION_DEADBAND_DEG`], [`CORRECTION_TIMEOUT_MS`], [`RAMP_DOWN_START_DEG`], [`CORRECTION_MAX_FLIPS`], [`TIMEOUT_MS`], [`IMU_WAIT_TIMEOUT_MS`], [`ROTATION_CONTROL_INTERVAL_MS`], [`SPEED_DIFF_MAX`], [`HANDOFF_MARGIN_DEG`] |
 //! | Fixed design policy — yaw-rate filtering and stop blending | [`RATE_FILTER_TAU_MS`], [`FINE_STEP_RATE_FILTER_TAU_MS`], [`MAX_SAMPLE_GAP_MS`], [`STOP_OBSERVE_ALPHA`] |
-//! | Locally learned per stop (not in this module) | the `StopModel` stopping time, Step Response adaptation / response gain and the static gravity/bias reference |
+//! | Locally learned per stop (not in this module) | the `StopModel` stopping time and Step Response adaptation / response gain |
 //! | Inherited curve constants, still read by the inherited `CurveArc` path and to be retired when the ADR-0073 arc law lands | [`TOLERANCE_REVS`], [`CURVE_YAW_KP`], [`CURVE_YAW_MAX_CORRECTION`] |
+//!
+//! Body stillness is not a learned reference: [`STILL_ACCEL_RESIDUAL_G`] and
+//! [`STILL_GYRO_DPS`] are calibrated thresholds applied to the per-sample
+//! gravity-referenced residual from [`crate::BodyMotion::from_observation`] and
+//! the raw gyro. Gravity is cancelled per sample from the DMP roll/pitch
+//! attitude, and sensor bias is handled by the DMP Bias Snapshot calibration;
+//! no static accelerometer reference is captured at rest.
 //!
 //! True physics and hardware-geometry constants do not belong here: standard
 //! gravity stays with the logged-only accelerometer displacement in the Travel
@@ -429,6 +436,10 @@ pub const BODY_MOTION_STALE_MS: u64 = 500;
 
 /// Largest gravity-referenced accelerometer residual that still reads as still
 /// (g).
+///
+/// Applied to the per-sample attitude-compensated residual from
+/// [`crate::BodyMotion::from_observation`]; sensor bias is owned by the DMP
+/// Bias Snapshot calibration.
 ///
 /// Provenance: provisional; set from the floor captures, not guessed in
 /// advance.

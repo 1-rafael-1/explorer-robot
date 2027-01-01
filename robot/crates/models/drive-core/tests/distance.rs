@@ -412,6 +412,25 @@ fn the_ramp_holds_the_calibration_floor_above_the_approach_end_speed() {
 }
 
 #[test]
+fn the_ramp_of_a_sub_floor_drive_ends_at_the_approach_end_speed() {
+    // Base 40 % is below the 50 % Calibration Floor, so the floor does not lift
+    // the drive. After 15 counts of the 21-count target, 6 counts (0.0316 rev)
+    // remain: the scale term round(40 × 0.0316 / 0.75) = 2 is floored to the low
+    // rolling approach speed of 15 %, not raised to the 50 % floor.
+    let mut intent = Intent::new(straight_with_floor(2.1, FORWARD, 40, 50), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 40, right: 40 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(500, 500, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    assert_eq!(
+        step(&mut intent, 1_040, enc(515, 515, 1_040), yaw(0.0, 1_040)),
+        IntentAction::SetTracks { left: 15, right: 15 }
+    );
+}
+
+#[test]
 fn a_low_calibration_floor_keeps_the_approach_end_speed() {
     // A 10 % Calibration Floor is below the 15 % approach floor, so the end
     // speed stays 15 %.
@@ -1299,6 +1318,28 @@ fn the_heading_correction_does_not_lift_a_base_below_the_floor() {
     assert_eq!(
         hold_heading(&mut intent, 1_040, 80, 5.0, 999),
         IntentAction::SetTracks { left: 52, right: 40 }
+    );
+}
+
+#[test]
+fn the_heading_correction_does_not_lift_a_sub_floor_approach_ramp() {
+    // Base 40 % below the 50 % floor; the 20 cm target leaves 38 counts
+    // (0.1999 rev) after the first encoder sample, so the ramp speed is the
+    // 15 % low rolling approach speed rather than the floor. A first 3° heading
+    // error gives the rate-limited 0.8 correction: round(15 + 0.8) = 16 and
+    // round(15 − 0.8) = 14. The floor is capped by the current pre-correction
+    // ramp speed (15), so the 1-unit shortfall raises both to 17 / 15 rather
+    // than lifting the drive back to the 40 % base or 50 % floor.
+    let mut intent = Intent::new(straight_with_floor(20.0, FORWARD, 40, 50), START_MS);
+    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 40, right: 40 });
+    assert_eq!(
+        step(&mut intent, 1_020, enc(0, 0, 1_020), yaw(0.0, 1_020)),
+        IntentAction::WaitUntil { deadline_ms: 1_040 }
+    );
+
+    assert_eq!(
+        step(&mut intent, 1_040, enc(162, 162, 1_040), yaw(3.0, 1_040)),
+        IntentAction::SetTracks { left: 17, right: 15 }
     );
 }
 

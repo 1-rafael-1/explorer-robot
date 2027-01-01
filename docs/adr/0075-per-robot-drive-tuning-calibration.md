@@ -18,7 +18,9 @@ back to the compiled `tuning.rs` defaults with an operator-visible state when no
 valid record applies.
 
 **Status:** accepted; amends ADR-0074's no-new-calibration consequence for
-robot-intrinsic drive tuning only.
+robot-intrinsic drive tuning only; amended 2027-01-01 (body stillness is a
+per-sample attitude-compensated threshold, not a locally learned static
+reference).
 
 **Considered Options**
 
@@ -126,6 +128,18 @@ robot-intrinsic drive tuning only.
   hands-on and Remote-refused.
 - No Link Protocol, Bridge or Remote change is introduced; the robot package
   version bumps with the feature under the normal versioning practice.
+
+---
+
+**Amendment (2027-01-01, gravity/bias classification).** The locally learned
+per-stop state is the `StopModel` stopping time and Step Response adaptation;
+there is no static gravity/bias reference. Gravity is cancelled per sample from
+the DMP roll/pitch attitude (`body_motion`) and sensor bias is owned by the DMP
+Bias Snapshot calibration, so the calibrated stillness thresholds in the
+Drive Tuning record are applied to the per-sample attitude-compensated
+residual and the quiet gyro. The record format, stored fields, runtime plumbing
+and calibration phases are unchanged (the static-rest capture measures the
+stillness thresholds it already stored).
 
 **References**
 

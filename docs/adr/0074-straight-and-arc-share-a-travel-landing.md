@@ -14,7 +14,8 @@ stays a separate shared **Fine Correction** extracted from Rotate Exact.
 (straight in-flight heading loop quieted); amended 2027-01-01 (straight in-flight heading loop
 integral action); amended 2027-01-01 (straight heading damping and per-handoff landing
 tolerance); amended 2027-01-01 (straight fine landing resolution, fallback and short-step
-stopping); amended 2027-01-01 (per-robot drive tuning calibration).
+stopping); amended 2027-01-01 (per-robot drive tuning calibration); amended 2027-01-01
+(per-sample attitude gravity compensation, no per-stop static reference).
 
 **Considered Options**
 
@@ -220,3 +221,16 @@ stop/deceleration profile and no accelerometer calibration, and the floor-depend
 Distance Scale + Direction Speed Trim stay with Distance Calibration on the floor in use. The
 Drive Tuning Calibration is panel-only with no wire `ProcedureId`, Catalogue, Link Protocol,
 Bridge or Remote change.
+
+---
+
+**Amendment (2027-01-01, per-sample attitude gravity compensation instead of a per-stop static
+reference).** The considered option above mentions a static accelerometer reference taken at the
+first **Braked Rest**; no such per-stop reference is implemented or needed. Gravity is cancelled
+per sample from the DMP roll/pitch attitude in the body-motion conversion, and sensor bias is
+owned by the DMP Bias Snapshot calibration (and Attitude Zero). **Braked Rest** stillness applies
+the calibrated thresholds to that per-sample attitude-compensated residual and the quiet gyro.
+The conversion stays pure and host-testable, no persistent or per-stop accelerometer calibration
+is stored, and the rest checks were validated across floors; the Travel Landing's local
+`StopModel` and Step Response learning and the no stored deceleration-profile rule are unchanged.
+No control behaviour changes.
