@@ -31,8 +31,12 @@
 //!    measured rest delta adapts the next step. No convergence or telemetry is
 //!    accepted from a moving sample.
 //! 2. **Iteration entry** — converge at the resting yaw if
-//!    `|error| <= tolerance_deg` supplied by the handoff. Otherwise emit the
-//!    next **Correction Step**
+//!    `|error| <= tolerance_deg` supplied by the handoff. A landing with an
+//!    optional fallback tolerance also completes at the resting yaw when the
+//!    remaining error is no larger than half the last measured step rest delta
+//!    (`|error| <= FINE_EARLY_STOP_STEP_FRACTION × |rest delta|`) and inside
+//!    that fallback, because another full step would likely worsen the resting
+//!    error. Otherwise emit the next **Correction Step**
 //!    from rest at the adaptive step effort, toward the error's direction; a
 //!    reversal happens only when the resting error has crossed the target. When
 //!    an earlier step's measured rest delta exceeded its predicted delta, the
@@ -54,20 +58,34 @@
 //! 4. **Post-step Braked Rest** — evaluate at the resting yaw. Convergence
 //!    finishes at that resting yaw; otherwise increment the iteration and
 //!    continue. After [`MAX_ITERATIONS`] steps without convergence the
-//!    correction is exhausted. The owning phase's overall deadline also bounds
+//!    correction is exhausted unless the resting error is inside the handoff's
+//!    optional bounded fallback, in which case it completes at that resting
+//!    yaw. The owning phase's overall deadline also bounds
 //!    every phase and fails with the deadline fault the owning phase supplied
 //!    (`RotationTimeout` for a turn, `HeadingTimeout` for a straight drive's
 //!    rest heading landing).
+//!
+//! # Landing policy
+//!
+//! [`Handoff::policy`] carries the fine-landing policy so the default Rotate
+//! Exact path is unchanged: no fallback and the rotation rate filter and stop
+//! observation gate. A straight rest heading landing passes the 0.2° target
+//! tolerance, the bounded 0.5° fallback and `responsive_short_steps`, which
+//! uses the more responsive fine yaw-rate filter and lower stop-observation
+//! rate gate so Predicted Rest tracks short steps and the stop model learns
+//! their stops. Every completion, including a fallback completion, is accepted
+//! only at confirmed Braked Rest.
 
 use drive_geometry::angle::normalize_angle_deg;
 
 use crate::{
     DriveFault, IntentAction, Observation, RotationDirection, StepOutcome, YawRateEstimator, YawSample,
     tuning::{
-        MAX_ITERATIONS, MAX_RESPONSE_GAIN, MIN_PREDICTED_STEP_DELTA_DEG, MIN_RESPONSE_GAIN,
-        MOTION_ONSET_RATE_DEG_PER_MS, POLL_INTERVAL_MS, RESPONSE_GAIN_ALPHA, REST_DELTA_DEG, REST_POLL_MS,
-        REST_TIMEOUT_MS, REST_WINDOW_MS, STALL_WINDOW_MS, STEP_RESPONSE_FULL_REDUCTION, STEP_RESPONSE_KEEP_EFFORT,
-        STEP_SPEED_MAX, STEP_SPEED_MIN, STEP_SPEED_RETRY_STEP, STEP_SPEED_START, STEP_TIMEOUT_MS,
+        FINE_EARLY_STOP_STEP_FRACTION, FINE_STEP_RATE_FILTER_TAU_MS, FINE_STOP_OBSERVE_RATE_DEG_PER_MS, MAX_ITERATIONS,
+        MAX_RESPONSE_GAIN, MIN_PREDICTED_STEP_DELTA_DEG, MIN_RESPONSE_GAIN, MOTION_ONSET_RATE_DEG_PER_MS,
+        POLL_INTERVAL_MS, RESPONSE_GAIN_ALPHA, REST_DELTA_DEG, REST_POLL_MS, REST_TIMEOUT_MS, REST_WINDOW_MS,
+        STALL_WINDOW_MS, STEP_RESPONSE_FULL_REDUCTION, STEP_RESPONSE_KEEP_EFFORT, STEP_SPEED_MAX, STEP_SPEED_MIN,
+        STEP_SPEED_RETRY_STEP, STEP_SPEED_START, STEP_TIMEOUT_MS,
     },
     yaw_rate::{StopModel, rate_toward_target},
 };
@@ -250,6 +268,46 @@ pub struct HandoffTimes {
     pub now_ms: u64,
 }
 
+/// The fine-landing policy carried by a [`Handoff`].
+///
+/// The default is the strict Rotate Exact policy: no fallback, the 60 ms yaw-rate
+/// filter and the rotation stop-observation rate gate. A straight rest heading
+/// landing passes the 0.2° target tolerance with a bounded 0.5° fallback and the
+/// responsive short-step policy, so its fine steps are predicted from a more
+/// responsive rate and observed stops still teach the stop model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FineLandingPolicy {
+    /// Optional bounded fallback tolerance in degrees.
+    ///
+    /// `None` keeps strict target-only convergence (Rotate Exact). `Some` lets
+    /// the landing complete at a resting error inside this fallback when the
+    /// step resolution cannot improve it or when the iteration bound would
+    /// otherwise exhaust; an error beyond the fallback still fails.
+    pub fallback_tolerance_deg: Option<f32>,
+    /// Whether short-step stopping uses the more responsive fine yaw-rate filter
+    /// and the lower stop-observation rate gate. `false` keeps the rotation
+    /// rate filter and stop gate unchanged.
+    pub responsive_short_steps: bool,
+}
+
+impl FineLandingPolicy {
+    /// The strict Rotate Exact policy: no fallback and unchanged rate/stop
+    /// observation.
+    #[must_use]
+    pub const fn strict() -> Self {
+        Self {
+            fallback_tolerance_deg: None,
+            responsive_short_steps: false,
+        }
+    }
+}
+
+impl Default for FineLandingPolicy {
+    fn default() -> Self {
+        Self::strict()
+    }
+}
+
 /// The seam state handed to Fine Correction at the Undershoot Handoff.
 ///
 /// It carries the absolute target heading, the current yaw at the handoff brake,
@@ -267,6 +325,8 @@ pub struct Handoff {
     /// rotation tolerance (0.5°); a straight rest heading landing passes its own
     /// tighter provisional tolerance.
     pub tolerance_deg: f32,
+    /// Fine-landing policy: bounded fallback and short-step stopping behaviour.
+    pub policy: FineLandingPolicy,
     /// Timestamps and deadline carried across the handoff.
     pub times: HandoffTimes,
     /// Filtered yaw-rate estimator carried over from the owning phase.
@@ -302,6 +362,8 @@ pub struct Correction {
     deadline_ms: u64,
     /// Fault reported when the owning-phase deadline passes.
     deadline_fault: DriveFault,
+    /// Fine-landing policy: fallback tolerance and short-step stopping mode.
+    policy: FineLandingPolicy,
     /// Zero-based index of the current or latest Correction Step.
     iteration: u8,
     /// Yaw and sample time that anchored the current braked-rest window.
@@ -352,6 +414,7 @@ impl Correction {
             yaw_deg,
             direction,
             tolerance_deg,
+            policy,
             times,
             estimator,
             stop_model,
@@ -363,12 +426,18 @@ impl Correction {
             deadline_fault,
             now_ms,
         } = times;
+        let estimator = if policy.responsive_short_steps {
+            estimator.with_filter_tau_ms(FINE_STEP_RATE_FILTER_TAU_MS)
+        } else {
+            estimator
+        };
         Self {
             heading: HeadingTarget::new(target_yaw_deg, yaw_deg, direction, tolerance_deg),
             last_sample_ms: sample_ms,
             started_at_ms,
             deadline_ms,
             deadline_fault,
+            policy,
             iteration: 0,
             rest_anchor: None,
             terminal: None,
@@ -413,7 +482,7 @@ impl Correction {
                     }
                 }
                 Phase::IterationEntry => {
-                    if self.converged() {
+                    if self.finished_at_rest() {
                         self.complete(obs.now_ms);
                         return IntentAction::Finished;
                     }
@@ -607,13 +676,17 @@ impl Correction {
                                 return None;
                             }
                             RestPurpose::AfterStep => {
-                                if self.converged() {
+                                if self.finished_at_rest() {
                                     self.complete(obs.now_ms);
                                     return Some(IntentAction::Finished);
                                 }
                                 self.iteration = self.iteration.saturating_add(1);
                                 if self.iteration >= MAX_ITERATIONS {
-                                    self.exhaust(obs.now_ms);
+                                    if self.within_fallback() {
+                                        self.complete(obs.now_ms);
+                                    } else {
+                                        self.exhaust(obs.now_ms);
+                                    }
                                     return Some(IntentAction::Finished);
                                 }
                                 self.phase = Phase::IterationEntry;
@@ -655,8 +728,17 @@ impl Correction {
     /// state for the next step.
     fn confirm_rest(&mut self, rest_yaw: f32) {
         if let Some(stop) = self.pending_stop.take() {
-            self.stop_model
-                .observe_stop(stop.yaw_deg, stop.rate_deg_per_ms, rest_yaw);
+            if self.policy.responsive_short_steps {
+                self.stop_model.observe_stop_with_min_rate(
+                    stop.yaw_deg,
+                    stop.rate_deg_per_ms,
+                    rest_yaw,
+                    FINE_STOP_OBSERVE_RATE_DEG_PER_MS,
+                );
+            } else {
+                self.stop_model
+                    .observe_stop(stop.yaw_deg, stop.rate_deg_per_ms, rest_yaw);
+            }
         }
         self.estimator.reset_motion();
     }
@@ -783,6 +865,33 @@ impl Correction {
     /// Whether the remaining error is inside the handoff's tolerance.
     fn converged(&self) -> bool {
         self.remaining_deg().abs() <= self.heading.tolerance_deg()
+    }
+
+    /// Whether the remaining error is inside the handoff's optional fallback.
+    fn within_fallback(&self) -> bool {
+        self.policy
+            .fallback_tolerance_deg
+            .is_some_and(|fallback| self.remaining_deg().abs() <= fallback)
+    }
+
+    /// Whether the landing completes at the current resting yaw: either inside
+    /// the target tolerance, or resolution-limited inside the optional fallback
+    /// because another full step would likely worsen the error.
+    fn finished_at_rest(&self) -> bool {
+        self.converged() || self.resolution_limited_within_fallback()
+    }
+
+    /// Whether the remaining error cannot be improved by another full step: it is
+    /// inside the optional fallback and no larger than
+    /// [`FINE_EARLY_STOP_STEP_FRACTION`] of the last measured step rest delta.
+    fn resolution_limited_within_fallback(&self) -> bool {
+        if !self.within_fallback() {
+            return false;
+        }
+        let Some(last_delta) = self.last_rest_delta_deg else {
+            return false;
+        };
+        self.remaining_deg().abs() <= last_delta.abs() * FINE_EARLY_STOP_STEP_FRACTION
     }
 
     /// The fraction of the remaining error left as a shortfall at the step's

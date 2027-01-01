@@ -13,7 +13,8 @@ stays a separate shared **Fine Correction** extracted from Rotate Exact.
 **Status:** accepted; amended 2027-01-01 (straight rest heading landing); amended 2027-01-01
 (straight in-flight heading loop quieted); amended 2027-01-01 (straight in-flight heading loop
 integral action); amended 2027-01-01 (straight heading damping and per-handoff landing
-tolerance).
+tolerance); amended 2027-01-01 (straight fine landing resolution, fallback and short-step
+stopping).
 
 **Considered Options**
 
@@ -167,3 +168,38 @@ next leg a reference rotated by up to 0.5° (the forward leg had ended at +0.407
 reverse reference by about 1 cm of cross-track). Convergence, completion and iteration entry use
 the handoff tolerance; the shared Correction Step logic, fault labels, Procedure identity and wire
 are unchanged.
+
+---
+
+**Amendment (2027-01-01, straight fine landing resolution, fallback and short-step stopping).**
+The carpet **Straight Drive** capture exposed a failure that the tighter straight rest heading
+tolerance alone could not avoid: on carpet a shared **Correction Step** at the 45 % effort floor
+lands a physical quantum of about 0.9–1.25° of yaw, so the 0.2° target made the loop reverse every
+step, oscillate, and exhaust its 15 iterations with `CorrectionExhausted` while travel had already
+converged. Two things address it.
+
+First, `Handoff` now carries a **Fine Landing Policy** whose default is the strict **Rotate
+Exact** policy — no fallback, the 60 ms yaw-rate filter and the rotation stop-observation rate
+gate — so rotation actions, outcomes and tests are unchanged. The straight rest heading landing
+passes its 0.2° target tolerance with a bounded provisional **0.5° fallback** (the rotation
+heading tolerance and the original straight heading tolerance). Before issuing another Correction
+Step, and at the iteration bound, a landing with a fallback completes at the resting yaw when the
+remaining error is no larger than half the last measured step rest delta
+(`FINE_EARLY_STOP_STEP_FRACTION`, so another full step would likely worsen it) and inside the
+fallback, respectively.
+Every completion, including a fallback completion, is still accepted only at confirmed **Braked
+Rest**; an error beyond the fallback still fails with `CorrectionExhausted`, and the timeout,
+stall-retry and motion rules and fault labels are unchanged.
+
+Second, the straight policy gates a more responsive short-step stopping mode: a 20 ms fine
+yaw-rate filter (`FINE_STEP_RATE_FILTER_TAU_MS`) for motion onset and **Predicted Rest** instead of
+60 ms, and a lower 0.001 °/ms stop-observation rate gate
+(`FINE_STOP_OBSERVE_RATE_DEG_PER_MS`) so short-step stops below the rotation 0.01 °/ms gate still
+teach the existing stop model. Both constants are provisional capture-diagnosed values documented
+with provenance in the tuning module; the stop model itself and all rotation constants are
+unchanged.
+
+The cross-track trade-off is deliberate and bounded: the 0.2° target remains (`150 cm × sin(0.2°)
+≈ 0.52 cm`), while the worst-case accepted fallback of 0.5° is `150 cm × sin(0.5°) ≈ 1.3 cm` of
+cross-track over 150 cm, and is accepted only when the step quantum prevents a finer landing
+(typical expected error ≤0.3°, about 0.8 cm). No wire, Bridge or Remote change is introduced.

@@ -325,6 +325,22 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: distance_straight_rest_heading_wrap,
     },
     Scenario {
+        name: "distance_straight_rest_heading_carpet_quantum",
+        run: distance_straight_rest_heading_carpet_quantum,
+    },
+    Scenario {
+        name: "distance_straight_rest_heading_early_stop_guard",
+        run: distance_straight_rest_heading_early_stop_guard,
+    },
+    Scenario {
+        name: "distance_straight_rest_heading_fine_prediction",
+        run: distance_straight_rest_heading_fine_prediction,
+    },
+    Scenario {
+        name: "distance_straight_rest_heading_beyond_fallback_exhausted",
+        run: distance_straight_rest_heading_beyond_fallback_exhausted,
+    },
+    Scenario {
         name: "distance_straight_rest_heading_exhausted",
         run: distance_straight_rest_heading_exhausted,
     },
@@ -3363,6 +3379,205 @@ fn distance_straight_rest_heading_wrap() -> Result<(), &'static str> {
     }
     expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770)?;
     expect_distance_yaws(&run, 179.0, 179.1)
+}
+
+/// Straight rest heading carpet quantum: a +0.6° rest residual takes a 1° step
+/// to a 0.4° overshoot, which completes inside the 0.5° fallback instead of
+/// reversing into a limit cycle.
+fn distance_straight_rest_heading_carpet_quantum() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let mut yaw = sampled_table(&[(1_000, 10.0), (1_150, 10.6), (1_570, 9.6)]);
+    let run = run_drive_sim_body(params, START_MS, |now| (encoder(now), yaw(now), body(now)))?;
+
+    expect_actions(
+        &run,
+        &[
+            set_tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(15, 15),
+            wait(1_060),
+            set_tracks(15, 15),
+            wait(1_080),
+            set_tracks(15, 15),
+            wait(1_100),
+            IntentAction::BrakeAll,
+            wait(1_150),
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
+            wait(1_350),
+            wait(1_400),
+            wait(1_450),
+            wait(1_500),
+            wait(1_550),
+            correction_step(55, -55),
+            wait(1_555),
+            wait(1_560),
+            wait(1_565),
+            wait(1_570),
+            IntentAction::BrakeAll,
+            wait(1_620),
+            wait(1_670),
+            wait(1_720),
+            wait(1_770),
+            FINISHED,
+        ],
+    )?;
+    if run.end_ms != 1_770 {
+        return Err("unexpected carpet-quantum end time");
+    }
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770)?;
+    expect_distance_yaws(&run, 10.0, 9.6)
+}
+
+/// Straight rest heading early-stop guard: a 0.2° step leaving 0.4° short inside
+/// the fallback is larger than half the step delta, so the landing takes a
+/// second clockwise step instead of early-stopping or reversing.
+fn distance_straight_rest_heading_early_stop_guard() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let mut yaw = sampled_table(&[(1_000, 10.0), (1_150, 10.6), (1_570, 10.4), (1_790, 9.9)]);
+    let run = run_drive_sim_body(params, START_MS, |now| (encoder(now), yaw(now), body(now)))?;
+
+    expect_track_commands(&run, &[(60, 60), (15, 15), (15, 15), (15, 15), (55, -55), (55, -55)])?;
+    if run.end_ms != 1_990 {
+        return Err("unexpected early-stop-guard end time");
+    }
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 990)?;
+    expect_distance_yaws(&run, 10.0, 9.9)
+}
+
+/// Straight rest heading fine prediction: the 20 ms fine yaw-rate filter
+/// predicts rest past the target on the 1 590 sample and brakes there, instead
+/// of lagging to the 1 610 overshoot sample.
+fn distance_straight_rest_heading_fine_prediction() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let mut yaw = sampled_table(&[
+        (1_000, 10.0),
+        (1_150, 10.6),
+        (1_570, 10.55),
+        (1_590, 10.39),
+        (1_610, 10.0),
+    ]);
+    let run = run_drive_sim_body(params, START_MS, |now| (encoder(now), yaw(now), body(now)))?;
+
+    expect_prefix(
+        &run,
+        &[
+            set_tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(15, 15),
+            wait(1_060),
+            set_tracks(15, 15),
+            wait(1_080),
+            set_tracks(15, 15),
+            wait(1_100),
+            IntentAction::BrakeAll,
+            wait(1_150),
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
+            wait(1_350),
+            wait(1_400),
+            wait(1_450),
+            wait(1_500),
+            wait(1_550),
+            correction_step(55, -55),
+            wait(1_555),
+            wait(1_560),
+            wait(1_565),
+            wait(1_570),
+            wait(1_575),
+            wait(1_580),
+            wait(1_585),
+            wait(1_590),
+            IntentAction::BrakeAll,
+        ],
+    )?;
+    if run.end_ms != 1_790 {
+        return Err("unexpected fine-prediction end time");
+    }
+    expect_track_commands(&run, &[(60, 60), (15, 15), (15, 15), (15, 15), (55, -55)])?;
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 790)?;
+    expect_distance_yaws(&run, 10.0, 10.0)
+}
+
+/// Straight rest heading beyond the fallback: 1.2° alternating steps rest 0.6°
+/// from the target every time, so the fallback never applies and the fifteenth
+/// rest exhausts the correction with `CorrectionExhausted`.
+fn distance_straight_rest_heading_beyond_fallback_exhausted() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let mut yaw_table: Vec<(u64, f32), 32> = Vec::new();
+    yaw_table
+        .extend_from_slice(&[(1_000, 10.0), (1_150, 10.6)])
+        .map_err(|_| "yaw table overflow")?;
+    for index in 0..15_u64 {
+        let yaw_deg = if index % 2 == 0 { 9.4 } else { 10.6 };
+        yaw_table
+            .push((1_570 + 220 * index, yaw_deg))
+            .map_err(|_| "yaw table overflow")?;
+    }
+    let mut yaw = sampled_table(&yaw_table);
+    let run = run_drive_sim_body(params, START_MS, |now| (encoder(now), yaw(now), body(now)))?;
+
+    let mut expected = [(0_i8, 0_i8); 19];
+    expected[0] = (60, 60);
+    expected[1] = (15, 15);
+    expected[2] = (15, 15);
+    expected[3] = (15, 15);
+    for (index, track_command) in expected[4..].iter_mut().enumerate() {
+        *track_command = if index % 2 == 0 { (55, -55) } else { (-55, 55) };
+    }
+    expect_track_commands(&run, &expected)?;
+    if run.end_ms != 4_850 {
+        return Err("unexpected beyond-fallback exhaustion end time");
+    }
+    expect_distance_failed(
+        &run,
+        DriveFault::CorrectionExhausted,
+        (0.0999, 0.0999),
+        (19, 19),
+        (0.1094, 0.1094),
+        3_850,
+    )?;
+    expect_distance_failed_yaws(&run, 10.0, 9.4)
 }
 
 /// Straight rest heading exhaustion: no heading step breaks away and the bounded

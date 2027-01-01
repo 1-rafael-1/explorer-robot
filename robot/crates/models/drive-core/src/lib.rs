@@ -42,7 +42,7 @@ mod yaw_rate;
 // ── Drive vocabulary ──────────────────────────────────────────────────────────
 
 pub use body_motion::BodyMotion;
-pub use correction::{Correction, CorrectionTerminal, Handoff, HandoffTimes};
+pub use correction::{Correction, CorrectionTerminal, FineLandingPolicy, Handoff, HandoffTimes};
 /// The resolved directional encoder scales a distance drive consumes.
 ///
 /// The adapter resolves the pair before constructing the intent, and the model

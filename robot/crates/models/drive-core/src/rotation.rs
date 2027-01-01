@@ -29,7 +29,7 @@ use crate::Trace;
 use crate::{
     CompletionTelemetry, DriveFault, DriveOutcome, EncoderSample, IntentAction, Observation, RotationDirection,
     RotationMotion, Step, YawRateEstimator, YawSample,
-    correction::{Correction, Handoff, HandoffTimes},
+    correction::{Correction, FineLandingPolicy, Handoff, HandoffTimes},
     tuning::{
         CORRECTION_DEADBAND_DEG, CORRECTION_MAX_FLIPS, CORRECTION_TIMEOUT_MS, HANDOFF_MARGIN_DEG, IMU_WAIT_TIMEOUT_MS,
         MAIN_STALL_MOVE_DEG, MAIN_STALL_WINDOW_MS, RAMP_DOWN_START_DEG, ROTATION_CONTROL_INTERVAL_MS, SPEED_DIFF_MAX,
@@ -465,6 +465,7 @@ impl RotationState {
             yaw_deg,
             direction: self.frame.direction(),
             tolerance_deg: TOLERANCE_DEG,
+            policy: FineLandingPolicy::strict(),
             times: HandoffTimes {
                 sample_ms: sample.timestamp_ms,
                 started_at_ms: self.started_at_ms,

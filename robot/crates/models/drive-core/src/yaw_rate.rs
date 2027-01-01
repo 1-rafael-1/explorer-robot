@@ -38,6 +38,8 @@ pub struct YawRateEstimator {
     last_sample: Option<(f32, u64)>,
     /// Filtered yaw rate in degrees per millisecond, if a difference exists.
     filtered_rate: Option<f32>,
+    /// Time constant of the exponential filter (milliseconds).
+    filter_tau_ms: f32,
     /// Whether the next valid difference should seed the filter directly.
     restart_filter: bool,
 }
@@ -49,8 +51,21 @@ impl YawRateEstimator {
         Self {
             last_sample: None,
             filtered_rate: None,
+            filter_tau_ms: RATE_FILTER_TAU_MS,
             restart_filter: false,
         }
+    }
+
+    /// Create an estimator with a different filter time constant (milliseconds).
+    ///
+    /// The fine short-step landing policy uses a more responsive constant on
+    /// its own copy of the estimator; the default and Rotate Exact keep
+    /// [`RATE_FILTER_TAU_MS`]. The time constant only affects future samples, so
+    /// a rate already seeded from the owning phase is preserved.
+    #[must_use]
+    pub(crate) const fn with_filter_tau_ms(mut self, filter_tau_ms: f32) -> Self {
+        self.filter_tau_ms = filter_tau_ms;
+        self
     }
 
     /// Feed one timestamped yaw sample.
@@ -80,7 +95,7 @@ impl YawRateEstimator {
         #[allow(clippy::cast_precision_loss)]
         let dt_f = dt as f32;
         let raw_rate = delta / dt_f;
-        let alpha = dt_f / (RATE_FILTER_TAU_MS + dt_f);
+        let alpha = dt_f / (self.filter_tau_ms + dt_f);
         self.filtered_rate = Some(match self.filtered_rate {
             Some(previous) if !self.restart_filter => previous + alpha * (raw_rate - previous),
             _ => raw_rate,
@@ -253,8 +268,30 @@ impl StopModel {
     /// non-finite observation is ignored; a trusted one is clamped to the
     /// plausible band and blended with [`STOP_OBSERVE_ALPHA`].
     pub fn observe_stop(&mut self, brake_yaw_deg: f32, brake_rate_deg_per_ms: Option<f32>, rest_yaw_deg: f32) {
+        self.observe_stop_with_min_rate(
+            brake_yaw_deg,
+            brake_rate_deg_per_ms,
+            rest_yaw_deg,
+            MIN_STOP_OBSERVE_RATE_DEG_PER_MS,
+        );
+    }
+
+    /// Blend one observed yaw stop into the stopping-time estimate using an
+    /// explicit minimum brake-rate gate.
+    ///
+    /// The fine short-step landing policy passes a lower gate so short-step
+    /// stops still teach the stop model; Rotate Exact keeps
+    /// [`MIN_STOP_OBSERVE_RATE_DEG_PER_MS`]. The observation and blend are
+    /// otherwise identical to [`Self::observe_stop`].
+    pub(crate) fn observe_stop_with_min_rate(
+        &mut self,
+        brake_yaw_deg: f32,
+        brake_rate_deg_per_ms: Option<f32>,
+        rest_yaw_deg: f32,
+        min_rate_deg_per_ms: f32,
+    ) {
         let delta = normalize_angle_deg(rest_yaw_deg - brake_yaw_deg);
-        self.observe_stop_delta(delta, brake_rate_deg_per_ms, MIN_STOP_OBSERVE_RATE_DEG_PER_MS);
+        self.observe_stop_delta(delta, brake_rate_deg_per_ms, min_rate_deg_per_ms);
     }
 
     /// Blend one observed linear stop into the stopping-time estimate.

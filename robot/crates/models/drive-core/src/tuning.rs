@@ -193,6 +193,26 @@ pub const STRAIGHT_IMU_DEADBAND_EXIT_DEG: f32 = 0.1;
 /// Correction Step controller's small in-place steps.
 pub const STRAIGHT_HEADING_TOLERANCE_DEG: f32 = 0.2;
 
+/// Bounded fallback tolerance of the straight rest heading landing (degrees).
+///
+/// Provenance: provisional, from the carpet rest-heading capture and the
+/// original straight heading specification. On carpet the shared Correction
+/// Step at its 45 % effort floor lands a physical quantum of about 1° of yaw,
+/// larger than the 0.2° target, so the landing completes at a resting error
+/// within this fallback when another step would only worsen the error or at the
+/// iteration bound. It matches the rotation tolerance and the original straight
+/// tolerance: the worst-case leg reference rotation is
+/// `150 cm × sin(0.5°) ≈ 1.3 cm` of cross-track, accepted only when the step
+/// quantum prevents a finer landing; the target stays 0.2° (typical error
+/// expected ≤0.3°).
+///
+/// This constant matches the rotation tolerance and the original straight
+/// tolerance: the worst-case leg reference rotation is
+/// `150 cm × sin(0.5°) ≈ 1.3 cm` of cross-track, accepted only when the step
+/// quantum prevents a finer landing; the target stays 0.2° (typical error
+/// expected ≤0.3°).
+pub const STRAIGHT_HEADING_FALLBACK_TOLERANCE_DEG: f32 = 0.5;
+
 /// Overall time bound of the straight rest heading landing from its handoff
 /// (ms).
 ///
@@ -274,6 +294,17 @@ pub const STILL_GYRO_DPS: f32 = 3.0;
 ///
 /// Provenance: provisional iteration bound.
 pub const MAX_ITERATIONS: u8 = 15;
+
+/// Fraction of the last measured Correction Step rest delta below which
+/// another full step would likely worsen the resting error (dimensionless).
+///
+/// Provenance: capture-diagnosed from the carpet rest heading landing. The
+/// 45 % effort floor lands about 0.9-1.25° per step while the straight target
+/// is 0.2°; when the remaining error is no larger than half the last rest delta
+/// the next full step would cross the target by a comparable amount, so a
+/// landing with a fallback tolerance completes at the resting yaw instead of
+/// reversing into a limit cycle.
+pub const FINE_EARLY_STOP_STEP_FRACTION: f32 = 0.5;
 
 /// Maximum time to wait for the braked robot to rest at each stop (ms).
 ///
@@ -497,6 +528,19 @@ pub const HANDOFF_MARGIN_DEG: f32 = 3.0;
 /// consistently across sample cadences.
 pub const RATE_FILTER_TAU_MS: f32 = 60.0;
 
+/// Time constant of the yaw-rate filter for the fine short-step landing policy
+/// (ms).
+///
+/// Provenance: provisional, from the carpet rest-heading capture. Short
+/// Correction Steps at the 45 % effort floor last about 150-250 ms and the
+/// 60 ms rotation filter lagged the brake-time rate so Predicted Rest
+/// under-predicted the coast (about 0.23° predicted versus 0.82° measured after
+/// the brake). 20 ms is about one control poll and two IMU samples: responsive
+/// enough for motion onset and Predicted Rest on a short step while still
+/// smoothing sample quantisation. The heading landing policy applies it only
+/// when `responsive_short_steps` is set; Rotate Exact keeps the 60 ms filter.
+pub const FINE_STEP_RATE_FILTER_TAU_MS: f32 = 20.0;
+
 /// Longest sample gap treated as continuous motion (ms). A longer gap resets
 /// the filter baseline and clears the rate.
 ///
@@ -524,6 +568,17 @@ pub const MAX_STOP_TIME_MS: f32 = 250.0;
 ///
 /// Provenance: provisional.
 pub const MIN_STOP_OBSERVE_RATE_DEG_PER_MS: f32 = 0.01;
+
+/// Minimum brake-time rate magnitude for a fine short-step stop observation to
+/// be trusted (degrees per millisecond).
+///
+/// Provenance: provisional, from the carpet rest-heading capture. Short-step
+/// brake rates are about 0.003-0.008 °/ms, below the rotation 0.01 °/ms gate,
+/// so the stop model never learned them and stayed at the 80 ms default. A
+/// 0.001 °/ms floor (1 °/s) still sits far above the ~3e-6 °/ms stationary yaw
+/// noise. The heading landing policy applies it only when
+/// `responsive_short_steps` is set; Rotate Exact keeps the rotation gate.
+pub const FINE_STOP_OBSERVE_RATE_DEG_PER_MS: f32 = 0.001;
 
 /// Minimum brake-time linear rate magnitude for a travel stop observation to be
 /// trusted (sprocket revolutions per millisecond).

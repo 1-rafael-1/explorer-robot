@@ -61,11 +61,12 @@ use motor_cal::{Direction, DirectionalDistanceScale};
 use crate::{
     CompletionTelemetry, DriveDirection, DriveDistanceKind, DriveFault, DriveOutcome, EncoderSample, IntentAction,
     Observation, RotationDirection, Step, StopModel, TurnDirection, YawRateEstimator, YawSample,
-    correction::{Correction, Handoff, HandoffTimes},
+    correction::{Correction, FineLandingPolicy, Handoff, HandoffTimes},
     travel::{self, ProgressMeasure, TravelHandoff, TravelHandoffTimes, TravelLanding, TravelTrackSeed},
     tuning::{
         CURVE_YAW_KP, CURVE_YAW_MAX_CORRECTION, ENCODER_ANOMALY_WINDOW_MS, ENCODER_TIMEOUT_MS,
-        HEADING_LANDING_TIMEOUT_MS, MAX_SPEED, STALL_TIMEOUT_MS, STARTUP_GRACE_MS, STRAIGHT_HEADING_TOLERANCE_DEG,
+        HEADING_LANDING_TIMEOUT_MS, MAX_SPEED, STALL_TIMEOUT_MS, STARTUP_GRACE_MS,
+        STRAIGHT_HEADING_FALLBACK_TOLERANCE_DEG, STRAIGHT_HEADING_TOLERANCE_DEG,
         STRAIGHT_IMU_CORRECTION_RATE_PER_100MS, STRAIGHT_IMU_CORRECTION_SCALE, STRAIGHT_IMU_DEADBAND_ENTER_DEG,
         STRAIGHT_IMU_DEADBAND_EXIT_DEG, STRAIGHT_IMU_HEADING_FILTER_TAU_MS, STRAIGHT_IMU_KD, STRAIGHT_IMU_KI,
         STRAIGHT_IMU_KP, STRAIGHT_IMU_MAX_CORRECTION, STRAIGHT_PROGRESS_TOLERANCE_REVS, TOLERANCE_REVS,
@@ -993,6 +994,10 @@ impl DistanceState {
             yaw_deg,
             direction,
             tolerance_deg: STRAIGHT_HEADING_TOLERANCE_DEG,
+            policy: FineLandingPolicy {
+                fallback_tolerance_deg: Some(STRAIGHT_HEADING_FALLBACK_TOLERANCE_DEG),
+                responsive_short_steps: true,
+            },
             times: HandoffTimes {
                 sample_ms: self.last_yaw_sample_ms,
                 started_at_ms: self.started_at_ms,
