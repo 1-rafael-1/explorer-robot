@@ -10,7 +10,7 @@ approach, **Undershoot Handoff**, IMU-confirmed **Braked Rest**, a stop measured
 and cross-checked by IMU body motion, then travel **Correction Steps**. The final heading of an arc
 stays a separate shared **Fine Correction** extracted from Rotate Exact.
 
-**Status:** accepted.
+**Status:** accepted; amended 2027-01-01 (straight rest heading landing).
 
 **Considered Options**
 
@@ -95,3 +95,16 @@ runtime captures cannot answer a question.
   keeps every floor-dependent value and learned state explicit so a calibration can be added later
   only if floor evidence requires a stable constant.
 - Robot package version bumps with the implementation; no Link Protocol, Bridge or Remote change.
+
+---
+
+**Amendment (2027-01-01, straight rest heading landing).** Straight **Drive Distance** now closes its
+rest heading in place after the **Travel Landing** reaches **Braked Rest**, reusing the shared
+**Fine Correction** phase. Braking and track slip leave a small rest yaw that the straight drive
+never corrected; the heading landing aligns each leg to its captured reference heading and
+completes only when both the travel progress gate and heading within ±0.5° are satisfied, failing
+with its own reason otherwise. A straight drive that captured no yaw reference keeps the open-loop
+encoder behaviour and completes at Braked Rest. The **Travel Landing** itself remains
+heading-agnostic and shared, and the in-flight straight heading loop and the parked straight-wobble
+scope stay unchanged. The overall heading-landing deadline fails with `HeadingTimeout`; existing
+fault labels are unchanged and there is no wire, Bridge or Remote change.

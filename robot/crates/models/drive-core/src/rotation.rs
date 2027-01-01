@@ -503,6 +503,7 @@ impl RotationState {
                 sample_ms: sample.timestamp_ms,
                 started_at_ms: self.started_at_ms,
                 deadline_ms: self.started_at_ms.saturating_add(TIMEOUT_MS),
+                deadline_fault: DriveFault::RotationTimeout,
                 now_ms,
             },
             estimator: self.estimator,

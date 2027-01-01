@@ -103,14 +103,37 @@ fn sampled_body(entries: &[(u64, Body)]) -> impl FnMut(u64) -> Option<BodyMotion
 
 /// One observation carrying the feed samples and a level yaw.
 fn observation(now_ms: u64, encoder: Option<EncoderSample>, body_motion: Option<BodyMotionSample>) -> Observation {
+    observation_yaw(now_ms, encoder, body_motion, Some(0.0))
+}
+
+/// One observation carrying the feed samples and an optional yaw value.
+fn observation_yaw(
+    now_ms: u64,
+    encoder: Option<EncoderSample>,
+    body_motion: Option<BodyMotionSample>,
+    yaw_deg: Option<f32>,
+) -> Observation {
     Observation {
         now_ms,
         encoder,
-        yaw: Some(YawSample {
-            yaw_deg: 0.0,
+        yaw: yaw_deg.map(|yaw_deg| YawSample {
+            yaw_deg,
             timestamp_ms: now_ms,
         }),
         body_motion,
+    }
+}
+
+/// A table yaw feed sampled at the 20 ms IMU cadence, holding the newest value.
+fn sampled_yaw(entries: &[(u64, f32)]) -> impl FnMut(u64) -> Option<f32> + '_ {
+    let mut next_sample_ms = 0_u64;
+    move |now_ms| {
+        if now_ms < next_sample_ms {
+            return None;
+        }
+        let (_, yaw_deg) = entries.iter().take_while(|(entry_ms, _)| *entry_ms <= now_ms).last()?;
+        next_sample_ms = now_ms.saturating_add(20);
+        Some(*yaw_deg)
     }
 }
 
@@ -278,15 +301,17 @@ fn a_straight_drive_ramps_down_and_handoffs_on_predicted_rest() {
         BRAKE,
     ];
     expected.extend([wait(1_150), wait(1_200), wait(1_250), wait(1_300), wait(1_350)]);
+    // The already-aligned heading confirms Braked Rest without a step.
+    expected.extend([wait(1_400), wait(1_450), wait(1_500), wait(1_550)]);
     expected.push(FINISHED);
     assert_eq!(actions, expected);
-    assert_eq!(finished_at, 1_350);
+    assert_eq!(finished_at, 1_550);
     assert_distance_telemetry(
         completed(intent.outcome()),
         (0.0999, 0.0999),
         (19, 19),
         (0.1094, 0.1094),
-        350,
+        550,
     );
 }
 
@@ -332,16 +357,20 @@ fn a_straight_drive_uses_the_centreline_mean_of_both_tracks() {
             wait(1_250),
             wait(1_300),
             wait(1_350),
+            wait(1_400),
+            wait(1_450),
+            wait(1_500),
+            wait(1_550),
             FINISHED,
         ]
     );
-    assert_eq!(finished_at, 1_350);
+    assert_eq!(finished_at, 1_550);
     assert_distance_telemetry(
         completed(intent.outcome()),
         (0.1262, 0.0947),
         (24, 18),
         (0.1094, 0.1094),
-        350,
+        550,
     );
 }
 
@@ -449,7 +478,7 @@ fn the_travel_landing_refreshes_yaw_to_the_braked_rest_heading() {
         }
     });
 
-    assert_eq!(finished_at, 1_350);
+    assert_eq!(finished_at, 1_550);
     match completed(intent.outcome()) {
         CompletionTelemetry::DriveDistance {
             reference_yaw_deg,
@@ -495,16 +524,20 @@ fn a_moving_sample_inside_tolerance_brakes_instead_of_completing() {
             wait(1_140),
             wait(1_190),
             wait(1_240),
+            wait(1_290),
+            wait(1_340),
+            wait(1_390),
+            wait(1_440),
             FINISHED,
         ]
     );
-    assert_eq!(finished_at, 1_240);
+    assert_eq!(finished_at, 1_440);
     assert_distance_telemetry(
         completed(intent.outcome()),
         (0.1157, 0.1157),
         (22, 22),
         (0.1094, 0.1094),
-        240,
+        440,
     );
 }
 
@@ -584,13 +617,13 @@ fn a_travel_correction_step_ends_on_predicted_rest_and_converges() {
     let (actions, finished_at) = run(&mut intent, START_MS, |now| observation(now, encoder(now), body(now)));
 
     assert_eq!(correction_steps(&actions), vec![(55, 55)]);
-    assert_eq!(finished_at, 1_730);
+    assert_eq!(finished_at, 1_930);
     assert_distance_telemetry(
         completed(intent.outcome()),
         (0.0999, 0.0999),
         (19, 19),
         (0.1094, 0.1094),
-        730,
+        930,
     );
 }
 
@@ -626,13 +659,13 @@ fn a_travel_correction_step_reverses_only_after_a_genuine_overshoot() {
     let (actions, finished_at) = run(&mut intent, START_MS, |now| observation(now, encoder(now), body(now)));
 
     assert_eq!(correction_steps(&actions), vec![(55, 55), (-55, -55)]);
-    assert_eq!(finished_at, 1_880);
+    assert_eq!(finished_at, 2_080);
     assert_distance_telemetry(
         completed(intent.outcome()),
         (0.1157, 0.1157),
         (22, 22),
         (0.1094, 0.1094),
-        880,
+        1_080,
     );
 }
 
@@ -761,7 +794,7 @@ fn a_slipping_travel_stop_raises_a_slip_flag_and_logs_imu_displacement() {
     let mut body = sampled_body(body_table);
     let mut intent = Intent::new(straight(2.08, FORWARD, 60), START_MS);
     let (steps, finished_at) = run_recording(&mut intent, START_MS, |now| observation(now, encoder(now), body(now)));
-    assert_eq!(finished_at, 1_300);
+    assert_eq!(finished_at, 1_500);
     let (action, trace) = steps.last().expect("a terminal step");
     assert_eq!(*action, FINISHED);
     let trace = trace.expect("the trace feature is on");
@@ -790,7 +823,7 @@ fn a_braking_travel_stop_logs_accelerometer_displacement_without_slip() {
     let mut body = sampled_body(body_table);
     let mut intent = Intent::new(straight(2.08, FORWARD, 60), START_MS);
     let (steps, finished_at) = run_recording(&mut intent, START_MS, |now| observation(now, encoder(now), body(now)));
-    assert_eq!(finished_at, 1_400);
+    assert_eq!(finished_at, 1_600);
     let (action, trace) = steps.last().expect("a terminal step");
     assert_eq!(*action, FINISHED);
     let trace = trace.expect("the trace feature is on");
@@ -817,13 +850,13 @@ fn a_wrapping_counter_delta_is_counted_through_the_landing() {
     let mut intent = Intent::new(straight(2.08, FORWARD, 60), START_MS);
     let (_, finished_at) = run(&mut intent, START_MS, |now| observation(now, encoder(now), body(now)));
 
-    assert_eq!(finished_at, 1_350);
+    assert_eq!(finished_at, 1_550);
     assert_distance_telemetry(
         completed(intent.outcome()),
         (0.0999, 0.0999),
         (19, 19),
         (0.1094, 0.1094),
-        350,
+        550,
     );
 }
 
@@ -865,15 +898,377 @@ fn a_reverse_straight_drive_lands_with_negative_track_commands() {
             wait(1_250),
             wait(1_300),
             wait(1_350),
+            wait(1_400),
+            wait(1_450),
+            wait(1_500),
+            wait(1_550),
             FINISHED,
         ]
     );
-    assert_eq!(finished_at, 1_350);
+    assert_eq!(finished_at, 1_550);
     assert_distance_telemetry(
         completed(intent.outcome()),
         (0.0999, 0.0999),
         (19, 19),
         (0.1094, 0.1094),
-        350,
+        550,
     );
+}
+
+// ── Straight rest heading landing ─────────────────────────────────────────────
+
+/// Match the completed distance telemetry's heading fields.
+fn assert_distance_yaws(telemetry: CompletionTelemetry, reference: Option<f32>, final_yaw: Option<f32>) {
+    match telemetry {
+        CompletionTelemetry::DriveDistance {
+            reference_yaw_deg,
+            final_yaw_deg,
+            ..
+        } => {
+            assert_optional_close(reference_yaw_deg, reference, "reference yaw");
+            assert_optional_close(final_yaw_deg, final_yaw, "final yaw");
+        }
+        other => panic!("expected DriveDistance telemetry, got {other:?}"),
+    }
+}
+
+/// Assert an optional heading value is the worked-example value.
+fn assert_optional_close(actual: Option<f32>, expected: Option<f32>, label: &str) {
+    match (actual, expected) {
+        (Some(actual), Some(expected)) => assert_close(actual, expected),
+        (None, None) => {}
+        _ => panic!("expected {label} {expected:?}, got {actual:?}"),
+    }
+}
+
+#[test]
+fn a_straight_rest_heading_closes_clockwise_with_a_correction_step() {
+    // The reference is 10.0° and braking leaves the rest at 12.0°: a +2° residual
+    // that needs a clockwise Correction Step (55, -55). The step moves the yaw to
+    // 11.4° at 1 570, where its Predicted Rest reaches the target and brakes; the
+    // post-step Braked Rest lands at 10.2° inside the 0.5° tolerance.
+    let encoder_table = &[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ];
+    let body_table = &[(1_150, Body::Moving), (1_200, Body::Still)];
+    let yaw_table = &[(1_000, 10.0), (1_150, 12.0), (1_570, 11.4), (1_600, 10.2)];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut body = sampled_body(body_table);
+    let mut yaw = sampled_yaw(yaw_table);
+    let mut intent = Intent::new(straight(2.08, FORWARD, 60), START_MS);
+    let (steps, finished_at) = run_recording(&mut intent, START_MS, |now| {
+        observation_yaw(now, encoder(now), body(now), yaw(now))
+    });
+    let actions: Vec<IntentAction> = steps.iter().map(|(action, _)| *action).collect();
+
+    assert_eq!(
+        actions,
+        vec![
+            tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            tracks(15, 15),
+            wait(1_060),
+            tracks(15, 15),
+            wait(1_080),
+            tracks(15, 15),
+            wait(1_100),
+            BRAKE,
+            wait(1_150),
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
+            wait(1_350),
+            wait(1_400),
+            wait(1_450),
+            wait(1_500),
+            wait(1_550),
+            IntentAction::CorrectionStep { left: 55, right: -55 },
+            wait(1_555),
+            wait(1_560),
+            wait(1_565),
+            wait(1_570),
+            BRAKE,
+            wait(1_620),
+            wait(1_670),
+            wait(1_720),
+            wait(1_770),
+            FINISHED,
+        ]
+    );
+    assert_eq!(finished_at, 1_770);
+    assert_eq!(correction_steps(&actions), vec![(55, -55)]);
+    // The heading steps are in place: the travel telemetry stays the Travel
+    // Landing's 19 counts per track, while the yaws are the rest heading.
+    let telemetry = completed(intent.outcome());
+    assert_distance_telemetry(telemetry.clone(), (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770);
+    assert_distance_yaws(telemetry, Some(10.0), Some(10.2));
+
+    #[cfg(feature = "trace")]
+    {
+        let (_, running) = steps
+            .iter()
+            .find(|(action, _)| matches!(action, IntentAction::CorrectionStep { .. }))
+            .expect("the heading Correction Step is issued");
+        let running = running.expect("the trace feature is on");
+        assert_eq!(running.step_outcome, Some(drive_core::StepOutcome::Running));
+        assert_eq!(running.correction_step, Some(0));
+        assert_eq!(running.correction_effort, Some(55));
+        assert_eq!(running.correction_retry, Some(0));
+        assert_eq!(running.correction_stalled, Some(false));
+        assert_eq!(running.left, Some(55));
+        assert_eq!(running.right, Some(-55));
+        assert_close(running.yaw_deg.expect("a running yaw"), 12.0);
+        assert_close(running.heading_error_deg.expect("a running heading error"), 2.0);
+        assert_close(running.remaining_deg, 2.0);
+        assert_eq!(running.target_yaw_deg, Some(10.0));
+        assert_eq!(running.yaw_rate_deg_per_ms, Some(0.0));
+        assert_close(running.predicted_rest_yaw_deg.expect("a Predicted Rest"), 12.0);
+        assert_eq!(running.correction_rest_delta_deg, None);
+        assert_close(running.correction_step_target_yaw_deg.expect("a step target"), 10.0);
+
+        let (last_action, last) = steps.last().expect("a terminal step");
+        assert_eq!(*last_action, FINISHED);
+        let last = last.expect("the trace feature is on");
+        assert_eq!(last.step_outcome, Some(drive_core::StepOutcome::Converged));
+        assert_eq!(last.correction_step, Some(0));
+        assert_eq!(last.correction_effort, Some(55));
+        assert_eq!(last.correction_retry, Some(0));
+        assert_eq!(last.correction_stalled, Some(false));
+        assert_close(last.yaw_deg.expect("a terminal yaw"), 10.2);
+        assert_close(last.heading_error_deg.expect("a terminal heading error"), 0.2);
+        assert_close(last.remaining_deg, 0.2);
+        assert_eq!(last.yaw_rate_deg_per_ms, Some(0.0));
+        assert_close(last.predicted_rest_yaw_deg.expect("a Predicted Rest"), 10.2);
+        assert_close(last.correction_rest_delta_deg.expect("a rest delta"), 1.8);
+        assert_close(last.correction_step_target_yaw_deg.expect("a step target"), 10.0);
+        assert_close(last.achieved_left_revs, 0.0999);
+        assert_close(last.achieved_right_revs, 0.0999);
+        assert_close(last.remaining_revs, 0.0095);
+    }
+}
+
+#[test]
+fn a_straight_rest_heading_closes_counter_clockwise_with_a_correction_step() {
+    // The mirror of the clockwise worked example: the reference is 10.0° and the
+    // rest is 8.0°, so the -2° residual needs a counter-clockwise step (-55, 55).
+    let encoder_table = &[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ];
+    let body_table = &[(1_150, Body::Moving), (1_200, Body::Still)];
+    let yaw_table = &[(1_000, 10.0), (1_150, 8.0), (1_570, 8.6), (1_600, 9.8)];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut body = sampled_body(body_table);
+    let mut yaw = sampled_yaw(yaw_table);
+    let mut intent = Intent::new(straight(2.08, FORWARD, 60), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, |now| {
+        observation_yaw(now, encoder(now), body(now), yaw(now))
+    });
+
+    assert_eq!(correction_steps(&actions), vec![(-55, 55)]);
+    assert_eq!(finished_at, 1_770);
+    let telemetry = completed(intent.outcome());
+    assert_distance_telemetry(telemetry.clone(), (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770);
+    assert_distance_yaws(telemetry, Some(10.0), Some(9.8));
+}
+
+#[test]
+fn a_straight_rest_heading_closes_across_the_plus_minus_180_seam() {
+    // The reference is 179.0° and braking leaves the rest at −179.0° (181.0°),
+    // a +2° residual across the seam. The clockwise step (55, -55) moves the yaw
+    // across the seam to 179.6° and rests at 179.2°, inside tolerance.
+    let encoder_table = &[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ];
+    let body_table = &[(1_150, Body::Moving), (1_200, Body::Still)];
+    let yaw_table = &[(1_000, 179.0), (1_150, -179.0), (1_570, 179.6), (1_600, 179.2)];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut body = sampled_body(body_table);
+    let mut yaw = sampled_yaw(yaw_table);
+    let mut intent = Intent::new(straight(2.08, FORWARD, 60), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, |now| {
+        observation_yaw(now, encoder(now), body(now), yaw(now))
+    });
+
+    assert_eq!(correction_steps(&actions), vec![(55, -55)]);
+    assert_eq!(finished_at, 1_770);
+    let telemetry = completed(intent.outcome());
+    assert_distance_telemetry(telemetry.clone(), (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770);
+    assert_distance_yaws(telemetry, Some(179.0), Some(179.2));
+}
+
+#[test]
+fn a_straight_rest_heading_exhausts_the_stall_retry_ladder() {
+    // The reference is 10.0° and the rest is 20.0°, 10° short. No heading step
+    // ever breaks away, so the bounded ladder runs 55 %, 65 %, 75 % and 80 % and
+    // the 80 % rest fails with CorrectionExhausted at 2 950.
+    let encoder_table = &[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ];
+    let body_table = &[(1_150, Body::Moving), (1_200, Body::Still)];
+    let yaw_table = &[(1_000, 10.0), (1_150, 20.0)];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut body = sampled_body(body_table);
+    let mut yaw = sampled_yaw(yaw_table);
+    let mut intent = Intent::new(straight(2.08, FORWARD, 60), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, |now| {
+        observation_yaw(now, encoder(now), body(now), yaw(now))
+    });
+
+    assert_eq!(
+        correction_steps(&actions),
+        vec![(55, -55), (65, -65), (75, -75), (80, -80)]
+    );
+    assert_eq!(finished_at, 2_950);
+    let (fault, telemetry) = failed(intent.outcome());
+    assert_eq!(fault, DriveFault::CorrectionExhausted);
+    assert_eq!(fault.label(), "CorrectionExhausted");
+    assert_distance_telemetry(telemetry.clone(), (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 1_950);
+    assert_distance_yaws(telemetry, Some(10.0), Some(20.0));
+}
+
+#[test]
+fn a_straight_rest_heading_fails_with_correction_timeout_when_rest_never_confirms() {
+    // Yaw samples stop after the travel landing completes at 1 350, so the
+    // heading landing's initial Braked Rest window never anchors and the bounded
+    // rest check fails at 1 850 with CorrectionTimeout.
+    let encoder_table = &[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ];
+    let body_table = &[(1_150, Body::Moving), (1_200, Body::Still)];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut body = sampled_body(body_table);
+    let mut intent = Intent::new(straight(2.08, FORWARD, 60), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, |now| {
+        let yaw_deg = if now <= 1_350 { Some(0.0) } else { None };
+        observation_yaw(now, encoder(now), body(now), yaw_deg)
+    });
+
+    assert_eq!(correction_steps(&actions), Vec::new());
+    assert_eq!(finished_at, 1_850);
+    let (fault, telemetry) = failed(intent.outcome());
+    assert_eq!(fault, DriveFault::CorrectionTimeout);
+    assert_eq!(fault.label(), "RotateCorrectionTimeout");
+    assert_distance_telemetry(telemetry.clone(), (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 850);
+    assert_distance_yaws(telemetry, Some(0.0), Some(0.0));
+}
+
+#[test]
+fn a_straight_rest_heading_fails_with_heading_timeout_past_the_landing_deadline() {
+    // Travel completes at 1 350, so the heading landing's 8 000 ms deadline is
+    // 9 350. Jumping to 9 351 fails the drive with the owning phase's deadline
+    // fault rather than a rotation-specific timeout.
+    let encoder_table = &[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ];
+    let body_table = &[(1_150, Body::Moving), (1_200, Body::Still)];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut body = sampled_body(body_table);
+    let mut intent = Intent::new(straight(2.08, FORWARD, 60), START_MS);
+    let mut now_ms = START_MS;
+    loop {
+        let action = intent.step(&observation(now_ms, encoder(now_ms), body(now_ms))).action;
+        match action {
+            IntentAction::WaitUntil { deadline_ms } => {
+                now_ms = deadline_ms;
+                if now_ms == 1_400 {
+                    break;
+                }
+            }
+            IntentAction::SetTracks { .. } | IntentAction::BrakeAll => {}
+            other => panic!("unexpected action {other:?}"),
+        }
+        assert!(now_ms <= 1_400, "travel landing never completed");
+    }
+
+    let action = intent.step(&observation_yaw(9_351, None, None, Some(0.0))).action;
+    assert_eq!(action, FINISHED);
+    let (fault, telemetry) = failed(intent.outcome());
+    assert_eq!(fault, DriveFault::HeadingTimeout);
+    assert_eq!(fault.label(), "HeadingTimeout");
+    assert_distance_telemetry(telemetry.clone(), (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 8_351);
+    assert_distance_yaws(telemetry, Some(0.0), Some(0.0));
+}
+
+#[test]
+fn a_straight_drive_without_yaw_completes_at_braked_rest_without_a_heading_landing() {
+    // No yaw sample ever arrives: the drive waits its 50 ms heading-reference
+    // bound, runs open loop on the encoders, lands its travel at 1 400 and
+    // completes immediately at Braked Rest with no heading landing.
+    let encoder_table = &[
+        (1_070, 0, 0),
+        (1_090, 2, 2),
+        (1_110, 4, 4),
+        (1_130, 6, 6),
+        (1_150, 8, 8),
+        (1_200, 19, 19),
+    ];
+    let body_table = &[(1_200, Body::Moving), (1_250, Body::Still)];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut body = sampled_body(body_table);
+    let mut intent = Intent::new(straight(2.08, FORWARD, 60), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, |now| {
+        observation_yaw(now, encoder(now), body(now), None)
+    });
+
+    assert_eq!(
+        actions,
+        vec![
+            wait(1_010),
+            wait(1_020),
+            wait(1_030),
+            wait(1_040),
+            wait(1_050),
+            tracks(60, 60),
+            wait(1_070),
+            wait(1_090),
+            tracks(15, 15),
+            wait(1_110),
+            tracks(15, 15),
+            wait(1_130),
+            tracks(15, 15),
+            wait(1_150),
+            BRAKE,
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
+            wait(1_350),
+            wait(1_400),
+            FINISHED,
+        ]
+    );
+    assert_eq!(finished_at, 1_400);
+    let telemetry = completed(intent.outcome());
+    assert_distance_telemetry(telemetry.clone(), (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 400);
+    assert_distance_yaws(telemetry, None, None);
 }

@@ -16,5 +16,6 @@ fn every_fault_keeps_its_operator_facing_label() {
     assert_eq!(DriveFault::CorrectionTimeout.label(), "RotateCorrectionTimeout");
     assert_eq!(DriveFault::CorrectionExhausted.label(), "CorrectionExhausted");
     assert_eq!(DriveFault::TravelTimeout.label(), "TravelTimeout");
+    assert_eq!(DriveFault::HeadingTimeout.label(), "HeadingTimeout");
     assert_eq!(DriveFault::SettleTimeout.label(), "encoder settle timeout");
 }

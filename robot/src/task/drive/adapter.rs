@@ -149,6 +149,22 @@ pub(super) fn adapter_failure(model: &Intent, reason: &'static str) -> IntentSte
     }
 }
 
+/// The `telemetry_logs` label for a Correction Step outcome.
+#[cfg(feature = "telemetry_logs")]
+pub(super) const fn step_outcome_label(outcome: Option<drive_core::StepOutcome>) -> &'static str {
+    match outcome {
+        Some(drive_core::StepOutcome::Running) => "running",
+        Some(drive_core::StepOutcome::PredictedRestReached) => "predicted_rest",
+        Some(drive_core::StepOutcome::Overshoot) => "overshoot",
+        Some(drive_core::StepOutcome::Timeout) => "timeout",
+        Some(drive_core::StepOutcome::Stalled) => "stalled",
+        Some(drive_core::StepOutcome::Converged) => "converged",
+        Some(drive_core::StepOutcome::Unconverged) => "unconverged",
+        Some(drive_core::StepOutcome::Exhausted) => "exhausted",
+        None => "-",
+    }
+}
+
 /// Send a calibrated track command and publish the logical speeds.
 async fn send_tracks(left: i8, right: i8, calibration: types::DriveCalibrationPath) {
     let command = MotorCommand::SetTracks {

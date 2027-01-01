@@ -150,7 +150,7 @@ pub(super) async fn run_rotation_poll(model: &mut Intent, started_at_ms: u64) ->
                     trace.predicted_rest_yaw_deg,
                     handoff_state_label(trace.handoff_state),
                     trace.correction_step,
-                    step_outcome_label(trace.step_outcome),
+                    adapter::step_outcome_label(trace.step_outcome),
                     trace.correction_rest_delta_deg,
                     trace.correction_step_target_yaw_deg,
                     trace.correction_effort,
@@ -218,22 +218,6 @@ const fn handoff_state_label(state: Option<drive_core::HandoffState>) -> &'stati
     match state {
         Some(drive_core::HandoffState::Main) => "main",
         Some(drive_core::HandoffState::FineCorrection) => "fine_correction",
-        None => "-",
-    }
-}
-
-/// The `telemetry_logs` label for a Correction Step outcome.
-#[cfg(feature = "telemetry_logs")]
-const fn step_outcome_label(outcome: Option<drive_core::StepOutcome>) -> &'static str {
-    match outcome {
-        Some(drive_core::StepOutcome::Running) => "running",
-        Some(drive_core::StepOutcome::PredictedRestReached) => "predicted_rest",
-        Some(drive_core::StepOutcome::Overshoot) => "overshoot",
-        Some(drive_core::StepOutcome::Timeout) => "timeout",
-        Some(drive_core::StepOutcome::Stalled) => "stalled",
-        Some(drive_core::StepOutcome::Converged) => "converged",
-        Some(drive_core::StepOutcome::Unconverged) => "unconverged",
-        Some(drive_core::StepOutcome::Exhausted) => "exhausted",
         None => "-",
     }
 }

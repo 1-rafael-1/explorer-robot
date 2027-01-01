@@ -239,8 +239,9 @@ pub enum IntentAction {
     ///
     /// Unlike [`SetTracks`](Self::SetTracks), the adapter routes this through the
     /// dedicated correction-step motor command, which reaches the Motor Output
-    /// Stage's unshaped operation without a **Start Ramp**. Fine Correction and
-    /// the Travel Landing's travel Correction Steps emit it.
+    /// Stage's unshaped operation without a **Start Ramp**. Fine Correction, the
+    /// straight rest heading landing and the Travel Landing's travel Correction
+    /// Steps emit it.
     CorrectionStep {
         /// Left track speed.
         left: i8,
@@ -302,6 +303,8 @@ pub enum DriveFault {
     /// The travel landing exceeded its overall time bound or could not confirm
     /// Braked Rest inside the rest timeout.
     TravelTimeout,
+    /// The straight drive's rest heading landing exceeded its overall time bound.
+    HeadingTimeout,
     /// The brake or coast command did not settle to rest inside the timeout.
     SettleTimeout,
 }
@@ -595,8 +598,8 @@ impl Intent {
 impl DriveFault {
     /// The exact operator-facing completion detail for this cause.
     ///
-    /// These strings are wire detail and must not change: seven are CamelCase and
-    /// the settle timeout is lowercase.
+    /// These strings are wire detail and must not change: every fault is
+    /// CamelCase except the lowercase settle timeout.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -608,6 +611,7 @@ impl DriveFault {
             Self::CorrectionTimeout => "RotateCorrectionTimeout",
             Self::CorrectionExhausted => "CorrectionExhausted",
             Self::TravelTimeout => "TravelTimeout",
+            Self::HeadingTimeout => "HeadingTimeout",
             Self::SettleTimeout => "encoder settle timeout",
         }
     }

@@ -3,9 +3,10 @@
 //! This module owns the `DriveDistance` and `DriveContinuous` intents: encoder
 //! progress, the stall/encoder-timeout/anomaly checks, the speed ramp and the
 //! in-flight IMU heading or curve-yaw correction. A straight target drive hands
-//! off to the shared **Travel Landing** in [`crate::travel`] and completes only
-//! at Braked Rest inside its progress tolerance; a continuous drive never
-//! completes.
+//! off to the shared **Travel Landing** in [`crate::travel`], then closes its
+//! rest heading in place through the shared heading landing in
+//! [`crate::correction`], and completes only at Braked Rest inside the progress
+//! tolerance with heading within ±0.5°; a continuous drive never completes.
 //!
 //! # Geometry
 //!
@@ -33,22 +34,28 @@
 //! it with a proportional heading correction, clamped by the current ramp speed.
 //! Without a fresh yaw sample the drive keeps running open-loop on the encoders;
 //! there is no IMU-loss fault. The in-flight heading loop is unchanged by the
-//! Travel Landing: the drive ramps down, hands off short, brakes and completes
-//! through the landing's Braked Rest, stop measurement and travel Correction
-//! Steps.
+//! landing: the drive ramps down, hands off short, brakes and lands its travel
+//! through the Travel Landing's Braked Rest, stop measurement and travel
+//! Correction Steps. A drive that captured a heading reference then closes its
+//! rest heading in place against that reference through the shared heading
+//! landing; a drive with no yaw reference completes at Braked Rest.
 //!
 //! It is a pure step machine. It never reads a clock, starts a sensor, commands
 //! a motor or allocates: every timestamp comes from the [`Observation`], and
 //! every action is returned to the adapter to execute. A sleep becomes
 //! [`IntentAction::WaitUntil`].
 
-use drive_geometry::{SPROCKET_CIRCUMFERENCE_CM, TRACK_WIDTH_CM, angle::yaw_delta_deg};
+use drive_geometry::{
+    SPROCKET_CIRCUMFERENCE_CM, TRACK_WIDTH_CM,
+    angle::{normalize_angle_deg, yaw_delta_deg},
+};
 use libm::roundf;
 use motor_cal::{Direction, DirectionalDistanceScale};
 
 use crate::{
     CompletionTelemetry, DriveDirection, DriveDistanceKind, DriveFault, DriveOutcome, EncoderSample, IntentAction,
-    Observation, Step, StopModel, TurnDirection, YawSample,
+    Observation, RotationDirection, Step, StopModel, TurnDirection, YawRateEstimator, YawSample,
+    correction::{Correction, Handoff, HandoffTimes},
     travel::{
         self, ProgressMeasure, STRAIGHT_PROGRESS_TOLERANCE_REVS, TravelHandoff, TravelHandoffTimes, TravelLanding,
         TravelTrackSeed,
@@ -88,6 +95,12 @@ const STARTUP_GRACE_MS: u64 = 500;
 const HEADING_REFERENCE_WAIT_MS: u64 = 50;
 /// Poll interval inside the heading-reference wait (milliseconds).
 const HEADING_REFERENCE_POLL_MS: u64 = 10;
+/// Overall time bound of the straight rest heading landing from its handoff
+/// (milliseconds).
+///
+/// Provisional: bounds the braked rest checks and heading Correction Steps
+/// together, matching the Travel Landing's own bound.
+const HEADING_LANDING_TIMEOUT_MS: u64 = 8_000;
 
 // ── Pure geometry and encoder helpers ────────────────────────────────────────
 
@@ -156,6 +169,9 @@ enum Phase {
     Stopping,
     /// The straight drive has handed off to the shared Travel Landing.
     TravelLanding,
+    /// The straight drive has landed its travel and is closing the rest heading
+    /// in place through the shared heading landing.
+    HeadingLanding,
     /// The terminal `Finished` action has been emitted.
     Finished,
 }
@@ -212,6 +228,8 @@ pub struct DistanceState {
     reference_yaw: Option<f32>,
     /// Newest yaw sample seen, for telemetry and the feature-gated trace.
     last_yaw_deg: Option<f32>,
+    /// Timestamp of the newest yaw sample folded into the state (milliseconds).
+    last_yaw_sample_ms: u64,
     /// Last time we observed forward progress (ms).
     last_progress_ms: u64,
     /// Timestamp of the last processed encoder measurement (ms).
@@ -232,8 +250,14 @@ pub struct DistanceState {
     travel_estimator: PositionRateEstimator,
     /// Observed stop behaviour used for the straight Predicted Rest handoff.
     travel_stop_model: StopModel,
+    /// Filtered yaw-rate estimator carried into the straight rest heading
+    /// landing.
+    heading_estimator: YawRateEstimator,
     /// The Travel Landing, present once a straight drive has handed off.
     travel: Option<TravelLanding>,
+    /// The shared heading landing, present once the Travel Landing has completed
+    /// at Braked Rest on a drive that captured a heading reference.
+    heading_landing: Option<Correction>,
     /// Where the step machine is between adapter actions.
     phase: Phase,
     /// The terminal outcome, recorded when the completion stop is emitted and
@@ -325,6 +349,7 @@ impl DistanceState {
             curve_accumulated_yaw_deg: 0.0,
             reference_yaw: None,
             last_yaw_deg: None,
+            last_yaw_sample_ms: 0,
             last_progress_ms: started_at_ms,
             last_encoder_timestamp_ms: 0,
             last_encoder_seen_ms: started_at_ms,
@@ -335,7 +360,9 @@ impl DistanceState {
             started_at_ms,
             travel_estimator: PositionRateEstimator::new(),
             travel_stop_model: StopModel::new(),
+            heading_estimator: YawRateEstimator::new(),
             travel: None,
+            heading_landing: None,
             phase: Phase::Start,
             pending_outcome: None,
             outcome: None,
@@ -378,6 +405,7 @@ impl DistanceState {
                 self.make_step(IntentAction::Finished)
             }
             Phase::TravelLanding => self.travel_step(obs),
+            Phase::HeadingLanding => self.heading_step(obs),
             Phase::Finished => self.make_step(IntentAction::Finished),
         }
     }
@@ -456,9 +484,13 @@ impl DistanceState {
     }
 
     /// Record the heading reference from a yaw sample.
-    const fn capture_reference(&mut self, sample: YawSample) {
+    fn capture_reference(&mut self, sample: YawSample) {
         self.last_yaw_deg = Some(sample.yaw_deg);
+        self.last_yaw_sample_ms = sample.timestamp_ms;
         self.reference_yaw = Some(sample.yaw_deg);
+        if matches!(self.kind, DriveDistanceKind::Straight { .. }) {
+            self.heading_estimator.update(sample);
+        }
     }
 
     /// Command the base speed scaled by the track ratios and wait one tick.
@@ -607,12 +639,14 @@ impl DistanceState {
     fn drain_imu(&mut self, sample: Option<YawSample>) -> Option<YawSample> {
         let sample = sample?;
         self.last_yaw_deg = Some(sample.yaw_deg);
+        self.last_yaw_sample_ms = sample.timestamp_ms;
 
         match self.kind {
             DriveDistanceKind::Straight { .. } => {
                 if self.reference_yaw.is_none() {
                     self.reference_yaw = Some(sample.yaw_deg);
                 }
+                self.heading_estimator.update(sample);
             }
             DriveDistanceKind::CurveArc { .. } => {
                 if let Some(last_yaw) = self.curve_last_yaw_deg {
@@ -701,19 +735,111 @@ impl DistanceState {
         // Keep the reported and traced heading on the newest resting yaw while
         // the landing brakes, so completion reports the Braked Rest heading.
         self.drain_imu(obs.yaw);
-        let Some(travel) = self.travel.as_mut() else {
-            return self.fail(DriveFault::TravelTimeout, obs.now_ms);
+        let action = {
+            let Some(travel) = self.travel.as_mut() else {
+                return self.fail(DriveFault::TravelTimeout, obs.now_ms);
+            };
+            let action = travel.step(obs);
+            self.accumulated_left_revs = travel.left_revs();
+            self.accumulated_right_revs = travel.right_revs();
+            self.accumulated_left_counts = u32::try_from(travel.left_counts().max(0)).unwrap_or(u32::MAX);
+            self.accumulated_right_counts = u32::try_from(travel.right_counts().max(0)).unwrap_or(u32::MAX);
+            action
         };
-        let action = travel.step(obs);
-        self.accumulated_left_revs = travel.left_revs();
-        self.accumulated_right_revs = travel.right_revs();
-        self.accumulated_left_counts = u32::try_from(travel.left_counts().max(0)).unwrap_or(u32::MAX);
-        self.accumulated_right_counts = u32::try_from(travel.right_counts().max(0)).unwrap_or(u32::MAX);
 
         if matches!(action, IntentAction::Finished) {
-            let fault = travel
-                .take_terminal()
+            let fault = self
+                .travel
+                .as_mut()
+                .and_then(TravelLanding::take_terminal)
                 .map_or(Some(DriveFault::TravelTimeout), |terminal| terminal.fault);
+            return match fault {
+                Some(fault) => {
+                    let telemetry = self.make_telemetry(obs.now_ms);
+                    self.outcome = Some(DriveOutcome::Failed { fault, telemetry });
+                    self.phase = Phase::Finished;
+                    self.make_step(IntentAction::Finished)
+                }
+                // No heading reference was ever captured: keep the open-loop
+                // encoder behaviour and complete at Braked Rest.
+                None if self.reference_yaw.is_none() => {
+                    let telemetry = self.make_telemetry(obs.now_ms);
+                    self.outcome = Some(DriveOutcome::Completed { telemetry });
+                    self.phase = Phase::Finished;
+                    self.make_step(IntentAction::Finished)
+                }
+                None => {
+                    // Seed the heading landing while the brake is still latched at
+                    // Braked Rest; its rest check begins before any next motor command.
+                    self.begin_heading_landing(obs.now_ms);
+                    self.phase = Phase::HeadingLanding;
+                    self.heading_step(obs)
+                }
+            };
+        }
+
+        self.make_step(action)
+    }
+
+    /// Seed the shared heading landing from the straight intent's own state.
+    ///
+    /// The target is the leg's captured reference heading, the current yaw is
+    /// the newest yaw at travel completion, and the direction is the yaw sense
+    /// the positive remaining error points along. The estimator carries the
+    /// yaw-rate history; the stop model is fresh because the travel stop model
+    /// holds position stop behaviour, not yaw stop behaviour.
+    fn begin_heading_landing(&mut self, now_ms: u64) {
+        let Some(reference_yaw) = self.reference_yaw else {
+            return;
+        };
+        let yaw_deg = self.last_yaw_deg.unwrap_or(reference_yaw);
+        let residual = normalize_angle_deg(yaw_deg - reference_yaw);
+        let direction = if residual >= 0.0 {
+            RotationDirection::Clockwise
+        } else {
+            RotationDirection::CounterClockwise
+        };
+        self.heading_landing = Some(Correction::new(Handoff {
+            target_yaw_deg: reference_yaw,
+            yaw_deg,
+            direction,
+            times: HandoffTimes {
+                sample_ms: self.last_yaw_sample_ms,
+                started_at_ms: self.started_at_ms,
+                deadline_ms: now_ms.saturating_add(HEADING_LANDING_TIMEOUT_MS),
+                deadline_fault: DriveFault::HeadingTimeout,
+                now_ms,
+            },
+            estimator: self.heading_estimator,
+            stop_model: StopModel::new(),
+        }));
+    }
+
+    /// Advance the rest heading landing and publish its terminal outcome.
+    ///
+    /// The heading steps are equal-and-opposite in place, so the travel track
+    /// accumulators stay at the Travel Landing's values.
+    fn heading_step(&mut self, obs: &Observation) -> Step {
+        let (action, last_yaw, terminal) = {
+            let Some(correction) = self.heading_landing.as_mut() else {
+                return self.fail(DriveFault::HeadingTimeout, obs.now_ms);
+            };
+            let action = correction.step(obs);
+            let last_yaw = correction.last_yaw();
+            let terminal = if matches!(action, IntentAction::Finished) {
+                correction.take_terminal()
+            } else {
+                None
+            };
+            (action, last_yaw, terminal)
+        };
+        self.last_yaw_deg = Some(last_yaw);
+
+        if matches!(action, IntentAction::Finished) {
+            let (fault, final_yaw_deg) = terminal.map_or((Some(DriveFault::HeadingTimeout), last_yaw), |terminal| {
+                (terminal.fault, terminal.final_yaw_deg)
+            });
+            self.last_yaw_deg = Some(final_yaw_deg);
             let telemetry = self.make_telemetry(obs.now_ms);
             self.outcome = Some(match fault {
                 Some(fault) => DriveOutcome::Failed { fault, telemetry },
@@ -790,9 +916,11 @@ impl DistanceState {
 
     /// A snapshot of the decision behind `action`.
     ///
-    /// A distance intent has no remaining angle, so `remaining_deg` is zero; the
-    /// latest yaw, the captured heading reference, the track speeds and the wait
-    /// deadline are the useful fields.
+    /// Before the straight rest heading landing the distance intent has no
+    /// remaining angle, so `remaining_deg` is zero; during it the shared
+    /// heading landing supplies the remaining angle and correction fields. The
+    /// latest yaw, captured heading reference, track speeds and wait deadline
+    /// stay valid throughout.
     #[cfg(feature = "trace")]
     fn trace(&self, action: IntentAction) -> crate::Trace {
         let (left, right) = match action {
@@ -806,6 +934,7 @@ impl DistanceState {
             _ => None,
         };
         let travel = self.travel.as_ref();
+        let heading = self.heading_landing.as_ref();
         let straight_target = self.mode == Mode::Target && matches!(self.kind, DriveDistanceKind::Straight { .. });
         let (travel_rate_revs_per_ms, predicted_rest_revs) = match travel {
             Some(travel) => (travel.rate_revs_per_ms(), Some(travel.predicted_rest_revs())),
@@ -818,6 +947,28 @@ impl DistanceState {
             }
             None => (None, None),
         };
+        let yaw_rate_deg_per_ms = heading.and_then(Correction::yaw_rate_deg_per_ms);
+        let predicted_rest_yaw_deg = heading.map(Correction::predicted_rest_yaw_deg);
+        let correction_step = heading.map_or_else(
+            || travel.map(TravelLanding::step_index),
+            |correction| Some(correction.step_index()),
+        );
+        let step_outcome = heading.map_or_else(
+            || travel.and_then(TravelLanding::step_outcome),
+            Correction::step_outcome,
+        );
+        let correction_effort = heading.map_or_else(
+            || travel.map(TravelLanding::effort),
+            |correction| Some(correction.effort()),
+        );
+        let correction_retry = heading.map_or_else(
+            || travel.map(TravelLanding::retry),
+            |correction| Some(correction.retry()),
+        );
+        let correction_stalled = heading.map_or_else(
+            || travel.map(TravelLanding::stalled),
+            |correction| Some(correction.stalled()),
+        );
 
         crate::Trace {
             yaw_deg: self.last_yaw_deg,
@@ -827,7 +978,7 @@ impl DistanceState {
                 DriveDistanceKind::Straight { .. } => self.reference_yaw,
                 DriveDistanceKind::CurveArc { .. } => None,
             },
-            remaining_deg: 0.0,
+            remaining_deg: heading.map_or(0.0, Correction::remaining_deg),
             remaining_revs: match self.mode {
                 Mode::Target => (self.target_inner_revs - self.progress_revs()).max(0.0),
                 Mode::Continuous => 0.0,
@@ -843,8 +994,8 @@ impl DistanceState {
             left,
             right,
             deadline_ms,
-            yaw_rate_deg_per_ms: None,
-            predicted_rest_yaw_deg: None,
+            yaw_rate_deg_per_ms,
+            predicted_rest_yaw_deg,
             travel_rate_revs_per_ms,
             predicted_rest_revs,
             travel_slip: travel.and_then(TravelLanding::slip),
@@ -852,13 +1003,13 @@ impl DistanceState {
             travel_imu_displacement_cm: travel.and_then(TravelLanding::imu_displacement_cm),
             travel_step_response: travel.and_then(TravelLanding::step_response),
             handoff_state: None,
-            correction_step: travel.map(TravelLanding::step_index),
-            step_outcome: travel.and_then(TravelLanding::step_outcome),
-            correction_rest_delta_deg: None,
-            correction_step_target_yaw_deg: None,
-            correction_effort: travel.map(TravelLanding::effort),
-            correction_retry: travel.map(TravelLanding::retry),
-            correction_stalled: travel.map(TravelLanding::stalled),
+            correction_step,
+            step_outcome,
+            correction_rest_delta_deg: heading.and_then(Correction::rest_delta_deg),
+            correction_step_target_yaw_deg: heading.map(Correction::step_target_yaw_deg),
+            correction_effort,
+            correction_retry,
+            correction_stalled,
         }
     }
 }

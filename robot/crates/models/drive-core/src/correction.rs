@@ -54,7 +54,9 @@
 //!    finishes at that resting yaw; otherwise increment the iteration and
 //!    continue. After [`MAX_ITERATIONS`] steps without convergence the
 //!    correction is exhausted. The owning phase's overall deadline also bounds
-//!    every phase and fails with `RotationTimeout`.
+//!    every phase and fails with the deadline fault the owning phase supplied
+//!    (`RotationTimeout` for a turn, `HeadingTimeout` for a straight drive's
+//!    rest heading landing).
 
 use drive_geometry::angle::normalize_angle_deg;
 
@@ -305,8 +307,10 @@ pub struct HandoffTimes {
     /// Absolute owning-phase start time in milliseconds.
     pub started_at_ms: u64,
     /// Absolute owning-phase deadline in milliseconds; the correction phase also
-    /// fails with `RotationTimeout` once it passes.
+    /// fails once it passes.
     pub deadline_ms: u64,
+    /// Fault the correction reports when the owning-phase deadline passes.
+    pub deadline_fault: DriveFault,
     /// Absolute handoff time in milliseconds.
     pub now_ms: u64,
 }
@@ -356,7 +360,9 @@ pub struct Correction {
     /// Absolute owning-phase start time, for the correction-inclusive duration.
     started_at_ms: u64,
     /// Absolute owning-phase deadline, enforced across Fine Correction too.
-    turn_deadline_ms: u64,
+    deadline_ms: u64,
+    /// Fault reported when the owning-phase deadline passes.
+    deadline_fault: DriveFault,
     /// Zero-based index of the current or latest Correction Step.
     iteration: u8,
     /// Yaw and sample time that anchored the current braked-rest window.
@@ -414,13 +420,15 @@ impl Correction {
             sample_ms,
             started_at_ms,
             deadline_ms,
+            deadline_fault,
             now_ms,
         } = times;
         Self {
             heading: HeadingTarget::new(target_yaw_deg, yaw_deg, direction),
             last_sample_ms: sample_ms,
             started_at_ms,
-            turn_deadline_ms: deadline_ms,
+            deadline_ms,
+            deadline_fault,
             iteration: 0,
             rest_anchor: None,
             terminal: None,
@@ -454,7 +462,7 @@ impl Correction {
     /// return is exactly one action for the adapter.
     pub fn step(&mut self, obs: &Observation) -> IntentAction {
         loop {
-            if !matches!(self.phase, Phase::Finished) && obs.now_ms > self.turn_deadline_ms {
+            if !matches!(self.phase, Phase::Finished) && obs.now_ms > self.deadline_ms {
                 return self.fail_overall_timeout(obs);
             }
 
@@ -824,10 +832,10 @@ impl Correction {
         if matches!(self.phase, Phase::Step { .. }) {
             self.absorb(obs);
             self.pending_step = None;
-            self.fail(DriveFault::RotationTimeout, obs.now_ms);
+            self.fail(self.deadline_fault, obs.now_ms);
             IntentAction::BrakeAll
         } else {
-            self.fail(DriveFault::RotationTimeout, obs.now_ms);
+            self.fail(self.deadline_fault, obs.now_ms);
             IntentAction::Finished
         }
     }

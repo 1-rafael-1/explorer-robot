@@ -237,6 +237,34 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         run: distance_travel_rest_timeout,
     },
     Scenario {
+        name: "distance_straight_rest_heading_cw",
+        run: distance_straight_rest_heading_cw,
+    },
+    Scenario {
+        name: "distance_straight_rest_heading_ccw",
+        run: distance_straight_rest_heading_ccw,
+    },
+    Scenario {
+        name: "distance_straight_rest_heading_wrap",
+        run: distance_straight_rest_heading_wrap,
+    },
+    Scenario {
+        name: "distance_straight_rest_heading_exhausted",
+        run: distance_straight_rest_heading_exhausted,
+    },
+    Scenario {
+        name: "distance_straight_rest_heading_rest_timeout",
+        run: distance_straight_rest_heading_rest_timeout,
+    },
+    Scenario {
+        name: "distance_straight_rest_heading_deadline",
+        run: distance_straight_rest_heading_deadline,
+    },
+    Scenario {
+        name: "distance_straight_no_yaw_landing",
+        run: distance_straight_no_yaw_landing,
+    },
+    Scenario {
         name: "continuous_hold",
         run: continuous_hold,
     },
@@ -795,6 +823,44 @@ fn expect_distance_yaws(run: &RunResult, reference: f32, final_yaw: f32) -> Resu
             _ => Err("unexpected yaw telemetry"),
         },
         _ => Err("expected DriveDistance telemetry"),
+    }
+}
+
+/// Assert a failed distance run reported the worked-example yaws.
+fn expect_distance_failed_yaws(run: &RunResult, reference: f32, final_yaw: f32) -> Result<(), &'static str> {
+    match run.outcome.as_ref() {
+        Some(DriveOutcome::Failed {
+            telemetry:
+                CompletionTelemetry::DriveDistance {
+                    reference_yaw_deg,
+                    final_yaw_deg,
+                    ..
+                },
+            ..
+        }) => match (reference_yaw_deg, final_yaw_deg) {
+            (Some(actual_reference), Some(actual_final))
+                if close(*actual_reference, reference) && close(*actual_final, final_yaw) =>
+            {
+                Ok(())
+            }
+            _ => Err("unexpected yaw telemetry"),
+        },
+        _ => Err("expected failed DriveDistance telemetry"),
+    }
+}
+
+/// Assert a completed distance run reported no heading sample.
+const fn expect_distance_no_yaws(run: &RunResult) -> Result<(), &'static str> {
+    match run.outcome.as_ref() {
+        Some(DriveOutcome::Completed {
+            telemetry:
+                CompletionTelemetry::DriveDistance {
+                    reference_yaw_deg,
+                    final_yaw_deg,
+                    ..
+                },
+        }) if reference_yaw_deg.is_none() && final_yaw_deg.is_none() => Ok(()),
+        _ => Err("expected DriveDistance telemetry with no yaws"),
     }
 }
 
@@ -1752,13 +1818,17 @@ fn distance_straight_forward() -> Result<(), &'static str> {
             wait(1_250),
             wait(1_300),
             wait(1_350),
+            wait(1_400),
+            wait(1_450),
+            wait(1_500),
+            wait(1_550),
             FINISHED,
         ],
     )?;
-    if run.end_ms != 1_350 {
+    if run.end_ms != 1_550 {
         return Err("unexpected handoff end time");
     }
-    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 350)
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 550)
 }
 
 /// Straight centreline progress: a 3:1 track split does not bias the handoff or
@@ -1796,13 +1866,17 @@ fn distance_straight_centreline() -> Result<(), &'static str> {
             wait(1_250),
             wait(1_300),
             wait(1_350),
+            wait(1_400),
+            wait(1_450),
+            wait(1_500),
+            wait(1_550),
             FINISHED,
         ],
     )?;
-    if run.end_ms != 1_350 {
+    if run.end_ms != 1_550 {
         return Err("unexpected centreline end time");
     }
-    expect_distance_completed(&run, (0.1262, 0.0947), (24, 18), (0.1094, 0.1094), 350)
+    expect_distance_completed(&run, (0.1262, 0.0947), (24, 18), (0.1094, 0.1094), 550)
 }
 
 /// The lengthened approach ramp reaches the end speed before the Predicted Rest
@@ -1903,13 +1977,17 @@ fn distance_straight_reverse() -> Result<(), &'static str> {
             wait(1_250),
             wait(1_300),
             wait(1_350),
+            wait(1_400),
+            wait(1_450),
+            wait(1_500),
+            wait(1_550),
             FINISHED,
         ],
     )?;
-    if run.end_ms != 1_350 {
+    if run.end_ms != 1_550 {
         return Err("unexpected reverse handoff end time");
     }
-    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 350)
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 550)
 }
 
 /// The travel landing refreshes yaw so completion reports the Braked Rest
@@ -1948,13 +2026,17 @@ fn distance_travel_rest_yaw() -> Result<(), &'static str> {
             wait(1_250),
             wait(1_300),
             wait(1_350),
+            wait(1_400),
+            wait(1_450),
+            wait(1_500),
+            wait(1_550),
             FINISHED,
         ],
     )?;
-    if run.end_ms != 1_350 {
+    if run.end_ms != 1_550 {
         return Err("unexpected rest-yaw end time");
     }
-    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 350)?;
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 550)?;
     expect_distance_yaws(&run, 10.0, 10.4)
 }
 
@@ -2016,13 +2098,17 @@ fn distance_tolerance_completion() -> Result<(), &'static str> {
             wait(1_140),
             wait(1_190),
             wait(1_240),
+            wait(1_290),
+            wait(1_340),
+            wait(1_390),
+            wait(1_440),
             FINISHED,
         ],
     )?;
-    if run.end_ms != 1_240 {
+    if run.end_ms != 1_440 {
         return Err("unexpected moving-sample completion time");
     }
-    expect_distance_completed(&run, (0.1157, 0.1157), (22, 22), (0.1094, 0.1094), 240)
+    expect_distance_completed(&run, (0.1157, 0.1157), (22, 22), (0.1094, 0.1094), 440)
 }
 
 /// A 16-bit counter wrap counts the wrapped delta through the Travel Landing.
@@ -2059,13 +2145,17 @@ fn distance_wrap() -> Result<(), &'static str> {
             wait(1_250),
             wait(1_300),
             wait(1_350),
+            wait(1_400),
+            wait(1_450),
+            wait(1_500),
+            wait(1_550),
             FINISHED,
         ],
     )?;
-    if run.end_ms != 1_350 {
+    if run.end_ms != 1_550 {
         return Err("unexpected wrap end time");
     }
-    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 350)
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 550)
 }
 
 /// A repeated sample timestamp never commands the tracks again.
@@ -2286,10 +2376,10 @@ fn distance_travel_correction_step() -> Result<(), &'static str> {
     })?;
 
     expect_track_commands(&run, &[(60, 60), (15, 15), (15, 15), (15, 15), (55, 55)])?;
-    if run.end_ms != 1_730 {
+    if run.end_ms != 1_930 {
         return Err("unexpected correction-step end time");
     }
-    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 730)
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 930)
 }
 
 /// A travel Correction Step reverses only after the rest genuinely overshoots.
@@ -2314,10 +2404,10 @@ fn distance_travel_reversal() -> Result<(), &'static str> {
     })?;
 
     expect_track_commands(&run, &[(60, 60), (15, 15), (15, 15), (15, 15), (55, 55), (-55, -55)])?;
-    if run.end_ms != 1_880 {
+    if run.end_ms != 2_080 {
         return Err("unexpected reversal end time");
     }
-    expect_distance_completed(&run, (0.1157, 0.1157), (22, 22), (0.1094, 0.1094), 880)
+    expect_distance_completed(&run, (0.1157, 0.1157), (22, 22), (0.1094, 0.1094), 1_080)
 }
 
 /// The bounded travel stall-retry ladder exhausts and fails deterministically.
@@ -2389,6 +2479,311 @@ fn distance_travel_rest_timeout() -> Result<(), &'static str> {
         (0.1094, 0.1094),
         600,
     )
+}
+
+/// Straight rest heading clockwise: a +2° rest residual closes with one
+/// clockwise Correction Step and completes at Braked Rest.
+fn distance_straight_rest_heading_cw() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let mut yaw = sampled_table(&[(1_000, 10.0), (1_150, 12.0), (1_570, 11.4), (1_600, 10.2)]);
+    let run = run_drive_sim_body(params, START_MS, |now| (encoder(now), yaw(now), body(now)))?;
+
+    expect_actions(
+        &run,
+        &[
+            set_tracks(60, 60),
+            wait(1_020),
+            wait(1_040),
+            set_tracks(15, 15),
+            wait(1_060),
+            set_tracks(15, 15),
+            wait(1_080),
+            set_tracks(15, 15),
+            wait(1_100),
+            IntentAction::BrakeAll,
+            wait(1_150),
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
+            wait(1_350),
+            wait(1_400),
+            wait(1_450),
+            wait(1_500),
+            wait(1_550),
+            correction_step(55, -55),
+            wait(1_555),
+            wait(1_560),
+            wait(1_565),
+            wait(1_570),
+            IntentAction::BrakeAll,
+            wait(1_620),
+            wait(1_670),
+            wait(1_720),
+            wait(1_770),
+            FINISHED,
+        ],
+    )?;
+    if run.end_ms != 1_770 {
+        return Err("unexpected rest heading end time");
+    }
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770)?;
+    expect_distance_yaws(&run, 10.0, 10.2)
+}
+
+/// Straight rest heading counter-clockwise: the -2° residual mirrors the
+/// clockwise worked example.
+fn distance_straight_rest_heading_ccw() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let mut yaw = sampled_table(&[(1_000, 10.0), (1_150, 8.0), (1_570, 8.6), (1_600, 9.8)]);
+    let run = run_drive_sim_body(params, START_MS, |now| (encoder(now), yaw(now), body(now)))?;
+
+    expect_track_commands(&run, &[(60, 60), (15, 15), (15, 15), (15, 15), (-55, 55)])?;
+    if run.end_ms != 1_770 {
+        return Err("unexpected rest heading end time");
+    }
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770)?;
+    expect_distance_yaws(&run, 10.0, 9.8)
+}
+
+/// Straight rest heading across the ±180° seam: the 2° residual closes clockwise
+/// from −179° toward the 179° reference.
+fn distance_straight_rest_heading_wrap() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let mut yaw = sampled_table(&[(1_000, 179.0), (1_150, -179.0), (1_570, 179.6), (1_600, 179.2)]);
+    let run = run_drive_sim_body(params, START_MS, |now| (encoder(now), yaw(now), body(now)))?;
+
+    expect_track_commands(&run, &[(60, 60), (15, 15), (15, 15), (15, 15), (55, -55)])?;
+    if run.end_ms != 1_770 {
+        return Err("unexpected rest heading end time");
+    }
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 770)?;
+    expect_distance_yaws(&run, 179.0, 179.2)
+}
+
+/// Straight rest heading exhaustion: no heading step breaks away and the bounded
+/// stall-retry ladder fails with `CorrectionExhausted`.
+fn distance_straight_rest_heading_exhausted() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let mut yaw = sampled_table(&[(1_000, 10.0), (1_150, 20.0)]);
+    let run = run_drive_sim_body(params, START_MS, |now| (encoder(now), yaw(now), body(now)))?;
+
+    expect_track_commands(
+        &run,
+        &[
+            (60, 60),
+            (15, 15),
+            (15, 15),
+            (15, 15),
+            (55, -55),
+            (65, -65),
+            (75, -75),
+            (80, -80),
+        ],
+    )?;
+    if run.end_ms != 2_950 {
+        return Err("unexpected rest heading exhaustion end time");
+    }
+    expect_distance_failed(
+        &run,
+        DriveFault::CorrectionExhausted,
+        (0.0999, 0.0999),
+        (19, 19),
+        (0.1094, 0.1094),
+        1_950,
+    )?;
+    expect_distance_failed_yaws(&run, 10.0, 20.0)
+}
+
+/// Straight rest heading rest timeout: with no yaw samples after travel
+/// completion the initial Braked Rest window never confirms.
+fn distance_straight_rest_heading_rest_timeout() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let run = run_drive_sim_body(params, START_MS, |now| {
+        let yaw = if now <= 1_350 { Some(sample(now, 0.0)) } else { None };
+        (encoder(now), yaw, body(now))
+    })?;
+
+    expect_track_commands(&run, &[(60, 60), (15, 15), (15, 15), (15, 15)])?;
+    if run.end_ms != 1_850 {
+        return Err("unexpected rest heading rest-timeout end time");
+    }
+    expect_distance_failed(
+        &run,
+        DriveFault::CorrectionTimeout,
+        (0.0999, 0.0999),
+        (19, 19),
+        (0.1094, 0.1094),
+        850,
+    )?;
+    expect_distance_failed_yaws(&run, 0.0, 0.0)
+}
+
+/// Straight rest heading deadline: past the heading landing's 8 000 ms deadline
+/// the drive fails with `HeadingTimeout` rather than a rotation timeout.
+fn distance_straight_rest_heading_deadline() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 2, 2),
+        (1_060, 4, 4),
+        (1_080, 6, 6),
+        (1_100, 8, 8),
+        (1_150, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_150, true), (1_200, false)]);
+    let mut intent = Intent::new(params, START_MS);
+    let mut now_ms = START_MS;
+    loop {
+        let observation = Observation {
+            now_ms,
+            encoder: encoder(now_ms),
+            yaw: Some(sample(now_ms, 0.0)),
+            body_motion: body(now_ms),
+        };
+        match intent.step(&observation).action {
+            IntentAction::WaitUntil { deadline_ms } => {
+                now_ms = deadline_ms;
+                if now_ms == 1_400 {
+                    break;
+                }
+            }
+            IntentAction::SetTracks { .. } | IntentAction::BrakeAll => {}
+            _ => return Err("unexpected action before the heading landing"),
+        }
+        if now_ms > 1_400 {
+            return Err("travel landing never completed");
+        }
+    }
+
+    let observation = Observation {
+        now_ms: 9_351,
+        encoder: None,
+        yaw: Some(sample(9_351, 0.0)),
+        body_motion: None,
+    };
+    if intent.step(&observation).action != FINISHED {
+        return Err("expected Finished after the heading deadline");
+    }
+    match intent.outcome() {
+        Some(DriveOutcome::Failed {
+            fault: DriveFault::HeadingTimeout,
+            telemetry,
+        }) => {
+            if DriveFault::HeadingTimeout.label() != "HeadingTimeout" {
+                return Err("unexpected heading timeout label");
+            }
+            expect_distance_telemetry(&telemetry, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 8_351)?;
+            match telemetry {
+                CompletionTelemetry::DriveDistance {
+                    reference_yaw_deg,
+                    final_yaw_deg,
+                    ..
+                } if matches!(
+                    (reference_yaw_deg, final_yaw_deg),
+                    (Some(reference), Some(final_yaw))
+                        if close(reference, 0.0) && close(final_yaw, 0.0)
+                ) =>
+                {
+                    Ok(())
+                }
+                _ => Err("unexpected yaw telemetry"),
+            }
+        }
+        _ => Err("expected HeadingTimeout failure"),
+    }
+}
+
+/// A straight drive with no yaw sample completes at Braked Rest without a
+/// heading landing.
+fn distance_straight_no_yaw_landing() -> Result<(), &'static str> {
+    let params = straight(2.08, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_070, 0, 0),
+        (1_090, 2, 2),
+        (1_110, 4, 4),
+        (1_130, 6, 6),
+        (1_150, 8, 8),
+        (1_200, 19, 19),
+    ]);
+    let mut body = body_table(&[(1_200, true), (1_250, false)]);
+    let run = run_drive_sim_body(params, START_MS, |now| (encoder(now), None, body(now)))?;
+
+    expect_actions(
+        &run,
+        &[
+            wait(1_010),
+            wait(1_020),
+            wait(1_030),
+            wait(1_040),
+            wait(1_050),
+            set_tracks(60, 60),
+            wait(1_070),
+            wait(1_090),
+            set_tracks(15, 15),
+            wait(1_110),
+            set_tracks(15, 15),
+            wait(1_130),
+            set_tracks(15, 15),
+            wait(1_150),
+            IntentAction::BrakeAll,
+            wait(1_200),
+            wait(1_250),
+            wait(1_300),
+            wait(1_350),
+            wait(1_400),
+            FINISHED,
+        ],
+    )?;
+    if run.end_ms != 1_400 {
+        return Err("unexpected no-yaw landing end time");
+    }
+    expect_distance_completed(&run, (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 400)?;
+    expect_distance_no_yaws(&run)
 }
 
 // ── Continuous scenarios ──────────────────────────────────────────────────────

@@ -3,9 +3,10 @@
 //! The control law itself lives in [`drive_core::Intent`]: encoder progress,
 //! wrap-safe deltas, freshness, the stall and encoder-timeout checks, the
 //! single-motor-zero anomaly, the speed ramp, straight heading correction,
-//! curve-yaw correction, and the straight **Travel Landing** (ramp down,
+//! curve-yaw correction, the straight **Travel Landing** (ramp down,
 //! Undershoot Handoff, IMU-confirmed Braked Rest, stop measurement and travel
-//! Correction Steps). This module is the adapter half: it resolves the
+//! Correction Steps), and the straight rest heading landing through the shared
+//! heading landing. This module is the adapter half: it resolves the
 //! measured-or-nominal encoder scale, starts and stops the distance IMU and
 //! encoder sampling, drains their feedback, builds an [`Observation`], executes
 //! the model's [`IntentAction`]s, keeps the drive interrupt selected around
@@ -149,7 +150,7 @@ pub(super) async fn run_distance_poll(model: &mut Intent, calibration: DriveCali
         {
             last_trace_logged_ms = Some(observation.now_ms);
             info!(
-                "distance trace: yaw={=?} reference_yaw={=?} remaining_revs={=f32} left_revs={=f32} right_revs={=f32} heading_error={=?} left={=?} right={=?} deadline={=?} rate_revs={=?} predicted_rest_revs={=?} slip={=?} stop_encoder_revs={=?} imu_displacement_cm={=?} step_response={=?} step={=?} effort={=?} retry={=?} stalled={=?}",
+                "distance trace: yaw={=?} reference_yaw={=?} remaining_revs={=f32} left_revs={=f32} right_revs={=f32} heading_error={=?} left={=?} right={=?} deadline={=?} rate_revs={=?} predicted_rest_revs={=?} slip={=?} stop_encoder_revs={=?} imu_displacement_cm={=?} step_response={=?} step={=?} step_outcome={=?} rest_delta={=?} step_target={=?} effort={=?} retry={=?} stalled={=?} yaw_rate={=?} predicted_rest_yaw={=?}",
                 trace.yaw_deg,
                 trace.target_yaw_deg,
                 trace.remaining_revs,
@@ -166,9 +167,14 @@ pub(super) async fn run_distance_poll(model: &mut Intent, calibration: DriveCali
                 trace.travel_imu_displacement_cm,
                 trace.travel_step_response,
                 trace.correction_step,
+                adapter::step_outcome_label(trace.step_outcome),
+                trace.correction_rest_delta_deg,
+                trace.correction_step_target_yaw_deg,
                 trace.correction_effort,
                 trace.correction_retry,
-                trace.correction_stalled
+                trace.correction_stalled,
+                trace.yaw_rate_deg_per_ms,
+                trace.predicted_rest_yaw_deg
             );
         }
 
