@@ -1,0 +1,97 @@
+# Straight and arc share a Travel Landing that stops short, confirms rest with the IMU and closes with travel Correction Steps
+
+Straight Drive accepts completion on a moving encoder sample with a 40 % ramp floor and coasts to
+rest, so its < 1 cm floor result is tolerance plus stop scatter, not landing. Turns land on a
+heading whose truth (DMP yaw) is measurable at rest, but a travelled position has no on-board rest
+truth because the encoders can slip while braking, and the floor under a drive can change before
+the stop, so a stop model carried across commands is stale. The decision is one shared **Travel
+Landing** for straight and arc that learns only at the stop where the robot actually is: slow
+approach, **Undershoot Handoff**, IMU-confirmed **Braked Rest**, a stop measured with the encoders
+and cross-checked by IMU body motion, then travel **Correction Steps**. The final heading of an arc
+stays a separate shared **Fine Correction** extracted from Rotate Exact.
+
+**Status:** accepted.
+
+**Considered Options**
+
+- Hard brake from drive speed and complete on a moving sample (straight today). Rejected: the stop
+  distance is surface- and momentum-dependent and is neither predicted nor verified.
+- Copy the turn's measure-at-rest-and-retry loop onto encoder position. Rejected: the rest
+  measurement would be the same encoders that slip while braking; travel has no yaw-like ground
+  truth at rest.
+- A stop model persisted across commands or drives. Rejected: the floor under the robot can change
+  along or between drives, so a learned stop distance from elsewhere is a per-floor lookup table
+  in disguise. Local learning at the stop uses the one floor that is constant for the stop.
+- Use the accelerometer as a distance sensor (double integration). Rejected: bias and tilt make it
+  useless over a drive and unreliable as the loop's distance measure. It is the motion, stillness
+  and slip truth and the deceleration observer only; encoders remain the distance measure.
+- A stored IMU acceleration or deceleration-profile calibration. Rejected for now: sensor bias is
+  already handled by the DMP bias snapshot and Attitude Zero, and a static reference taken at the
+  first Braked Rest cancels the remaining gravity and bias; a stored deceleration profile would be
+  a per-floor constant. Parameters stay explicit so a calibration can be added later on evidence.
+- Separate stop mechanics for straight and arc. Rejected: both stop a scalar remaining distance
+  with the same momentum, brake and floor physics; straight is the better place to tune it first
+  because it has a working Test Mode and a measured baseline.
+- An arc-specific final pose correction. Rejected: the final heading is the same landing turns
+  already solve; extract and share Fine Correction instead.
+
+**Decision**
+
+*Travel Landing.* The straight and arc **Drive Distance** intents share one end-of-drive phase in
+**Drive Core**:
+
+1. ramp down along the remaining distance or angle to a low rolling speed (the drivetrain is
+   already rolling, so the breakaway floor does not set the speed; the end speed is a tuning value
+   from captures);
+2. brake short through an **Undershoot Handoff**, using **Predicted Rest** from the current rate
+   and the observed stop behaviour plus a margin;
+3. confirm **Braked Rest** from the body, not the wheels: gravity-referenced accelerometer and
+   quiet gyro (raw accelerometer and gyro are plumbed into the drive observation alongside the
+   DMP yaw);
+4. measure the stop from the encoder travel through the brake with the IMU as motion and slip
+   truth; a disagreement is a slip flag and the accelerometer-derived displacement is logged, not
+   used in the loop;
+5. close the remaining gap with travel **Correction Steps** — both tracks in the direction of
+   travel, guard-bypassing, the same adaptive effort, stall-retry ladder, bounded iterations and
+   exhaustion faults as the rotation step — ending each step on **Predicted Rest**, confirming
+   **Braked Rest**, and adapting the next step from the measured **Step Response**; reversal only
+   after a genuine overshoot;
+6. complete only at **Braked Rest** with encoder progress inside tolerance (arc initial ±2 cm,
+   straight its own tuned value), otherwise fail with a reason.
+
+Everything a Travel Landing learns is learned at that stop; nothing is carried across commands,
+drives or floors. The drive owns its stop: straight and arc intents ramp, brake, confirm rest and
+then report completion, so a Test Mode no longer wraps a drive leg in its own brake and rest.
+
+*Shared Fine Correction.* The rotation **Fine Correction** phase is extracted from its `TurnFrame`
+and `RotateExact` telemetry coupling into a heading-target landing phase seeded by the owning
+phase's handoff, and used both by `RotateExact` and by an arc's final heading landing. An arc lands
+travel first and then heading in place (the centre does not move), so the two landings cannot
+disturb each other. Straight has no heading landing; its in-flight heading loop is unchanged and
+the parked straight-wobble scope stays out of this work.
+
+*Sequencing and validation.* The Travel Landing is introduced in **Drive Core** and tuned on
+**Straight Drive** first, against its existing external baseline (< 1 cm along and cross-track per
+leg, < 1 cm return-to-start on hardwood, tiles and carpet), because it has a working Test Mode and
+a measured baseline; the arc then uses the same layer with its own progress tolerance and the
+shared Fine Correction. Detailed landing trace is behind `telemetry_logs`; characterisation and
+tuning use an untethered `telemetry_logs,remote_logging` build, not a probe. Host tests and the
+bench simulation cover the pure model; a characterisation bench or a calibration is added only if
+runtime captures cannot answer a question.
+
+**Consequences**
+
+- Straight completion changes from a moving encoder sample to confirmed rest with a progress gate;
+  its separate brake and rest queue step in the Test Mode retires and the straight floor gate is
+  re-run for the new stop.
+- The drive observation grows the body-motion readings (raw accelerometer and gyro) from the IMU
+  task; no wire change and no new sensor lifecycle.
+- One generalized **Correction Step** action serves equal-and-opposite rotation and same-direction
+  travel; the effort ladder, stall retry, iteration bound and faults are shared rather than
+  duplicated.
+- Position is never verified at rest: the delivery is a better prediction and a local correction
+  loop, not a ground-truth measurement; the floor gates remain external.
+- No new calibration Procedure or IMU or deceleration calibration is introduced; the pure model
+  keeps every floor-dependent value and learned state explicit so a calibration can be added later
+  only if floor evidence requires a stable constant.
+- Robot package version bumps with the implementation; no Link Protocol, Bridge or Remote change.

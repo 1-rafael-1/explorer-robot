@@ -227,9 +227,9 @@ The `drive` module tree owns all motion control. Commands flow through a thin di
 - **SetTracks** — The primary motor command. Sets left and right track speeds (-100 to +100) under a track policy selecting the calibration layers and shaping. The normal (`TRIMMED`) policy applies the **Motor Calibration Curve** and **Direction Speed Trim**, then voltage compensation, before PWM output; the motor-only (`MOTOR_ONLY`) policy applies the curve with the trim skipped for measurement paths; and the raw (`RAW`) policy bypasses both the curve and the trim.
 - **Forward / Reverse** — The two drive directions. Forward travels toward the front; reverse travels toward the rear. The Remote sends signed centimetres with forward positive, the Basic Motor Test's Test Legs use the same two words, and the motor driver's forward/backward direction pins are the electrical counterpart.
 - **Manual Drive** — A transient Activity for one volatile Remote drive command (`DriveDistance` or `RotateBy`). It holds the **Active Claim** while it runs, appears in Activity State under the Activity-only id `0x000D` so the panel can follow and stop it, and leaves no Result Report; its outcome is the drive completion event. It is not a Procedure and is not in the Catalogue.
-- **Drive Distance** — A `DriveAction` that commands travel of a specified distance (straight or curved arc) using encoder feedback with optional IMU correction. Completes when target is reached or an interrupt preempts it.
+- **Drive Distance** — A `DriveAction` that commands travel of a specified distance: a straight leg or an arc (radius, arc length, **Turn Side**), forward or reverse. A straight leg holds its heading and lands through the shared **Travel Landing**; an arc closes its heading against centreline encoder progress and lands travel first, then heading; both complete only at **Braked Rest** with progress inside tolerance.
 - **Rotate Exact** — A `DriveAction` that commands in-place rotation to a target angle using IMU feedback. Its main phase ends with an **Undershoot Handoff**; **Fine Correction** closes the remaining gap and accepts convergence only at **Braked Rest**.
-- **Drift Compensation** — The heading correction that keeps a drive on its intended path: IMU yaw error on a straight drive, and encoder-derived expected yaw plus IMU yaw error on a curve. Handled by the distance intent in **Drive Core**.
+- **Drift Compensation** — The in-flight correction that keeps a drive on its intended path: IMU yaw error against the heading reference on a straight drive, and the **Arc Heading Loop** on an arc. Handled by the drive intents in **Drive Core**.
 - **Ramp-Down** — Progressive speed reduction as a distance or rotation command approaches its target. Prevents overshoot.
 - **Voltage Compensation** — Scales PWM duty cycle to maintain 6V effective motor voltage as battery drains: `compensation = 6.0 / battery_voltage`.
 - **Continuous Drive** — A drive intent that commands a speed and holds a heading until interrupted. It has no distance target, no ramp-down and no successful completion: it ends `Cancelled` on an operator stop or an obstacle/floor-drop brake, or `Failed` on stall, encoder loss or IMU loss. Used by **Coast-and-Avoid**'s forward phase.
@@ -237,7 +237,7 @@ The `drive` module tree owns all motion control. Commands flow through a thin di
 ### Drive Subsystem Internals
 
 - **Drive Core** — The `drive-core` crate: the `no_std`, HAL-free model that owns the control law of every drive **Intent**. The **Drive Task** is its adapter: it supplies observations and executes the model's actions. The pure step boundary is ADR-0059.
-- **Drive Geometry** — The `drive-geometry` crate: the measured track width and sprocket circumference, shared by **Drive Core**'s curve geometry and **Distance Calibration**'s counts-per-centimetre scale. They have one home so the two cannot drift apart.
+- **Drive Geometry** — The `drive-geometry` crate: the measured track width and sprocket circumference, shared by **Drive Core** and **Distance Calibration**'s counts-per-centimetre scale so the two cannot drift apart. The sprocket circumference turns revolutions into centimetres; the track width only supplies the arc's nominal inner/outer feed-forward ratio, never a calibrated turn radius.
 - **Drive Queue** — A builder (`DriveQueueBuilder`) that accumulates `DriveCommand` steps and submits them for sequential execution. A single `drive_queue_executor` task runs one queue at a time, emitting one queue-level completion.
 - **Drive Task** — The drive subsystem's adapter (`drive()`). Starts and stops sensors, feeds observations to **Drive Core**, executes its actions and **IntentTeardown**, owns the queue, epoch, interrupts and completions, and logs. Selects over the command queue, the interrupt signal, and the model's next wait.
 - **Intent** — A state machine that owns a specific motion behaviour — `RotateExact`, `DriveDistance`, `DriveContinuous`, `BrakeCoast`, or `Idle`. Its control law lives in **Drive Core** as one `Intent` variant; the **Drive Task** holds the active one with its completion flag and teardown. Commands that complete instantly (e.g., `Differential`) are not intents; they are fire-and-forget.
@@ -277,22 +277,38 @@ The `drive` module tree owns all motion control. Commands flow through a thin di
 
 ### Rotation Heading
 
-- **Undershoot Handoff** — The Rotate Exact main phase ends deliberately short of the target and never reverses at speed, handing the remaining heading gap to **Fine Correction**. The gap is the **Predicted Rest** plus a margin, so the handoff is short on every surface.
+- **Undershoot Handoff** — How a drive's main phase ends: deliberately short of the target and never reversing at speed, handing the remaining gap to **Fine Correction** (a turn) or to the travel **Correction Steps** (a **Travel Landing**). The gap is the **Predicted Rest** plus a margin, so the handoff is short on every surface.
   _Avoid_: coarse stop, hard stop
 - **Main-phase Stall Boost** — A stationary Rotate Exact main-phase recovery that raises the ramp-down speed floor to 80 % after 250 ms without more than 0.2° of yaw progress. The boost clears once progress resumes, returning the normal ramp and its taper.
   _Avoid_: kick, speed boost
-- **Fine Correction** — The Rotate Exact phase after the **Undershoot Handoff** that closes the remaining heading gap with **Correction Steps**, adapts the next step's heading target and start effort from the measured **Step Response** of the last one, and accepts convergence only at **Braked Rest**.
+- **Fine Correction** — The heading-closing phase after an **Undershoot Handoff**, shared by **Rotate Exact** and by an arc's final heading landing: it closes the remaining heading gap with **Correction Steps**, adapts the next step's heading target and start effort from the measured **Step Response** of the last one, and accepts convergence only at **Braked Rest**.
   _Avoid_: correction pulses, pulse correction
-- **Correction Step** — One short in-place rotation burst issued from rest in **Fine Correction** at an adaptive start effort — initially the reliable breakaway effort; a floor whose **Step Response** lands close to prediction keeps it, while a skidding floor lowers the next step's start effort toward a bounded floor. It ends when the **Predicted Rest** reaches the step's adaptive heading target, with motion onset as the minimum trigger. A step that does not break away within its stall window brakes and retries at a bounded higher effort from the adapted effort, keeping the same heading target; exhausting that ladder is a correction failure. It bypasses the **Motor Inrush Guard** through a dedicated action and motor command that ordinary `SetTracks*` commands cannot reach.
+- **Correction Step** — One short burst issued from rest at an adaptive start effort — initially the reliable breakaway effort; a floor whose **Step Response** lands close to prediction keeps it, while a skidding floor lowers the next step's start effort toward a bounded floor. It is either an in-place rotation in **Fine Correction** or a travel **Correction Step** in a **Travel Landing**. It ends when the **Predicted Rest** reaches the step's adaptive target, with motion onset as the minimum trigger. A step that does not break away within its stall window brakes and retries at a bounded higher effort from the adapted effort, keeping the same target; exhausting that ladder is a correction failure. It bypasses the **Motor Inrush Guard** through a dedicated action and motor command that ordinary `SetTracks*` commands cannot reach.
   _Avoid_: pulse, micro-pulse
-- **Step Response** — The measured rest delta of a **Correction Step** divided by its **Predicted Rest** delta. A value at or below the base gain means the floor stopped as predicted (high friction); a larger value means the floor skidded past prediction and drives both the adaptive heading target shortfall and the reduced start effort for the next step.
+- **Step Response** — The measured rest delta (heading or travel) of a **Correction Step** divided by its **Predicted Rest** delta. A value at or below the base gain means the floor stopped as predicted (high friction); a larger value means the floor skidded past prediction and drives both the adaptive target shortfall and the reduced start effort for the next step.
   _Avoid_: slip ratio, slip response (ambiguous with **Start Slip**)
-- **Predicted Rest** — The heading the robot is expected to come to rest at if it brakes now, estimated from the current yaw rate and the observed stop behaviour; used to time the **Undershoot Handoff** and the end of a **Correction Step**.
+- **Predicted Rest** — The heading or the travel distance the robot is expected to come to rest at if it brakes now, estimated from the current rate and the observed stop behaviour; used to time the **Undershoot Handoff** and the end of a **Correction Step**.
   _Avoid_: predicted stop, stopping point
-- **Braked Rest** — The confirmed stationary state of a rotation after a **Short Brake**, with the heading inside a small window for a hold period; the only state where Rotate Exact accepts convergence.
+- **Braked Rest** — The confirmed stationary state after a **Short Brake**: for a rotation, heading inside a small window for a hold period; for a travel, the body still by gravity-referenced accelerometer and quiet gyro. It is the only state where **Fine Correction** or a **Travel Landing** accepts convergence.
   _Avoid_: settle, settling (that is **DMP Settling**)
 - **DMP Settling** — The DMP filter's start-up transient after a fresh start, which must pass before a heading is anchored or trusted.
   _Avoid_: IMU warm-up, settle (unqualified)
+
+### Arc Heading
+
+- **Arc Heading Loop** — The arc's in-flight heading law: the heading target is the start heading plus the centreline encoder progress divided by the arc radius, and a proportional-integral correction on the DMP yaw error adjusts the nominal-geometry track ratio. It holds the requested radius without a track-width calibration.
+  _Avoid_: curve correction, encoder yaw expectation
+- **Turn Side** — Left or right names the track on the inside of an arc — the shorter, slower track — in both travel directions, so a reverse left arc turns the robot clockwise.
+  _Avoid_: clockwise or counter-clockwise arc, turn direction as a yaw sense
+- **Arc Distance Scale** — The tuning constant that absorbs a systematic curved-travel bias in the **Arc Heading Loop**, measured from the half-circle diameter gate. It is a tuning value, not a calibration.
+  _Avoid_: arc calibration, radius calibration
+
+### Travel Landing
+
+- **Travel Landing** — The shared end-of-drive phase of a straight or arc **Drive Distance**: a ramp-down to a low rolling speed, an **Undershoot Handoff**, an IMU-confirmed **Braked Rest**, a stop measured from the encoders with the IMU as motion and slip truth, and travel **Correction Steps** until progress is inside tolerance. It learns only at the stop where the robot actually is and carries nothing from an earlier drive.
+  _Avoid_: arrival, auto-stop, position correction
+- **Travel Correction Step** — A **Correction Step** in the direction of travel, both tracks moving together from rest; otherwise the same adaptive effort, stall-retry ladder, **Step Response** adaptation and **Braked Rest** acceptance as a rotation step.
+  _Avoid_: creep, nudge
 
 ## Odometry
 
@@ -424,6 +440,8 @@ Lock order (documented in each module): **power → calibration → perception �
   _Avoid_: straight-line test, distance test
 - **Turns Test** — The Test Mode Procedure that turns four 90° steps in one direction, pauses, then turns four 90° steps in the other direction, ending in a held Result Report of robot-estimated heading error per block and versus the initial heading. It judges nothing; ground truth is an external measurement of the robot's actual heading.
   _Avoid_: rotation test, turn test
+- **Arc Drive** — The Test Mode Procedure that drives one out-and-back circle at r = 70 cm and speed 80: forward-left 90° twice, reverse-left 90° twice, an in-place 180° turn, forward-right 90° twice and reverse-right 90° twice, with a 10 s pause holding **Short Brake** after each leg and after the turn so the operator can mark the floor. The markers give the quarter-circle heading, the half-circle diameter and the circle closure; it judges nothing, and ground truth is the external measurement while the held Result Report is robot-estimated only.
+  _Avoid_: curve test, circle test
 
 ## Development Practices
 
