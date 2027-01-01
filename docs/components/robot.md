@@ -102,6 +102,16 @@ debugger, RUN, watchdog, rescue) and exposes it lock-free. `Runtime` reduces the
 flags to one reset cause by precedence; the `telemetry_logs` feature still logs
 the raw flags at boot. The leaf is read-only after startup.
 
+**The motor-enable leaf.** `system/state/motor_enable.rs` publishes the motor
+driver's applied enable state (`Standby` or `Enabled`) as an independent
+lock-free leaf. The motor driver task is the sole writer: it publishes `Enabled`
+after it enables the standby pin at boot and publishes the applied state after
+every `SetAllDriversEnable` command. The drive dispatch, calibration tasks and
+bench routines read this leaf through the shared motor-driver wake/disable
+helpers instead of keeping a private copy; a movement action wakes the drivers
+only from `Standby` (and waits the 100 ms wake delay only then), and an explicit
+`Standby` action stops and disables them only from `Enabled`.
+
 **The calibration summary.** `CalibrationState` retains a `CalibrationSummary`
 leaf (record format version, run id, floor, per-leg breakaways, the four powers'
 counts and corrections, both direction scales and measured flags with their
@@ -120,9 +130,17 @@ both.
 
 **Drive Tuning record and runtime tuning.** The per-robot **Drive Tuning**
 record lives under its own `DriveTuning` flash key as a versioned, checksummed
-70-byte payload (format version 1): a non-zero Calibration Run Id, the non-zero
+70-byte payload (format version 2): a non-zero Calibration Run Id, the non-zero
 source Motor Calibration Run Id and source floor, fourteen calibrated `f32`
-fields and a CRC. Boot loads it after the Motor Calibration query and resolves
+fields and a CRC. Version 2 keeps the layout and fields of version 1 but changes
+the provenance of the stillness thresholds and heading gains (static lower
+bound covered by the landing-like forward stop's settle as the primary input
+and the moderate-effort brake and step post-motion Braked Rest windows as
+supplementary, heading bursts excluded and motion-contaminated windows rejected;
+operating-speed heading bursts with a bias-tolerant signed-slope plant and
+forward-then-reverse verification), so a version 1 record is rejected
+rather than silently loaded and the robot falls back to the compiled defaults
+until Drive Tuning is re-run. Boot loads it after the Motor Calibration query and resolves
 it through `drive_core::drive_tuning::resolve_drive_tuning` against the loaded
 motor run id and floor; the applied `DriveTuning` is stored in
 `CalibrationState` and passed through `Intent::new_with_tuning` at every drive
@@ -143,16 +161,60 @@ loaded Motor Calibration Curve and both measured Directional Distance Scales
 and fails fast with a clear reason without them. On a reference surface, under
 the one Active Claim, with the Floor-Drop Gate armed, the motor rail checked
 and the stop latch checked between bounded samples, it runs: (1) static rest
-capture; (2) two brake/stop bursts; (3) two step/breakaway bursts at the
-motor-floor-derived effort ladder; (4) two straight rolling heading plant
-bursts; (5) a short 25 cm verification drive under the candidate tuning applied
-as a temporary override; then it builds and validates the record and saves it
-with the existing flash confirmation, 5 s timeout and restore semantics. Stop,
-abort or verification failure restores the previously applied tuning and writes
-nothing. A save timeout reports `Unconfirmed: save timed out`; only queue-full
-and write failure prove nothing was written. The held Result Report is published
-through the panel-only drive test readout leaf and holds until Back; `System
-Info → Calibration → Drive Tuning` shows the applied state.
+capture of the quiet lower bound; (2) two brake/stop bursts (a burst that rotates
+less than 2° across its rate window is retried once at the derived ladder's top
+effort and fails as `Brake burst did not move` if it still does not move);
+(3) two step/breakaway bursts at the motor-floor-derived effort ladder; (4) two
+straight rolling heading plant bursts at the 80 % operating speed with ±8
+differential (the plant is the signed-response slope `|r+ − r−| / |d+ − d−|`
+and the implied yaw bias `(r+ + r−) / 2` is logged; only a pair whose responses
+do not oppose the commands is rejected, so a standing yaw bias is tolerated);
+(5) a bounded landing-like forward stop burst: the tracks roll straight together
+at the Travel Landing's approach end speed (the loaded Motor Calibration Curve
+floor raised by the 5-point stall-safe margin) for 0.5 s and brake, sampling its
+250–500 ms settle window as the primary landing-like stillness input; (6) a
+bounded post-brake sample window from every brake and step burst's brake
+command covering the drive's 500 ms Braked Rest timeout at the 50 ms poll
+cadence (yaw relative to the window's first sample; the heading bursts confirm
+rest but do not contribute windows), whose settled portions (250-500 ms,
+excluding the braking transient) supplement the landing-like window (median
+per-window settled peak with 25 % headroom, per-field covering with the static
+rest lower bound), deriving the stillness thresholds and rest yaw delta; a
+window whose settled peak is motion rather than rest fails the run as `rest
+window gyro too high` or `rest window accel too high` instead of loosening the
+record, and at least two moderate windows and one landing window with settled
+samples are required; the landing stop always brakes on exit and checks the Stop
+latch, floor-drop and rail freshness every tick; and (7) an 80 cm straight
+verification drive at 80 % run forward then reverse as two queued legs under the
+candidate tuning applied as a temporary override. Before (7) the procedure releases its IMU stream and restores the
+default fusion mode so the drive takes the normal fresh-start path; the drive
+pre-flight also drains the IMU feedback queue when it finds the stream already
+running, the distance teardown waits for the IMU stop acknowledgement so the
+reverse leg also starts fresh, and the distance model ignores yaw samples
+timestamped before the drive started, so a queued stale sample can never become
+a heading reference. Any failure of either verification leg fails the
+verification. Then it builds and validates the record and saves it with the
+existing flash confirmation, 5 s timeout and restore semantics. The in-run rest
+check requires yaw movement below half the derived rest tolerance over a 200 ms
+hold so slow creep is not accepted as rest, and the low-rail check ignores rail
+samples older than 1 s; derivation failures name the offending measurement or
+tuning field in the Result Report reason. Stop, abort or verification failure
+restores the previously applied tuning and writes nothing. A save timeout
+reports `Unconfirmed: save timed out`; only queue-full and write failure prove
+nothing was written. The held Result Report is published through the panel-only
+drive test readout leaf and holds until Back; `System Info → Calibration → Drive
+Tuning` shows the applied state.
+
+**Approach floor stall margin.** The loaded **Calibration Floor** is the highest
+Breakaway of the four Motor Calibration legs, so holding a rolling track exactly
+at it leaves no stall margin. The **Travel Landing**'s approach end speed and the
+straight heading-correction floor therefore add a fixed 5-point stall-safe margin
+above the floor (`APPROACH_FLOOR_MARGIN`, matching the Correction Step start
+offset `floor + 5`), capped at the current requested base/command speed. A drive
+requested below the floor keeps the 15 % low rolling approach and is not lifted
+to the floor plus margin; the heading clamp keeps raising the outer track with
+the inner so the correction differential is preserved. The Drive Tuning
+calibration's landing-like stop burst rolls at that same approach end speed.
 
 **Distance Calibration procedures.** `Calibrate` lists `Distance Fwd` and
 `Distance Rev` together after Attitude and before `Drive Tuning`, both hands-on
@@ -376,6 +438,10 @@ log ring and can be lost if the Link is down. See
 New logging points are ordinary `#[cfg(feature = "telemetry_logs")] info!` calls
 with no new message type; existing `info!` sites and the drive-core trace are
 unchanged and follow whichever global logger the feature combination selects.
+The distance control tick records the newest yaw for telemetry and the decision
+trace on its no-encoder-progress wait paths, so the trace yaw keeps following
+observations during a control-phase stall without changing the commanded
+tracks.
 
 Some bring-up diagnostics are compiled only with the `telemetry_logs` feature:
 the boot reset cause, the LiDAR power/UART-up lines, and the room-scan intent.

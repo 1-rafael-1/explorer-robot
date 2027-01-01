@@ -12,10 +12,15 @@
 //! the expected accelerometer reading is
 //! `(-sin(pitch), sin(roll)·cos(pitch), cos(roll)·cos(pitch))` in g.
 //!
-//! Gravity is cancelled per sample from the DMP attitude; sensor bias is owned
-//! by the DMP Bias Snapshot calibration. No per-stop static accelerometer
-//! reference is captured or stored, and the calibrated stillness thresholds are
-//! applied to this per-sample residual and the quiet gyro.
+//! Gravity is cancelled per sample from the DMP attitude. The residual is not
+//! bias-corrected: the sample carries the raw accelerometer and gyroscope from
+//! the DMP packet, and the DMP Bias Snapshot's bias words only correct the
+//! DMP's own calibrated outputs and its fusion. Static sensor offsets and any
+//! remaining attitude error are therefore absorbed into the calibrated
+//! stillness thresholds, which the Drive Tuning Calibration measures on this
+//! same raw signal. No per-stop static accelerometer reference is captured or
+//! stored, and the calibrated stillness thresholds are applied to this
+//! per-sample residual and the quiet gyro.
 //!
 //! The conversion is pure: it never reads a clock, starts a sensor or
 //! allocates. Timestamps arrive with the observation.

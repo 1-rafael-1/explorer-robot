@@ -15,7 +15,8 @@ stays a separate shared **Fine Correction** extracted from Rotate Exact.
 integral action); amended 2027-01-01 (straight heading damping and per-handoff landing
 tolerance); amended 2027-01-01 (straight fine landing resolution, fallback and short-step
 stopping); amended 2027-01-01 (per-robot drive tuning calibration); amended 2027-01-01
-(per-sample attitude gravity compensation, no per-stop static reference).
+(per-sample attitude gravity compensation, no per-stop static reference); amended 2027-01-01
+(approach floor stall margin above the loaded calibration floor).
 
 **Considered Options**
 
@@ -234,3 +235,37 @@ The conversion stays pure and host-testable, no persistent or per-stop accelerom
 is stored, and the rest checks were validated across floors; the Travel Landing's local
 `StopModel` and Step Response learning and the no stored deceleration-profile rule are unchanged.
 No control behaviour changes.
+
+---
+
+**Amendment (2027-01-01, the DMP Bias Snapshot does not bias-correct the body-motion path).** The
+amendment above (and the considered option's "sensor bias is already handled by the DMP bias
+snapshot and Attitude Zero") overstates the snapshot's role: only Attitude Zero is in the path.
+The body-motion sample carries the raw, uncorrected accelerometer and gyroscope from the DMP
+packet, and the snapshot's nine bias words only correct the DMP's own calibrated outputs and its
+fusion (the calibrated gyro, and hence DMP yaw). Gravity cancellation uses the
+Attitude-Zero-corrected DMP roll/pitch — a residual mounting tilt would otherwise inflate the
+residual — while the static gyro and accelerometer offsets and any remaining attitude error are
+absorbed into the calibrated stillness thresholds, which the Drive Tuning Calibration measures on
+the same raw signal. No behaviour change.
+
+---
+
+**Amendment (2027-01-01, approach floor stall margin above the loaded calibration
+floor).** The approach end speed and the heading-correction floor now hold a fixed
+stall-safe margin above the loaded **Calibration Floor**
+(`APPROACH_FLOOR_MARGIN = 5` percentage points, matching the Correction Step
+derived start offset `floor + 5`). The floor is the highest **Breakaway** of the
+four Motor Calibration Test Legs, so holding a rolling track exactly at it leaves
+no stall margin: in the sixth Drive Tuning hardware capture the gen-3 verification
+drive's approach held a track at the loaded 30 % floor while the other kept
+moving for more than the 200 ms anomaly window (yaw error grew to −1.9° and the
+drive faulted `EncoderAnomaly`). The margin is added only when the requested base
+speed is at or above the floor, and the effective bound is capped at the current
+requested base/command speed so the approach never lifts a drive above what it
+asked for; a drive requested below the floor keeps the 15 % low rolling approach
+and is not lifted to the floor plus margin. The heading-correction clamp keeps
+its outer-track-rises-with-the-inner behaviour and ±100 bounds. `approach_end_speed`
+(exported from `drive_core`) is shared by the ramp and the Drive Tuning
+calibration's landing-like stop burst so the measured landing stop matches the
+speed the Travel Landing's approach ends at. No wire, Bridge or Remote change.

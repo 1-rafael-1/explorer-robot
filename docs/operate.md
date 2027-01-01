@@ -50,16 +50,38 @@ panel-only Procedure (`Calibrate → Drive Tuning`, titled **Drive Tuning
 Calibration**). Place the robot on the reference surface with clear space to
 roll and an operator at the panel, then start it and stay clear: it captures a
 short still window, gives two brief in-place brake bursts and two brief
-breakaway bursts, rolls two shallow arcs to identify the heading plant, runs a
-short 25 cm verification drive, and auto-saves the versioned record with flash
-confirmation. The held **Result Report** lists the record identity and derived
-values with `Saved` (or the failure/unconfirmed reason) and holds until Back;
-`System Info → Calibration → Drive Tuning` shows the applied record, its
-source motor run/floor and whether the drive is using `Record`, `Defaults` or
-`Stale motor` values. Stopping or failing restores the previously applied tuning
-and writes nothing; re-running Motor Calibration makes the stored Drive Tuning
-record stale until Drive Tuning is run again, which falls back to the compiled
-defaults with a visible `Missing` state.
+breakaway bursts, rolls two shallow arcs at the 80 % operating speed (±8
+differential) to identify the heading plant, rolls straight briefly at the
+Travel Landing's approach floor speed and brakes to measure the landing-like
+settle, samples the body motion from the landing stop and from the brake and
+step bursts' brake commands over the drive's 500 ms Braked Rest timeout (the
+higher-speed heading bursts confirm rest but are excluded because their settle
+is not comparable to a drive's landing stop), and runs an 80 cm verification
+drive **forward then reverse** at 80 % (two stops) before auto-saving the
+versioned record with flash confirmation. The stillness thresholds and rest yaw
+delta cover the quiet static rest with the measured post-motion rest values;
+the landing-like forward stop window is the primary input, the moderate brake
+and step windows are supplementary, and the braking transient is not rest. The
+thresholds use the settled-portion peak with headroom (median across the
+supplementary windows) so one noisier window cannot loosen the record; a settled
+window that shows motion instead of rest fails the run with `rest window gyro
+too high` or `rest window accel too high` rather than being stored. The heading bursts identify the plant from the signed response slope,
+so a standing yaw bias is logged rather than rejected, and only a pair whose
+responses do not oppose the commands fails instead of saving bad gains. A brake
+burst that rotates less than 2° across its rate window is retried once and then
+fails with `Brake burst did not move`; a rejected derivation names the offending
+measurement or tuning field in the failure reason. The held **Result Report**
+lists the record identity and derived values with `Saved` (or the
+failure/unconfirmed reason) and holds until Back; `System Info → Calibration →
+Drive Tuning` shows the applied record, its source motor run/floor and whether
+the drive is using `Record`, `Defaults` or `Stale motor` values. Stopping or
+failing restores the previously applied tuning and writes nothing; re-running
+Motor Calibration makes the stored Drive Tuning record stale until Drive Tuning
+is run again, which falls back to the compiled defaults with a visible `Missing`
+state. The record format version changed for the post-motion-rest and
+operating-speed derivation, so a record saved by earlier firmware is rejected
+(not migrated) and also falls back to the compiled defaults until Drive Tuning
+is re-run.
 
 ## 1. Power on and check the link on the panel
 
