@@ -1102,184 +1102,290 @@ fn progress_restarts_the_stall_window() {
     assert_eq!(fault, DriveFault::Stall);
 }
 
-// ── Curve geometry, ratios and inner-track progress ──────────────────────────
+// ── Arc heading law: geometry, progress target, PI and turn side ──────────────
 
 #[test]
-fn a_curve_commands_the_inner_track_slower() {
-    // 20 cm radius, 50 cm arc: the inner track travels 31.875 cm (1.6767 rev)
-    // and the outer 68.125 cm (3.5836 rev), so the inner ratio is 0.4679.
-    let mut left = Intent::new(curve(20.0, 50.0, TurnDirection::Left, FORWARD, 60), START_MS);
-    assert_eq!(start(&mut left, 0.0), IntentAction::SetTracks { left: 28, right: 60 });
-    assert_distance_telemetry(
-        left.cancellation_telemetry(START_MS),
-        (0.0, 0.0),
-        (0, 0),
-        (1.6767, 3.5836),
-        (Some(0.0), Some(0.0)),
-        0,
-    );
-
-    let mut right = Intent::new(curve(20.0, 50.0, TurnDirection::Right, FORWARD, 60), START_MS);
-    assert_eq!(start(&mut right, 0.0), IntentAction::SetTracks { left: 60, right: 28 });
-
-    // Reverse the same geometry runs at the same ratios with negative signs.
-    let mut reverse = Intent::new(curve(20.0, 50.0, TurnDirection::Left, REVERSE, 60), START_MS);
-    assert_eq!(
-        start(&mut reverse, 0.0),
-        IntentAction::SetTracks { left: -28, right: -60 }
-    );
-}
-
-#[test]
-fn a_curve_completes_on_its_inner_track() {
+fn an_arc_heading_target_follows_centreline_progress() {
+    // 20 cm radius, 50 cm arc, forward-left at 60 %: the nominal inner left ratio
+    // is 12.75 / 27.25 = 0.4679, so the initial command is 28 / 60 and the inner
+    // track is the slower side. Progress is the centreline mean of both tracks:
+    // 10 counts each at 10 counts/cm is 1 cm, so the target yaw is 1 / 20 rad =
+    // 2.8648°. Feeding 1.0° short of the target makes the proportional term
+    // 0.01 and the 40 ms first fresh-sample integral 0.0002, biasing the inner
+    // ratio down by 0.0102: round(60 × (0.4679 − 0.0102)) = 27 while the outer
+    // ratio clamps at 1.0 (60).
     let mut intent = Intent::new(curve(20.0, 50.0, TurnDirection::Left, FORWARD, 60), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 28, right: 60 });
     assert_eq!(
-        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        step(&mut intent, 1_020, enc(0, 0, 1_020), yaw(0.0, 1_020)),
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
-
-    // 50 inner and 700 outer counts: the outer is already past its 3.5836 rev
-    // target, but the inner is at 0.2630 rev, so the drive keeps going. The
-    // expected yaw (65 cm / 14.5 cm = 4.4828 rad) clamps the correction to 0.25.
     assert_eq!(
-        step(&mut intent, 1_040, enc(150, 800, 1_040), yaw(0.0, 1_040)),
-        IntentAction::SetTracks { left: 13, right: 60 }
+        step(&mut intent, 1_040, enc(10, 10, 1_040), yaw(1.864789, 1_040)),
+        IntentAction::SetTracks { left: 27, right: 60 }
     );
-
-    // 270 more inner counts reach 1.6833 revolutions, past the inner target.
+    // Next tick: 2 cm progress, target 5.7296°, error still +1.0°, and the 20 ms
+    // integral adds 0.0001 (0.0003 total, bias 0.0103); the command stays 27 / 60.
     assert_eq!(
-        step(&mut intent, 1_060, enc(420, 830, 1_060), yaw(0.0, 1_060)),
-        IntentAction::SetTracks { left: 0, right: 0 }
+        step(&mut intent, 1_060, enc(20, 20, 1_060), yaw(4.729578, 1_060)),
+        IntentAction::SetTracks { left: 27, right: 60 }
     );
-    assert_eq!(
-        step(&mut intent, 1_060, enc(420, 830, 1_060), yaw(0.0, 1_060)),
-        IntentAction::Finished
-    );
-
-    let telemetry = completed(intent.outcome());
     assert_distance_telemetry(
-        telemetry,
-        (1.6833, 3.8401),
-        (320, 730),
+        intent.cancellation_telemetry(1_060),
+        (0.1052, 0.1052),
+        (20, 20),
         (1.6767, 3.5836),
-        (Some(0.0), Some(0.0)),
+        (Some(0.0), Some(4.7296)),
         60,
     );
+
+    #[cfg(feature = "trace")]
+    {
+        let mut traced = Intent::new(curve(20.0, 50.0, TurnDirection::Left, FORWARD, 60), START_MS);
+        let start = traced.step(&Observation {
+            now_ms: START_MS,
+            encoder: None,
+            yaw: yaw(0.0, START_MS),
+            body_motion: None,
+        });
+        assert_eq!(start.action, IntentAction::SetTracks { left: 28, right: 60 });
+        let _ = traced.step(&Observation {
+            now_ms: 1_020,
+            encoder: enc(0, 0, 1_020),
+            yaw: yaw(0.0, 1_020),
+            body_motion: None,
+        });
+        let first = traced.step(&Observation {
+            now_ms: 1_040,
+            encoder: enc(10, 10, 1_040),
+            yaw: yaw(1.864789, 1_040),
+            body_motion: None,
+        });
+        let first = first.trace.expect("trace feature on");
+        assert_close(first.target_yaw_deg.expect("a target"), 2.8648);
+        assert_close(first.heading_error_deg.expect("an error"), 1.0);
+        assert_close(first.arc_curvature_bias.expect("an arc bias"), 0.0102);
+        assert_close(first.arc_integral_bias.expect("an arc integral"), 0.0002);
+        assert_close(first.yaw_rate_deg_per_ms.expect("a fed yaw rate"), 0.046620);
+    }
 }
 
 #[test]
-fn a_curve_selects_the_travel_directions_scale_for_both_tracks() {
-    // Reverse uses 20 counts/cm while Forward uses 10. Both tracks in the reverse
-    // curve share the Reverse scale, so 100 counts on each is 0.2630 revs rather
-    // than the forward 0.5260 revs.
+fn the_arc_turn_side_sets_the_heading_sign_and_inner_track() {
+    // 10 cm radius, 50 cm arc at 60 %: the nominal inner ratio is 2.75 / 17.25 =
+    // 0.1594, so 10 / 60 forward-left (left inner) and 60 / 10 forward-right
+    // (right inner). 100 counts each at 10 counts/cm is 10 cm progress, a target
+    // delta of 10 / 10 rad = 57.2958°. Turn Side is the inner-track side in both
+    // travel directions: forward-left and reverse-right increase DMP yaw, while
+    // forward-right and reverse-left decrease it. A 57.3° error saturates the
+    // 0.25 curvature clamp and drives the inner ratio to zero.
+    let cases = [
+        (TurnDirection::Left, FORWARD, (10_i8, 60_i8), (0_i8, 60_i8)),
+        (TurnDirection::Right, FORWARD, (60_i8, 10_i8), (60_i8, 0_i8)),
+        (TurnDirection::Left, REVERSE, (-10_i8, -60_i8), (0_i8, -60_i8)),
+        (TurnDirection::Right, REVERSE, (-60_i8, -10_i8), (-60_i8, 0_i8)),
+    ];
+    for (turn, direction, initial, expected) in cases {
+        let mut intent = Intent::new(curve(10.0, 50.0, turn, direction, 60), START_MS);
+        assert_eq!(
+            start(&mut intent, 0.0),
+            IntentAction::SetTracks {
+                left: initial.0,
+                right: initial.1
+            }
+        );
+        assert_eq!(
+            step(&mut intent, 1_020, enc(0, 0, 1_020), yaw(0.0, 1_020)),
+            IntentAction::WaitUntil { deadline_ms: 1_040 }
+        );
+        let progressed = intent.step(&Observation {
+            now_ms: 1_040,
+            encoder: enc(100, 100, 1_040),
+            yaw: yaw(0.0, 1_040),
+            body_motion: None,
+        });
+        assert_eq!(
+            progressed.action,
+            IntentAction::SetTracks {
+                left: expected.0,
+                right: expected.1
+            }
+        );
+        #[cfg(feature = "trace")]
+        {
+            let trace = progressed.trace.expect("trace feature on");
+            let expected_target = match (direction, turn) {
+                (FORWARD, TurnDirection::Left) | (REVERSE, TurnDirection::Right) => 57.2958,
+                _ => -57.2958,
+            };
+            assert_close(trace.target_yaw_deg.expect("an arc target"), expected_target);
+            assert_close(trace.heading_error_deg.expect("an arc error"), 57.2958);
+        }
+    }
+}
+
+#[test]
+fn a_reverse_arc_uses_the_reverse_distance_scale() {
+    // Reverse is 20 counts/cm while Forward is 10. Both tracks in the reverse arc
+    // share the Reverse scale, so 100 counts on each is 0.2630 rev (5 cm), not
+    // the forward 0.5260 rev (10 cm). The reverse-left heading target is the
+    // clockwise 5 / 10 rad = 28.6479° (negative in the DMP yaw sense), and the
+    // inner left command is zero while the outer right drives backwards.
     let mut reverse = Intent::new(
-        curve_with_scale(20.0, 50.0, TurnDirection::Left, REVERSE, 60, directional_scale()),
+        curve_with_scale(10.0, 50.0, TurnDirection::Left, REVERSE, 60, directional_scale()),
         START_MS,
     );
     assert_eq!(
         start(&mut reverse, 0.0),
-        IntentAction::SetTracks { left: -28, right: -60 }
+        IntentAction::SetTracks { left: -10, right: -60 }
     );
     assert_eq!(
-        step(&mut reverse, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        step(&mut reverse, 1_020, enc(0, 0, 1_020), yaw(0.0, 1_020)),
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
-    assert_eq!(
-        step(&mut reverse, 1_040, enc(200, 200, 1_040), yaw(0.0, 1_040)),
-        IntentAction::SetTracks { left: -28, right: -60 }
-    );
+    let progressed = reverse.step(&Observation {
+        now_ms: 1_040,
+        encoder: enc(100, 100, 1_040),
+        yaw: yaw(0.0, 1_040),
+        body_motion: None,
+    });
+    assert_eq!(progressed.action, IntentAction::SetTracks { left: 0, right: -60 });
     assert_distance_telemetry(
         reverse.cancellation_telemetry(1_040),
         (0.2630, 0.2630),
         (100, 100),
-        (1.6767, 3.5836),
+        (0.7233, 4.5371),
         (Some(0.0), Some(0.0)),
         40,
     );
+    #[cfg(feature = "trace")]
+    {
+        let trace = progressed.trace.expect("trace feature on");
+        assert_close(trace.target_yaw_deg.expect("an arc target"), -28.6479);
+        assert_close(trace.heading_error_deg.expect("an arc error"), 28.6479);
+    }
 }
 
 #[test]
-fn the_curve_correction_uses_the_encoder_yaw_expectation() {
+fn the_arc_heading_loop_applies_proportional_integral_bias() {
+    // 20 cm radius, 50 cm arc, forward-left at 60 %: nominal inner ratio 0.4679.
+    // Each 20 ms tick advances 1 cm (10 counts each track) so the target yaw
+    // grows 2.8648°; feeding 20° short of it holds an error of +20°. The first
+    // fresh sample is 40 ms after the reference, so the integral starts at
+    // 0.004 and adds 0.002 per 20 ms tick: the bias is 0.204, 0.206, 0.208,
+    // 0.210, 0.212. The inner command is round(60 × (0.4679 − bias)) and drops
+    // from 16 to 15 on the fourth tick as the integral accumulates.
     let mut intent = Intent::new(curve(20.0, 50.0, TurnDirection::Left, FORWARD, 60), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 28, right: 60 });
     assert_eq!(
-        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        step(&mut intent, 1_020, enc(0, 0, 1_020), yaw(0.0, 1_020)),
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
-
-    // 20 inner and 40 outer counts (2 cm / 4 cm) expect (4 − 2) / 14.5 =
-    // 0.1379 rad of yaw; the IMU still reads zero, so the outer is 0.25 too fast.
-    assert_eq!(
-        step(&mut intent, 1_040, enc(120, 140, 1_040), yaw(0.0, 1_040)),
-        IntentAction::SetTracks { left: 24, right: 60 }
-    );
+    let table = [
+        (1_040_u64, 10_u16, -17.135211_f32, 16_i8),
+        (1_060, 20, -14.270422, 16),
+        (1_080, 30, -11.405633, 16),
+        (1_100, 40, -8.540844, 15),
+        (1_120, 50, -5.676055, 15),
+    ];
+    for (now_ms, counts, yaw_deg, expected_left) in table {
+        assert_eq!(
+            step(&mut intent, now_ms, enc(counts, counts, now_ms), yaw(yaw_deg, now_ms)),
+            IntentAction::SetTracks {
+                left: expected_left,
+                right: 60
+            }
+        );
+    }
 }
 
 #[test]
-fn accumulated_curve_yaw_slows_the_outer_track() {
+fn the_arc_heading_loop_clamps_the_bias_and_stops_winding_up() {
+    // 20 cm radius, 50 cm arc, forward-left at 60 %: a +60° error saturates the
+    // +0.25 clamp and the integrator does not advance behind it (integral stays
+    // zero), so the inner ratio is 0.4679 − 0.25 = 0.2179 → 13 while the outer
+    // clamps at 1.0 → 60. Flipping to a −60° error releases the clamp promptly:
+    // the inner rises to 0.7179 → 43 and the outer falls to 0.75 → 45, with the
+    // integral still zero rather than wound up behind the positive clamp.
     let mut intent = Intent::new(curve(20.0, 50.0, TurnDirection::Left, FORWARD, 60), START_MS);
     assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 28, right: 60 });
     assert_eq!(
-        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        step(&mut intent, 1_020, enc(0, 0, 1_020), yaw(0.0, 1_020)),
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
-
-    // The first progress tick seeds the yaw accumulator at 0°.
-    assert_eq!(
-        step(&mut intent, 1_040, enc(120, 140, 1_040), yaw(0.0, 1_040)),
-        IntentAction::SetTracks { left: 24, right: 60 }
-    );
-
-    // Ten degrees of real yaw overrun the 0.1379 rad expectation, so the outer
-    // ratio drops to 0.9817 while the inner rises to 0.4862.
-    assert_eq!(
-        step(&mut intent, 1_060, enc(140, 160, 1_060), yaw(10.0, 1_060)),
-        IntentAction::SetTracks { left: 29, right: 59 }
-    );
+    let high = intent.step(&Observation {
+        now_ms: 1_040,
+        encoder: enc(10, 10, 1_040),
+        yaw: yaw(-57.135211, 1_040),
+        body_motion: None,
+    });
+    assert_eq!(high.action, IntentAction::SetTracks { left: 13, right: 60 });
+    let low = intent.step(&Observation {
+        now_ms: 1_060,
+        encoder: enc(20, 20, 1_060),
+        yaw: yaw(65.729578, 1_060),
+        body_motion: None,
+    });
+    assert_eq!(low.action, IntentAction::SetTracks { left: 43, right: 45 });
+    #[cfg(feature = "trace")]
+    {
+        let high = high.trace.expect("trace feature on");
+        assert_close(high.arc_curvature_bias.expect("an arc bias"), 0.25);
+        assert_close(high.arc_integral_bias.expect("an arc integral"), 0.0);
+        let low = low.trace.expect("trace feature on");
+        assert_close(low.arc_curvature_bias.expect("an arc bias"), -0.25);
+        assert_close(low.arc_integral_bias.expect("an arc integral"), 0.0);
+    }
 }
 
 #[test]
-fn accumulated_curve_yaw_wraps_across_the_seam() {
-    let mut intent = Intent::new(curve(20.0, 50.0, TurnDirection::Left, FORWARD, 60), START_MS);
-    assert_eq!(start(&mut intent, 0.0), IntentAction::SetTracks { left: 28, right: 60 });
+fn arc_heading_progress_wraps_across_the_seam() {
+    // 100 cm radius, 100 cm arc, forward-left from 175°: the inner ratio is
+    // 92.75 / 107.25 = 0.8648 so the initial command is 52 / 60. 100 counts each
+    // at 10 counts/cm is 10 cm progress and a 0.1 rad = 5.7296° heading delta:
+    // the target crosses the seam to −179.2704° and the +1.7296° error (fed at
+    // 179.0°) biases the inner ratio to 0.8648 − (0.0173 + 0.00035) = 0.8472 →
+    // 51. A second 10 cm tick target is −173.5408°; the −179.0° yaw is +5.4592°
+    // behind, and the integral has grown to 0.00089, biasing the inner to 49.
+    // The synthetic 10 cm per 20 ms progress predicts a 40 cm (80 ms default)
+    // Predicted Rest, so after 20 cm the 100 cm arc still has a remaining
+    // predicted rest well outside the handoff margin and stays in flight.
+    let mut intent = Intent::new(curve(100.0, 100.0, TurnDirection::Left, FORWARD, 60), START_MS);
     assert_eq!(
-        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
+        start(&mut intent, 175.0),
+        IntentAction::SetTracks { left: 52, right: 60 }
+    );
+    assert_eq!(
+        step(&mut intent, 1_020, enc(0, 0, 1_020), yaw(175.0, 1_020)),
         IntentAction::WaitUntil { deadline_ms: 1_040 }
     );
-
-    // 179° seeds the accumulator; equal deltas expect no yaw, so no correction.
     assert_eq!(
-        step(&mut intent, 1_040, enc(120, 120, 1_040), yaw(179.0, 1_040)),
-        IntentAction::SetTracks { left: 28, right: 60 }
+        step(&mut intent, 1_040, enc(100, 100, 1_040), yaw(179.0, 1_040)),
+        IntentAction::SetTracks { left: 51, right: 60 }
     );
-
-    // −170° is an 11° step across the seam, not −349°: the inner rises to
-    // 0.5639 and the outer drops to 0.9040 of base.
-    assert_eq!(
-        step(&mut intent, 1_060, enc(140, 140, 1_060), yaw(-170.0, 1_060)),
-        IntentAction::SetTracks { left: 34, right: 54 }
+    let second = intent.step(&Observation {
+        now_ms: 1_060,
+        encoder: enc(200, 200, 1_060),
+        yaw: yaw(-179.0, 1_060),
+        body_motion: None,
+    });
+    assert_eq!(second.action, IntentAction::SetTracks { left: 49, right: 60 });
+    assert_distance_telemetry(
+        intent.cancellation_telemetry(1_060),
+        (1.0521, 1.0521),
+        (200, 200),
+        (4.8790, 5.6418),
+        (Some(175.0), Some(-179.0)),
+        60,
     );
-}
-
-#[test]
-fn a_reverse_curve_negates_the_expected_yaw() {
-    let mut intent = Intent::new(curve(20.0, 50.0, TurnDirection::Left, REVERSE, 60), START_MS);
-    assert_eq!(
-        start(&mut intent, 0.0),
-        IntentAction::SetTracks { left: -28, right: -60 }
-    );
-    assert_eq!(
-        step(&mut intent, 1_020, enc(100, 100, 1_020), yaw(0.0, 1_020)),
-        IntentAction::WaitUntil { deadline_ms: 1_040 }
-    );
-
-    // The same 20/40 counts as the forward curve, but the expectation is
-    // negative, so the correction flips: 0.5369 / 0.9310 of −60.
-    assert_eq!(
-        step(&mut intent, 1_040, enc(120, 140, 1_040), yaw(0.0, 1_040)),
-        IntentAction::SetTracks { left: -32, right: -56 }
-    );
+    #[cfg(feature = "trace")]
+    {
+        let trace = second.trace.expect("trace feature on");
+        assert_close(trace.target_yaw_deg.expect("an arc target"), -173.5408);
+        assert_close(trace.heading_error_deg.expect("an arc error"), 5.4592);
+        assert_close(trace.arc_curvature_bias.expect("an arc bias"), 0.05548);
+        assert_close(trace.arc_integral_bias.expect("an arc integral"), 0.00089);
+    }
 }
 
 // ── Straight-line IMU heading hold ──────────────────────────────────────────

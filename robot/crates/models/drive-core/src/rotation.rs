@@ -658,6 +658,8 @@ impl RotationState {
             correction_effort,
             correction_retry,
             correction_stalled,
+            arc_curvature_bias: None,
+            arc_integral_bias: None,
         }
     }
 

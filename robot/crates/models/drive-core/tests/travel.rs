@@ -9,7 +9,8 @@
 
 use drive_core::{
     BodyMotionSample, CompletionTelemetry, DirectionalDistanceScale, DistanceScale, DriveDirection, DriveDistanceKind,
-    DriveFault, DriveOutcome, EncoderSample, Intent, IntentAction, IntentParams, Observation, Trace, YawSample,
+    DriveFault, DriveOutcome, EncoderSample, Intent, IntentAction, IntentParams, Observation, Trace, TurnDirection,
+    YawSample,
 };
 
 /// Every scenario starts at this instant.
@@ -42,6 +43,27 @@ fn straight_with_floor(distance_cm: f32, direction: DriveDirection, speed: u8, a
         speed,
         scale: scale(),
         approach_floor,
+    }
+}
+
+/// An arc distance parameter set.
+fn curve(
+    radius_cm: f32,
+    arc_length_cm: f32,
+    turn: TurnDirection,
+    direction: DriveDirection,
+    speed: u8,
+) -> IntentParams {
+    IntentParams::DriveDistance {
+        kind: DriveDistanceKind::CurveArc {
+            radius_cm,
+            arc_length_cm,
+            direction: turn,
+        },
+        direction,
+        speed,
+        scale: scale(),
+        approach_floor: 0,
     }
 }
 
@@ -1488,4 +1510,262 @@ fn a_straight_rest_heading_beyond_the_fallback_still_exhausts() {
     assert_eq!(fault, DriveFault::CorrectionExhausted);
     assert_distance_telemetry(telemetry.clone(), (0.0999, 0.0999), (19, 19), (0.1094, 0.1094), 3_850);
     assert_distance_yaws(telemetry, Some(10.0), Some(9.4));
+}
+
+// ── Arc landing and completion gates ──────────────────────────────────────────
+
+#[test]
+fn an_arc_lands_travel_then_heading_and_completes_at_braked_rest() {
+    // 20 cm radius, 5 cm arc, forward-left at 60 %: nominal inner/outer ratio
+    // 12.75 / 27.25 = 0.4679, initial 28 / 60, and the commanded final heading is
+    // 5 / 20 rad = 14.3239°. Four counts per track per 20 ms is 0.4 cm progress
+    // per tick (0.001052 rev/ms); the 80 ms default Predicted Rest is 16 counts,
+    // so the 50-count target hands off at 32 counts (3.2 cm) and brakes to 48
+    // counts (4.8 cm), inside the ±2 cm (0.1052 rev) arc progress tolerance. The
+    // yaw tracks the progress target while in flight, so the curvature bias stays
+    // near zero and the nominal ramp commands follow. The 5 cm arc is entirely
+    // inside the ramp-down window, so the shared approach clamps at the 15 %
+    // APPROACH_END_SPEED: the last four ticks hold the 15 % outer speed and
+    // round(15 × 0.4679) = 7 on the inner left. Braking leaves the rest
+    // heading at 15.0°, 0.676° above the 14.3239° commanded target: the strict
+    // ±0.5° shared heading landing issues one clockwise step (55, -55) and rests
+    // at 14.2°, inside tolerance.
+    let encoder_table = &[
+        (1_020, 0, 0),
+        (1_040, 4, 4),
+        (1_060, 8, 8),
+        (1_080, 12, 12),
+        (1_100, 16, 16),
+        (1_120, 20, 20),
+        (1_140, 24, 24),
+        (1_160, 28, 28),
+        (1_180, 32, 32),
+        (1_230, 48, 48),
+    ];
+    let body_table = &[(1_230, Body::Moving), (1_280, Body::Still)];
+    let yaw_table = &[
+        (1_000, 0.0),
+        (1_040, 1.145916),
+        (1_060, 2.291831),
+        (1_080, 3.437747),
+        (1_100, 4.583662),
+        (1_120, 5.729578),
+        (1_140, 6.875494),
+        (1_160, 8.021409),
+        (1_180, 9.167325),
+        (1_230, 15.0),
+        (1_650, 14.4),
+        (1_670, 14.2),
+    ];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut body = sampled_body(body_table);
+    let mut yaw = sampled_yaw(yaw_table);
+    let mut intent = Intent::new(curve(20.0, 5.0, TurnDirection::Left, FORWARD, 60), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, |now| {
+        observation_yaw(now, encoder(now), body(now), yaw(now))
+    });
+
+    assert_eq!(
+        actions,
+        vec![
+            tracks(28, 60),
+            wait(1_020),
+            wait(1_040),
+            tracks(9, 19),
+            wait(1_060),
+            tracks(8, 18),
+            wait(1_080),
+            tracks(7, 16),
+            wait(1_100),
+            tracks(7, 15),
+            wait(1_120),
+            tracks(7, 15),
+            wait(1_140),
+            tracks(7, 15),
+            wait(1_160),
+            tracks(7, 15),
+            wait(1_180),
+            BRAKE,
+            wait(1_230),
+            wait(1_280),
+            wait(1_330),
+            wait(1_380),
+            wait(1_430),
+            wait(1_480),
+            wait(1_530),
+            wait(1_580),
+            wait(1_630),
+            IntentAction::CorrectionStep { left: 55, right: -55 },
+            wait(1_635),
+            wait(1_640),
+            wait(1_645),
+            wait(1_650),
+            BRAKE,
+            wait(1_700),
+            wait(1_750),
+            wait(1_800),
+            wait(1_850),
+            FINISHED,
+        ]
+    );
+    assert_eq!(finished_at, 1_850);
+    assert_eq!(correction_steps(&actions), vec![(55, -55)]);
+    let telemetry = completed(intent.outcome());
+    assert_distance_telemetry(telemetry.clone(), (0.2525, 0.2525), (48, 48), (0.1677, 0.3584), 850);
+    assert_distance_yaws(telemetry, Some(0.0), Some(14.2));
+}
+
+#[test]
+fn an_arc_heading_landing_fails_beyond_the_heading_tolerance() {
+    // The same arc rests at 15.0°, 0.676° above the 14.3239° commanded final
+    // heading, so the strict ±0.5° heading gate will not accept it. No heading
+    // Correction Step breaks away: the bounded 55/65/75/80 % ladder stalls and
+    // the drive fails with CorrectionExhausted rather than completing outside
+    // the heading gate.
+    let encoder_table = &[
+        (1_020, 0, 0),
+        (1_040, 4, 4),
+        (1_060, 8, 8),
+        (1_080, 12, 12),
+        (1_100, 16, 16),
+        (1_120, 20, 20),
+        (1_140, 24, 24),
+        (1_160, 28, 28),
+        (1_180, 32, 32),
+        (1_230, 48, 48),
+    ];
+    let body_table = &[(1_230, Body::Moving), (1_280, Body::Still)];
+    let yaw_table = &[
+        (1_000, 0.0),
+        (1_040, 1.145916),
+        (1_060, 2.291831),
+        (1_080, 3.437747),
+        (1_100, 4.583662),
+        (1_120, 5.729578),
+        (1_140, 6.875494),
+        (1_160, 8.021409),
+        (1_180, 9.167325),
+        (1_230, 15.0),
+    ];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut body = sampled_body(body_table);
+    let mut yaw = sampled_yaw(yaw_table);
+    let mut intent = Intent::new(curve(20.0, 5.0, TurnDirection::Left, FORWARD, 60), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, |now| {
+        observation_yaw(now, encoder(now), body(now), yaw(now))
+    });
+
+    assert_eq!(
+        correction_steps(&actions),
+        vec![(55, -55), (65, -65), (75, -75), (80, -80)]
+    );
+    assert_eq!(finished_at, 3_030);
+    let (fault, telemetry) = failed(intent.outcome());
+    assert_eq!(fault, DriveFault::CorrectionExhausted);
+    assert_eq!(fault.label(), "CorrectionExhausted");
+    assert_distance_telemetry(telemetry.clone(), (0.2525, 0.2525), (48, 48), (0.1677, 0.3584), 2_030);
+    assert_distance_yaws(telemetry, Some(0.0), Some(15.0));
+}
+
+#[test]
+fn an_arc_progress_mismatch_fails_the_travel_gate() {
+    // 20 cm radius, 10 cm arc (100-count centreline target), forward-left at
+    // 60 %. Ten counts per tick is 1 cm progress per 20 ms: the 80 ms Predicted
+    // Rest is 40 counts, so the drive hands off at 60 counts and brakes to 70
+    // counts (7 cm), leaving 30 counts (0.1578 rev) short — outside the ±2 cm
+    // (0.1052 rev) arc progress tolerance. With the encoders stuck at 70 counts,
+    // every travel Correction Step stalls through the 55/65/75/80 % ladder and
+    // the drive fails with CorrectionExhausted before any heading landing.
+    let encoder_table = &[
+        (1_020, 0, 0),
+        (1_040, 10, 10),
+        (1_060, 20, 20),
+        (1_080, 30, 30),
+        (1_100, 40, 40),
+        (1_120, 50, 50),
+        (1_140, 60, 60),
+        (1_190, 70, 70),
+    ];
+    let body_table = &[(1_190, Body::Moving), (1_240, Body::Still)];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut body = sampled_body(body_table);
+    let mut yaw = sampled_yaw(&[(1_000, 0.0)]);
+    let mut intent = Intent::new(curve(20.0, 10.0, TurnDirection::Left, FORWARD, 60), START_MS);
+    let (_actions, finished_at) = run(&mut intent, START_MS, |now| {
+        observation_yaw(now, encoder(now), body(now), yaw(now))
+    });
+
+    assert_eq!(finished_at, 2_790);
+    let (fault, telemetry) = failed(intent.outcome());
+    assert_eq!(fault, DriveFault::CorrectionExhausted);
+    assert_eq!(fault.label(), "CorrectionExhausted");
+    assert_distance_telemetry(telemetry.clone(), (0.3682, 0.3682), (70, 70), (0.3354, 0.7167), 1_790);
+    assert_distance_yaws(telemetry, Some(0.0), Some(0.0));
+}
+
+#[test]
+fn an_arc_without_yaw_lands_open_loop_at_braked_rest() {
+    // No yaw sample ever arrives: the drive waits its 50 ms heading-reference
+    // bound, runs open loop on the nominal 0.4679 inner ratio with the shared
+    // 15 % ramp end speed (7 / 15 for the last four ticks), lands its travel at
+    // 1 480 inside the arc tolerance and completes immediately at Braked Rest
+    // with no heading landing and no yaw telemetry.
+    let encoder_table = &[
+        (1_070, 0, 0),
+        (1_090, 4, 4),
+        (1_110, 8, 8),
+        (1_130, 12, 12),
+        (1_150, 16, 16),
+        (1_170, 20, 20),
+        (1_190, 24, 24),
+        (1_210, 28, 28),
+        (1_230, 32, 32),
+        (1_280, 48, 48),
+    ];
+    let body_table = &[(1_280, Body::Moving), (1_330, Body::Still)];
+    let mut encoder = sampled_encoder(encoder_table);
+    let mut body = sampled_body(body_table);
+    let mut intent = Intent::new(curve(20.0, 5.0, TurnDirection::Left, FORWARD, 60), START_MS);
+    let (actions, finished_at) = run(&mut intent, START_MS, |now| {
+        observation_yaw(now, encoder(now), body(now), None)
+    });
+
+    assert_eq!(
+        actions,
+        vec![
+            wait(1_010),
+            wait(1_020),
+            wait(1_030),
+            wait(1_040),
+            wait(1_050),
+            tracks(28, 60),
+            wait(1_070),
+            wait(1_090),
+            tracks(9, 19),
+            wait(1_110),
+            tracks(8, 18),
+            wait(1_130),
+            tracks(7, 16),
+            wait(1_150),
+            tracks(7, 15),
+            wait(1_170),
+            tracks(7, 15),
+            wait(1_190),
+            tracks(7, 15),
+            wait(1_210),
+            tracks(7, 15),
+            wait(1_230),
+            BRAKE,
+            wait(1_280),
+            wait(1_330),
+            wait(1_380),
+            wait(1_430),
+            wait(1_480),
+            FINISHED,
+        ]
+    );
+    assert_eq!(finished_at, 1_480);
+    let telemetry = completed(intent.outcome());
+    assert_distance_telemetry(telemetry.clone(), (0.2525, 0.2525), (48, 48), (0.1677, 0.3584), 480);
+    assert_distance_yaws(telemetry, None, None);
 }

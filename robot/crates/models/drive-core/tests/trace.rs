@@ -5,7 +5,8 @@
 
 use drive_core::{
     DirectionalDistanceScale, DistanceScale, DriveDirection, DriveDistanceKind, EncoderSample, HandoffState, Intent,
-    IntentAction, IntentParams, Observation, RotationDirection, RotationMotion, StepOutcome, Trace, YawSample,
+    IntentAction, IntentParams, Observation, RotationDirection, RotationMotion, StepOutcome, Trace, TurnDirection,
+    YawSample,
 };
 
 /// An observation carrying only the clock and an optional yaw sample.
@@ -59,6 +60,8 @@ fn trace_of(step: drive_core::Step) -> Trace {
                 correction_effort: None,
                 correction_retry: None,
                 correction_stalled: None,
+                arc_curvature_bias: None,
+                arc_integral_bias: None,
             }
         }
     }
@@ -636,4 +639,84 @@ fn a_stalled_step_trace_carries_retry_effort_and_stall_state() {
     assert_eq!(*last_action, IntentAction::Finished);
     assert_eq!(last_trace.step_outcome, Some(StepOutcome::Converged));
     assert_close(last_trace.correction_rest_delta_deg.expect("a rest delta"), 0.96);
+}
+
+#[test]
+fn an_arc_trace_carries_progress_target_heading_error_and_bias() {
+    let scale = match DistanceScale::from_counts_per_cm(10.0) {
+        Ok(scale) => scale,
+        Err(error) => panic!("10 counts/cm must be inside the plausibility band: {error:?}"),
+    };
+    let scale = DirectionalDistanceScale::new(Some(scale), Some(scale));
+    let mut intent = Intent::new(
+        IntentParams::DriveDistance {
+            kind: DriveDistanceKind::CurveArc {
+                radius_cm: 20.0,
+                arc_length_cm: 50.0,
+                direction: TurnDirection::Left,
+            },
+            direction: DriveDirection::Forward,
+            speed: 60,
+            scale,
+            approach_floor: 0,
+        },
+        1_000,
+    );
+    let start = trace_of(intent.step(&distance_observation(1_000, None, yaw(1_000, 0.0))));
+    assert_eq!(start.target_yaw_deg, Some(0.0));
+    assert_eq!(start.heading_error_deg, Some(0.0));
+    assert_eq!(start.arc_curvature_bias, Some(0.0));
+    assert_eq!(start.arc_integral_bias, Some(0.0));
+    assert_eq!(start.yaw_rate_deg_per_ms, None);
+
+    let _ = trace_of(intent.step(&distance_observation(
+        1_020,
+        Some(EncoderSample {
+            left: 0,
+            right: 0,
+            timestamp_ms: 1_020,
+        }),
+        yaw(1_020, 0.0),
+    )));
+
+    // 1 cm of centreline progress at radius 20: target 2.8648°, fed yaw 1.0° short
+    // so the error is +1.0°. The first fresh sample is 40 ms after the reference,
+    // so the integral starts at 0.0002 and the bias is 0.01 + 0.0002 = 0.0102;
+    // the estimator sees 1.8648° over 40 ms = 0.04662 °/ms.
+    let first_step = intent.step(&distance_observation(
+        1_040,
+        Some(EncoderSample {
+            left: 10,
+            right: 10,
+            timestamp_ms: 1_040,
+        }),
+        yaw(1_040, 1.864789),
+    ));
+    assert_eq!(first_step.action, IntentAction::SetTracks { left: 27, right: 60 });
+    let first = trace_of(first_step);
+    assert_close(first.target_yaw_deg.expect("an arc target"), 2.8648);
+    assert_close(first.heading_error_deg.expect("an arc error"), 1.0);
+    assert_close(first.arc_curvature_bias.expect("an arc bias"), 0.0102);
+    assert_close(first.arc_integral_bias.expect("an arc integral"), 0.0002);
+    assert_close(first.yaw_rate_deg_per_ms.expect("a fed yaw rate"), 0.04662);
+
+    // 2 cm progress: target 5.7296°, error still +1.0°, integral 0.0003, bias
+    // 0.0103, and the 60 ms yaw-rate filter blends the 0.14324 °/ms fresh rate
+    // to 0.07077 °/ms.
+    let second_step = intent.step(&distance_observation(
+        1_060,
+        Some(EncoderSample {
+            left: 20,
+            right: 20,
+            timestamp_ms: 1_060,
+        }),
+        yaw(1_060, 4.729578),
+    ));
+    assert_eq!(second_step.action, IntentAction::SetTracks { left: 27, right: 60 });
+    let second = trace_of(second_step);
+    assert_close(second.target_yaw_deg.expect("an arc target"), 5.7296);
+    assert_close(second.heading_error_deg.expect("an arc error"), 1.0);
+    assert_close(second.arc_curvature_bias.expect("an arc bias"), 0.0103);
+    assert_close(second.arc_integral_bias.expect("an arc integral"), 0.0003);
+    assert_close(second.yaw_rate_deg_per_ms.expect("a fed yaw rate"), 0.07077);
 }

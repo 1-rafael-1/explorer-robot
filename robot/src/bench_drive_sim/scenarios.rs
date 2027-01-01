@@ -2574,60 +2574,115 @@ fn distance_dead_encoder_after_grace() -> Result<(), &'static str> {
     )
 }
 
-/// A left curve slows the inner track and completes on its progress.
+/// A forward-left arc lands its centreline travel through the shared Travel
+/// Landing, then closes its commanded final heading through the shared heading
+/// landing and completes at Braked Rest.
 fn distance_curve_left() -> Result<(), &'static str> {
-    let params = curve(20.0, 50.0, TurnDirection::Left, DRIVE_FORWARD, 60)?;
-    let run = run_drive_sim(params, START_MS, |now| {
-        let encoder = match now {
-            1_020 => encoder(100, 100, now),
-            1_040 => encoder(150, 800, now),
-            1_060 => encoder(420, 830, now),
-            _ => None,
-        };
-        (encoder, Some(sample(now, 0.0)))
-    })?;
+    let params = curve(20.0, 5.0, TurnDirection::Left, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[
+        (1_020, 0, 0),
+        (1_040, 4, 4),
+        (1_060, 8, 8),
+        (1_080, 12, 12),
+        (1_100, 16, 16),
+        (1_120, 20, 20),
+        (1_140, 24, 24),
+        (1_160, 28, 28),
+        (1_180, 32, 32),
+        (1_230, 48, 48),
+    ]);
+    let mut body = body_table(&[(1_230, true), (1_280, false)]);
+    let mut yaw = sampled_table(&[
+        (1_000, 0.0),
+        (1_040, 1.145_916),
+        (1_060, 2.291_831),
+        (1_080, 3.437_747),
+        (1_100, 4.583_662),
+        (1_120, 5.729_578),
+        (1_140, 6.875_494),
+        (1_160, 8.021_409),
+        (1_180, 9.167_325),
+        (1_230, 15.0),
+        (1_650, 14.4),
+        (1_670, 14.2),
+    ]);
+    let run = run_drive_sim_body(params, START_MS, |now| (encoder(now), yaw(now), body(now)))?;
 
-    expect_actions(
+    expect_prefix(
         &run,
         &[
             set_tracks(28, 60),
             wait(1_020),
             wait(1_040),
-            set_tracks(13, 60),
+            set_tracks(9, 19),
             wait(1_060),
-            set_tracks(0, 0),
-            FINISHED,
+            set_tracks(8, 18),
+            wait(1_080),
+            set_tracks(7, 16),
+            wait(1_100),
+            set_tracks(7, 15),
+            wait(1_120),
+            set_tracks(7, 15),
+            wait(1_140),
+            set_tracks(7, 15),
+            wait(1_160),
+            set_tracks(7, 15),
+            wait(1_180),
+            IntentAction::BrakeAll,
+            wait(1_230),
+            wait(1_280),
+            wait(1_330),
+            wait(1_380),
+            wait(1_430),
+            wait(1_480),
+            wait(1_530),
+            wait(1_580),
+            wait(1_630),
+            correction_step(55, -55),
+            wait(1_635),
+            wait(1_640),
+            wait(1_645),
+            wait(1_650),
         ],
     )?;
-    expect_distance_completed(&run, (1.6833, 3.8401), (320, 730), (1.6767, 3.5836), 60)
-}
-
-/// A right curve mirrors the left geometry and completes on the right track.
-fn distance_curve_right() -> Result<(), &'static str> {
-    let params = curve(20.0, 50.0, TurnDirection::Right, DRIVE_FORWARD, 60)?;
-    let run = run_drive_sim(params, START_MS, |now| {
-        let encoder = match now {
-            1_020 => encoder(100, 100, now),
-            1_040 => encoder(800, 150, now),
-            1_060 => encoder(830, 420, now),
-            _ => None,
-        };
-        (encoder, Some(sample(now, 0.0)))
-    })?;
-
-    expect_actions(
+    if run.last_two != [Some(wait(1_850)), Some(FINISHED)] {
+        return Err("unexpected arc landing teardown");
+    }
+    if run.end_ms != 1_850 {
+        return Err("unexpected arc landing end time");
+    }
+    expect_track_commands(
         &run,
         &[
-            set_tracks(60, 28),
-            wait(1_020),
-            wait(1_040),
-            set_tracks(60, 13),
-            wait(1_060),
-            set_tracks(0, 0),
-            FINISHED,
+            (28, 60),
+            (9, 19),
+            (8, 18),
+            (7, 16),
+            (7, 15),
+            (7, 15),
+            (7, 15),
+            (7, 15),
+            (55, -55),
         ],
     )?;
-    expect_distance_completed(&run, (3.8401, 1.6833), (730, 320), (3.5836, 1.6767), 60)
+    expect_distance_completed(&run, (0.2525, 0.2525), (48, 48), (0.1677, 0.3584), 850)?;
+    expect_distance_yaws(&run, 0.0, 14.2)
+}
+
+/// A forward-right arc mirrors the in-flight heading law: the right track is the
+/// inner side, the target yaw is negative in the DMP sense, a 57.3° error
+/// saturates the 0.25 curvature clamp and drives the inner right ratio to zero.
+fn distance_curve_right() -> Result<(), &'static str> {
+    let params = curve(10.0, 50.0, TurnDirection::Right, DRIVE_FORWARD, 60)?;
+    let mut encoder = encoder_table(&[(1_020, 0, 0), (1_040, 100, 100)]);
+    let mut yaw = sampled_table(&[(1_000, 0.0)]);
+    let run = run_drive_sim_limited(params, START_MS, Some(4), |now| (encoder(now), yaw(now)))?;
+
+    expect_actions(&run, &[set_tracks(60, 10), wait(1_020), wait(1_040), set_tracks(60, 0)])?;
+    if run.end_ms != 1_040 {
+        return Err("unexpected right arc end time");
+    }
+    expect_track_commands(&run, &[(60, 10), (60, 0)])
 }
 
 /// A straight drive holds the heading captured at start.

@@ -425,7 +425,9 @@ pub enum StepOutcome {
 pub struct Trace {
     /// Last yaw used by the model, if a sample has been seen.
     pub yaw_deg: Option<f32>,
-    /// Absolute target yaw, once the first sample has anchored it.
+    /// Absolute target yaw, once the first sample has anchored it. For an arc it
+    /// follows the current centreline progress while in flight and travel, and
+    /// is the commanded final heading while the heading landing closes it.
     pub target_yaw_deg: Option<f32>,
     /// Signed remaining angle to the target, in degrees.
     pub remaining_deg: f32,
@@ -435,7 +437,10 @@ pub struct Trace {
     pub achieved_left_revs: f32,
     /// Achieved revolutions (right track sprocket), for distance intents.
     pub achieved_right_revs: f32,
-    /// Signed heading error versus the reference yaw, in degrees, when available.
+    /// Signed heading error, in degrees, when available. A straight drive reports
+    /// the DMP yaw delta from its captured reference; an arc reports the signed
+    /// error in its commanded turn direction (positive means more turn in that
+    /// direction).
     pub heading_error_deg: Option<f32>,
     /// Left track speed when the action carries track speeds (`SetTracks` or
     /// `CorrectionStep`).
@@ -491,6 +496,13 @@ pub struct Trace {
     /// Whether the current or latest Correction Step has stalled and not yet
     /// broken away, rotation or travel.
     pub correction_stalled: Option<bool>,
+    /// Curvature bias currently applied to the arc's nominal inner/outer track
+    /// ratio, while the arc is in flight (dimensionless; positive adds
+    /// curvature in the commanded turn direction).
+    pub arc_curvature_bias: Option<f32>,
+    /// Held arc heading-loop integral bias, while the arc is in flight
+    /// (dimensionless).
+    pub arc_integral_bias: Option<f32>,
 }
 
 /// The result of one [`Intent::step`] call.

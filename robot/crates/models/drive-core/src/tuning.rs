@@ -24,8 +24,9 @@
 //! | Fixed design policy — encoder detection, body and Fine Correction | [`ENCODER_ANOMALY_WINDOW_MS`], [`STARTUP_GRACE_MS`], [`STALL_TIMEOUT_MS`], [`ENCODER_TIMEOUT_MS`], [`BODY_MOTION_STALE_MS`], [`MAX_ITERATIONS`], [`FINE_EARLY_STOP_STEP_FRACTION`], [`REST_TIMEOUT_MS`], [`REST_POLL_MS`], [`REST_WINDOW_MS`], [`STEP_RESPONSE_KEEP_EFFORT`], [`STEP_RESPONSE_FULL_REDUCTION`], [`STEP_SPEED_RETRY_STEP`], [`STEP_TIMEOUT_MS`], [`STALL_WINDOW_MS`], [`POLL_INTERVAL_MS`], [`RESPONSE_GAIN_ALPHA`], [`MIN_RESPONSE_GAIN`], [`MAX_RESPONSE_GAIN`], [`MIN_PREDICTED_STEP_DELTA_DEG`] |
 //! | Fixed design policy — rotation main phase | [`SPEED_MAX`], [`SPEED_MIN`], [`STATIONARY_SPEED_MIN`], [`STATIONARY_STALL_SPEED`], [`MAIN_STALL_MOVE_DEG`], [`MAIN_STALL_WINDOW_MS`], [`TOLERANCE_DEG`], [`CORRECTION_DEADBAND_DEG`], [`CORRECTION_TIMEOUT_MS`], [`RAMP_DOWN_START_DEG`], [`CORRECTION_MAX_FLIPS`], [`TIMEOUT_MS`], [`IMU_WAIT_TIMEOUT_MS`], [`ROTATION_CONTROL_INTERVAL_MS`], [`SPEED_DIFF_MAX`], [`HANDOFF_MARGIN_DEG`] |
 //! | Fixed design policy — yaw-rate filtering and stop blending | [`RATE_FILTER_TAU_MS`], [`FINE_STEP_RATE_FILTER_TAU_MS`], [`MAX_SAMPLE_GAP_MS`], [`STOP_OBSERVE_ALPHA`] |
+//! | Fixed design policy — arc control law | [`ARC_HEADING_TOLERANCE_DEG`] |
+//! | Arc control law tuning — compiled provisional defaults, capture-tuned by the arc untethered captures and not yet part of the Drive Tuning record | [`ARC_DISTANCE_SCALE`], [`ARC_IMU_KP`], [`ARC_IMU_KI`], [`ARC_MAX_CURVATURE_BIAS`], [`ARC_PROGRESS_TOLERANCE_REVS`] |
 //! | Locally learned per stop (not in this module) | the `StopModel` stopping time and Step Response adaptation / response gain |
-//! | Inherited curve constants, still read by the inherited `CurveArc` path and to be retired when the ADR-0073 arc law lands | [`TOLERANCE_REVS`], [`CURVE_YAW_KP`], [`CURVE_YAW_MAX_CORRECTION`] |
 //!
 //! Body stillness is not a learned reference: [`STILL_ACCEL_RESIDUAL_G`] and
 //! [`STILL_GYRO_DPS`] are calibrated thresholds applied to the per-sample
@@ -396,30 +397,77 @@ pub const STRAIGHT_HEADING_TOLERANCE_DEG: f32 = 0.2;
 /// expected ≤0.3°).
 pub const STRAIGHT_HEADING_FALLBACK_TOLERANCE_DEG: f32 = 0.5;
 
-/// Overall time bound of the straight rest heading landing from its handoff
-/// (ms).
+/// Overall time bound of a rest heading landing from its handoff (ms).
 ///
 /// Provenance: provisional; bounds the braked rest checks and heading
-/// Correction Steps together, matching the Travel Landing's own bound.
+/// Correction Steps together, matching the Travel Landing's own bound. Shared
+/// by the straight and arc rest heading landings.
 pub const HEADING_LANDING_TIMEOUT_MS: u64 = 8_000;
 
-// ── Inherited curve arc correction ───────────────────────────────────────────
+// ── Arc control law ──────────────────────────────────────────────────────────
 
-/// Curve-arc completion tolerance for distance driving (sprocket revolutions).
+/// Scale applied to centreline encoder progress in the arc heading law
+/// (dimensionless).
 ///
-/// Provenance: provisional; inherited curve-arc tolerance used by the current
-/// `CurveArc` path.
-pub const TOLERANCE_REVS: f32 = 0.01;
+/// With `s_eff = raw_midpoint_cm × ARC_DISTANCE_SCALE`, the arc heading target
+/// is `yaw_start + σ × s_eff / radius_cm`, and the arc travel progress target
+/// in raw encoder revolutions is `arc_length_cm / (ARC_DISTANCE_SCALE ×
+/// SPROCKET_CIRCUMFERENCE_CM)`. At the end of the commanded arc the heading
+/// delta is therefore `σ × arc_length_cm / radius_cm`, independent of the
+/// scale, and the progress tolerance bounds the in-place heading residual.
+///
+/// Provenance: provisional default `1.0`, a tuning value rather than a
+/// calibration. A systematic curved-travel bias revealed by the half-circle
+/// diameter gate is absorbed here in the arc untethered captures; no track-width
+/// or turn-radius calibration is introduced.
+pub const ARC_DISTANCE_SCALE: f32 = 1.0;
 
-/// Curve yaw correction proportional gain (ratio per radian).
+/// Proportional gain of the arc heading loop (curvature-bias ratio per degree
+/// of DMP yaw error).
 ///
-/// Provenance: provisional; inherited curve-arc correction gain.
-pub const CURVE_YAW_KP: f32 = 0.5;
+/// The bias is applied to the nominal inner/outer track ratio, so the
+/// correction is scale-free relative to the base speed.
+///
+/// Provenance: provisional; capture-tuned with the arc untethered captures.
+pub const ARC_IMU_KP: f32 = 0.01;
 
-/// Maximum absolute curve yaw correction applied to the speed ratio (ratio).
+/// Integral gain of the arc heading loop (curvature-bias ratio per
+/// degree-second of DMP yaw error).
 ///
-/// Provenance: provisional; inherited curve-arc correction clamp.
-pub const CURVE_YAW_MAX_CORRECTION: f32 = 0.25;
+/// The integral removes the standing heading error (and with it the radius bias)
+/// that a proportional-only loop would hold. It is clamped and stops integrating
+/// into saturation.
+///
+/// Provenance: provisional; capture-tuned with the arc untethered captures.
+pub const ARC_IMU_KI: f32 = 0.005;
+
+/// Maximum absolute curvature bias applied to the nominal inner/outer ratio
+/// (dimensionless ratio).
+///
+/// Provenance: provisional; matches the magnitude of the retired inherited curve
+/// clamp, bounding how far the loop may slow the inner track and speed the outer
+/// track away from the nominal-geometry feed-forward ratio.
+pub const ARC_MAX_CURVATURE_BIAS: f32 = 0.25;
+
+/// Arc progress tolerance for completion and the in-place heading residual
+/// (sprocket revolutions, about ±2 cm at the nominal 19.01 cm circumference).
+///
+/// The value is `2.0 / 19.01 ≈ 0.1052` revolutions. It gates travel completion
+/// at Braked Rest and bounds the remaining heading residual closed in place
+/// (at radius `R` a progress residual of `Δs` is `Δs / R` of in-place rotation).
+///
+/// Provenance: initial ±2 cm progress gate from ADR-0073; provisional tuning
+/// value until the arc untethered captures.
+pub const ARC_PROGRESS_TOLERANCE_REVS: f32 = 0.1052;
+
+/// Accepted heading error at Braked Rest for an arc's final heading landing
+/// (degrees).
+///
+/// Provenance: fixed acceptance gate from ADR-0073 (the quarter-circle heading
+/// gate is ±0.5°). The arc heading landing uses the strict shared Fine Landing
+/// Policy (no fallback, rotation rate filter and stop-observation gate), so
+/// Rotate Exact behaviour is unchanged.
+pub const ARC_HEADING_TOLERANCE_DEG: f32 = 0.5;
 
 // ── Encoder anomaly / detection ──────────────────────────────────────────────
 

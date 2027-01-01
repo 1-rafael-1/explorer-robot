@@ -1,32 +1,35 @@
 //! The distance and continuous drive control law.
 //!
 //! This module owns the `DriveDistance` and `DriveContinuous` intents: encoder
-//! progress, the stall/encoder-timeout/anomaly checks, the speed ramp and the
-//! in-flight IMU heading or curve-yaw correction. A straight target drive hands
-//! off to the shared **Travel Landing** in [`crate::travel`], then closes its
-//! rest heading in place through the shared heading landing in
-//! [`crate::correction`], and completes only at Braked Rest inside the progress
-//! tolerance with heading within ±0.5°; a continuous drive never completes.
+//! progress, the stall/encoder-timeout/anomaly checks, the speed ramp, the
+//! straight in-flight heading hold and the closed-loop **Arc Heading Loop**. A
+//! target straight or arc drive hands off to the shared **Travel Landing** in
+//! [`crate::travel`], then closes its rest heading in place through the shared
+//! heading landing in [`crate::correction`], and completes only at Braked Rest
+//! inside the progress tolerance with heading within tolerance; a continuous
+//! drive never completes.
 //!
-//! # Geometry
+//! # Arc heading law
 //!
-//! A curve arc's tracks follow different radii:
+//! An arc's nominal inner and outer track geometry is feed-forward only:
 //!
 //! - `left_arc = arc_length × left_radius / radius`
 //! - `right_arc = arc_length × right_radius / radius`
 //!
-//! The target revolutions are `arc / sprocket_circumference`, and the speed
-//! ratios are each target over the larger target, so the dominant track runs at
-//! `1.0` and the inner track is scaled down.
-//!
-//! # Curves
-//!
-//! The expected yaw follows from the encoder distances with the
-//! differential-drive approximation `expected_yaw_rad = ±(right_cm −
-//! left_cm) / track_width_cm`, negated when driving in reverse. The IMU yaw is
-//! accumulated (wrapped into `[-180, 180]` per sample) and compared against that
-//! expectation; the proportional correction is clamped and applied
-//! symmetrically to the two ratios.
+//! **Turn Side** names the inner track in both travel directions, so a forward
+//! left arc and a reverse right arc turn counter-clockwise in the DMP yaw sense,
+//! while a forward right arc and a reverse left arc turn clockwise. Progress `s`
+//! is the centreline mean of both tracks' encoder revolutions (the same midpoint
+//! convention as the straight drive and Distance Calibration) using the travel
+//! direction's measured scale. With `s_eff = s × sprocket_circumference ×
+//! ARC_DISTANCE_SCALE`, the heading target is
+//! `yaw_start + σ × s_eff / radius`, signed by travel direction and Turn Side in
+//! the DMP yaw sense. DMP yaw is the truth for heading: a proportional-integral
+//! correction on the signed yaw error (positive means more turn in the commanded
+//! direction) adjusts the nominal inner/outer ratio as a curvature bias, with a
+//! clamp and anti-windup. The nominal track width and sprocket circumference are
+//! never calibrated, and the yaw-rate estimator is fed during the arc for the
+//! heading-handoff prediction and trace only, never in the in-flight law.
 //!
 //! # Straight lines
 //!
@@ -42,11 +45,19 @@
 //! integral correction still applies; the raw yaw and heading error stay in the
 //! trace. A continuous drive keeps the raw proportional law. Without a
 //! fresh yaw sample the drive keeps running open-loop on the encoders; there is
-//! no IMU-loss fault. The drive ramps down, hands off short, brakes and lands
-//! its travel through the Travel Landing's Braked Rest, stop measurement and
-//! travel Correction Steps. A drive that captured a heading reference then
-//! closes its rest heading in place against that reference through the shared
-//! heading landing; a drive with no yaw reference completes at Braked Rest.
+//! no IMU-loss fault.
+//!
+//! # Landing
+//!
+//! A target straight or arc drive ramps down, hands off short, brakes and lands
+//! its travel through the shared Travel Landing's Braked Rest, stop measurement
+//! and travel Correction Steps. A drive that captured a heading reference then
+//! closes its rest heading in place through the shared heading landing: the
+//! straight drive against its captured reference heading, and the arc against
+//! its commanded final heading `yaw_start + σ × arc_length / radius` with the
+//! ±0.5° strict policy. A drive with no yaw reference runs open loop on the
+//! encoders and completes at Braked Rest after the Travel Landing without a
+//! heading landing.
 //!
 //! It is a pure step machine. It never reads a clock, starts a sensor, commands
 //! a motor or allocates: every timestamp comes from the [`Observation`], and
@@ -66,12 +77,13 @@ use crate::{
     correction::{Correction, FineLandingPolicy, Handoff, HandoffTimes},
     travel::{self, ProgressMeasure, TravelHandoff, TravelHandoffTimes, TravelLanding, TravelTrackSeed},
     tuning::{
-        APPROACH_FLOOR_MARGIN, CURVE_YAW_KP, CURVE_YAW_MAX_CORRECTION, DriveTuning, ENCODER_ANOMALY_WINDOW_MS,
+        APPROACH_FLOOR_MARGIN, ARC_DISTANCE_SCALE, ARC_HEADING_TOLERANCE_DEG, ARC_IMU_KI, ARC_IMU_KP,
+        ARC_MAX_CURVATURE_BIAS, ARC_PROGRESS_TOLERANCE_REVS, DriveTuning, ENCODER_ANOMALY_WINDOW_MS,
         ENCODER_TIMEOUT_MS, HEADING_LANDING_TIMEOUT_MS, MAX_SPEED, STALL_TIMEOUT_MS, STARTUP_GRACE_MS,
         STRAIGHT_HEADING_FALLBACK_TOLERANCE_DEG, STRAIGHT_HEADING_TOLERANCE_DEG,
         STRAIGHT_IMU_CORRECTION_RATE_PER_100MS, STRAIGHT_IMU_CORRECTION_SCALE, STRAIGHT_IMU_DEADBAND_ENTER_DEG,
         STRAIGHT_IMU_DEADBAND_EXIT_DEG, STRAIGHT_IMU_HEADING_FILTER_TAU_MS, STRAIGHT_IMU_MAX_CORRECTION,
-        STRAIGHT_PROGRESS_TOLERANCE_REVS, TOLERANCE_REVS,
+        STRAIGHT_PROGRESS_TOLERANCE_REVS,
     },
     yaw_rate::PositionRateEstimator,
 };
@@ -125,6 +137,19 @@ const fn signed_speed(speed: u8, direction: DriveDirection) -> i8 {
     }
 }
 
+/// The DMP yaw sense of an arc's heading target per unit centreline progress.
+///
+/// DMP yaw increases counter-clockwise. Turn Side names the inner track in both
+/// travel directions, so a forward left arc and a reverse right arc turn
+/// counter-clockwise (`+1`), while a forward right arc and a reverse left arc
+/// turn clockwise (`-1`).
+const fn arc_turn_sign(direction: DriveDirection, turn: TurnDirection) -> f32 {
+    match (direction, turn) {
+        (DriveDirection::Forward, TurnDirection::Left) | (DriveDirection::Reverse, TurnDirection::Right) => 1.0,
+        (DriveDirection::Forward, TurnDirection::Right) | (DriveDirection::Reverse, TurnDirection::Left) => -1.0,
+    }
+}
+
 /// The next poll inside the heading-reference wait, never past its bound.
 const fn heading_poll_deadline(now_ms: u64, deadline_ms: u64) -> u64 {
     let polled = now_ms.saturating_add(HEADING_REFERENCE_POLL_MS);
@@ -157,12 +182,10 @@ enum Phase {
         /// Absolute time at which the next control tick may begin.
         deadline_ms: u64,
     },
-    /// The completion stop has been emitted; the terminal `Finished` follows.
-    Stopping,
-    /// The straight drive has handed off to the shared Travel Landing.
+    /// The drive has handed off to the shared Travel Landing.
     TravelLanding,
-    /// The straight drive has landed its travel and is closing the rest heading
-    /// in place through the shared heading landing.
+    /// The drive has landed its travel and is closing its rest heading in place
+    /// through the shared heading landing.
     HeadingLanding,
     /// The terminal `Finished` action has been emitted.
     Finished,
@@ -193,17 +216,22 @@ pub struct DistanceState {
     approach_floor: u8,
     /// Resolved robot-intrinsic drive tuning for the calibrated paths.
     tuning: DriveTuning,
-    /// Target revolutions for the left track sprocket.
+    /// Target revolutions for the left track sprocket (telemetry; arc targets
+    /// are nominal-geometry feed-forward scaled by the Arc Distance Scale).
     target_left_revs: f32,
-    /// Target revolutions for the right track sprocket.
+    /// Target revolutions for the right track sprocket (telemetry; arc targets
+    /// are nominal-geometry feed-forward scaled by the Arc Distance Scale).
     target_right_revs: f32,
-    /// Whether the left track is the inner (shorter) side for curves.
+    /// Whether the left track is the inner (shorter) side of an arc.
     inner_left: Option<bool>,
-    /// Target revolutions for the inner track sprocket.
-    target_inner_revs: f32,
-    /// Left speed scale relative to the max target (1.0 for the dominant track).
+    /// Target travel progress in sprocket revolutions: the straight distance,
+    /// or the arc's centreline arc length scaled by the Arc Distance Scale.
+    target_progress_revs: f32,
+    /// Left nominal speed scale relative to the max target (1.0 for the dominant
+    /// track).
     left_ratio: f32,
-    /// Right speed scale relative to the max target (1.0 for the dominant track).
+    /// Right nominal speed scale relative to the max target (1.0 for the dominant
+    /// track).
     right_ratio: f32,
     /// Accumulated left revolutions.
     accumulated_left_revs: f32,
@@ -216,13 +244,16 @@ pub struct DistanceState {
     /// Encoder counts per sprocket revolution, from the measured counts/cm and
     /// the sprocket circumference.
     counts_per_rev: f32,
-    /// Last IMU yaw sample for curve control (degrees).
-    curve_last_yaw_deg: Option<f32>,
-    /// Accumulated curve yaw delta (degrees).
-    curve_accumulated_yaw_deg: f32,
     /// IMU reference yaw captured at the first valid sample for straight-line
-    /// heading control.
+    /// heading control and the arc heading target.
     reference_yaw: Option<f32>,
+    /// Accumulated arc curvature-bias integral (ratio, clamped to the bias
+    /// clamp).
+    arc_heading_integral: f32,
+    /// Curvature bias currently applied to the nominal arc track ratio (ratio).
+    arc_curvature_bias: f32,
+    /// Yaw sample timestamp last folded into the arc heading integrator (ms).
+    arc_integral_sample_ms: u64,
     /// Filtered heading error for the quieted straight target-drive correction
     /// (degrees).
     straight_heading_filtered_error_deg: f32,
@@ -276,9 +307,6 @@ pub struct DistanceState {
     heading_landing: Option<Correction>,
     /// Where the step machine is between adapter actions.
     phase: Phase,
-    /// The terminal outcome, recorded when the completion stop is emitted and
-    /// published when `Finished` is emitted.
-    pending_outcome: Option<DriveOutcome>,
     /// The terminal outcome, present only once `Finished` has been emitted.
     outcome: Option<DriveOutcome>,
 }
@@ -308,10 +336,10 @@ impl DistanceState {
         // pulses-per-revolution constant remains in the drive path.
         let counts_per_rev = counts_per_cm * SPROCKET_CIRCUMFERENCE_CM;
 
-        let (target_left_revs, target_right_revs, inner_left, target_inner_revs) = match kind {
+        let (target_left_revs, target_right_revs, target_progress_revs, inner_left) = match kind {
             DriveDistanceKind::Straight { distance_cm } => {
                 let revolutions = to_revs(distance_cm, counts_per_cm, counts_per_rev);
-                (revolutions, revolutions, None, revolutions)
+                (revolutions, revolutions, revolutions, None)
             }
             DriveDistanceKind::CurveArc {
                 radius_cm,
@@ -328,10 +356,13 @@ impl DistanceState {
                 let safe_radius = radius_cm.max(0.001);
                 let left_arc_cm = arc_length_cm * (left_radius / safe_radius);
                 let right_arc_cm = arc_length_cm * (right_radius / safe_radius);
-                let left_revs = to_revs(left_arc_cm, counts_per_cm, counts_per_rev);
-                let right_revs = to_revs(right_arc_cm, counts_per_cm, counts_per_rev);
-                let inner_revs = if inner_left { left_revs } else { right_revs };
-                (left_revs, right_revs, Some(inner_left), inner_revs)
+                // The Arc Distance Scale divides the raw encoder progress target so
+                // the commanded heading delta stays `σ × arc_length / radius`.
+                let scaled_circumference = (ARC_DISTANCE_SCALE * SPROCKET_CIRCUMFERENCE_CM).max(0.001);
+                let left_revs = left_arc_cm / scaled_circumference;
+                let right_revs = right_arc_cm / scaled_circumference;
+                let progress_revs = arc_length_cm / scaled_circumference;
+                (left_revs, right_revs, progress_revs, Some(inner_left))
             }
         };
 
@@ -357,7 +388,7 @@ impl DistanceState {
             target_left_revs,
             target_right_revs,
             inner_left,
-            target_inner_revs,
+            target_progress_revs,
             left_ratio,
             right_ratio,
             accumulated_left_revs: 0.0,
@@ -365,9 +396,10 @@ impl DistanceState {
             accumulated_left_counts: 0,
             accumulated_right_counts: 0,
             counts_per_rev,
-            curve_last_yaw_deg: None,
-            curve_accumulated_yaw_deg: 0.0,
             reference_yaw: None,
+            arc_heading_integral: 0.0,
+            arc_curvature_bias: 0.0,
+            arc_integral_sample_ms: started_at_ms,
             straight_heading_filtered_error_deg: 0.0,
             straight_heading_integral: 0.0,
             straight_heading_filter_sample_ms: 0,
@@ -392,7 +424,6 @@ impl DistanceState {
             travel: None,
             heading_landing: None,
             phase: Phase::Start,
-            pending_outcome: None,
             outcome: None,
         }
     }
@@ -451,11 +482,6 @@ impl DistanceState {
                     self.control_tick(obs)
                 }
             }
-            Phase::Stopping => {
-                self.outcome = self.pending_outcome.take();
-                self.phase = Phase::Finished;
-                self.make_step(IntentAction::Finished)
-            }
             Phase::TravelLanding => self.travel_step(obs),
             Phase::HeadingLanding => self.heading_step(obs),
             Phase::Finished => self.make_step(IntentAction::Finished),
@@ -479,9 +505,9 @@ impl DistanceState {
         // zero progress before any motor command.
         let tolerance = match self.kind {
             DriveDistanceKind::Straight { .. } => STRAIGHT_PROGRESS_TOLERANCE_REVS,
-            DriveDistanceKind::CurveArc { .. } => TOLERANCE_REVS,
+            DriveDistanceKind::CurveArc { .. } => ARC_PROGRESS_TOLERANCE_REVS,
         };
-        if self.mode == Mode::Target && self.target_inner_revs <= tolerance {
+        if self.mode == Mode::Target && self.target_progress_revs <= tolerance {
             self.outcome = Some(DriveOutcome::Completed {
                 telemetry: CompletionTelemetry::DriveDistance {
                     achieved_left_revs: 0.0,
@@ -541,9 +567,8 @@ impl DistanceState {
         self.last_yaw_sample_ms = sample.timestamp_ms;
         self.reference_yaw = Some(sample.yaw_deg);
         self.reset_straight_heading_correction(sample.timestamp_ms);
-        if matches!(self.kind, DriveDistanceKind::Straight { .. }) {
-            self.heading_estimator.update(sample);
-        }
+        self.reset_arc_heading_correction(sample.timestamp_ms);
+        self.heading_estimator.update(sample);
     }
 
     /// Reset the quieted straight heading correction when the reference is
@@ -556,6 +581,15 @@ impl DistanceState {
         self.straight_heading_correction_active = false;
         self.straight_heading_correction = 0.0;
         self.straight_heading_correction_ms = timestamp_ms;
+    }
+
+    /// Reset the arc heading loop when the reference is captured: the curvature
+    /// bias and its integral start at zero and the integrator's sample clock
+    /// starts at the reference sample.
+    const fn reset_arc_heading_correction(&mut self, timestamp_ms: u64) {
+        self.arc_heading_integral = 0.0;
+        self.arc_curvature_bias = 0.0;
+        self.arc_integral_sample_ms = timestamp_ms;
     }
 
     /// Command the base speed scaled by the track ratios and wait one tick.
@@ -592,9 +626,9 @@ impl DistanceState {
                 // keeps following observations while the drive waits without
                 // encoder progress (for example during a control-phase stall).
                 // Only the diagnostic yaw is updated here: folding the sample
-                // into the heading-rate estimator or the curve yaw accumulator
-                // on a tick with no encoder progress would change the next
-                // control tick's commands.
+                // into the heading-rate estimator or the arc heading loop on a
+                // tick with no encoder progress would change the next control
+                // tick's commands.
                 self.record_yaw_sample(obs.yaw);
                 let deadline_ms = now_ms.saturating_add(CONTROL_INTERVAL_MS);
                 self.phase = Phase::Control { deadline_ms };
@@ -603,32 +637,19 @@ impl DistanceState {
             EncoderRead::Progress => {}
         }
 
-        // Only a target drive can finish and ramp.
+        // Only a target drive can finish and ramp. Straight and arc share the
+        // centreline progress, the Undershoot Handoff and the approach ramp; an
+        // arc's heading target follows that centreline progress.
         let base_speed = match self.mode {
-            Mode::Target => match self.kind {
-                DriveDistanceKind::Straight { .. } => {
-                    let remaining = self.target_inner_revs - self.progress_revs();
-                    if travel::should_handoff(remaining, self.travel_estimator.rate_per_ms(), self.travel_stop_model) {
-                        self.drain_imu(obs.yaw);
-                        self.begin_travel_landing(now_ms);
-                        return self.make_step(IntentAction::BrakeAll);
-                    }
-                    travel::approach_speed(self.base_speed, remaining.max(0.0), self.approach_floor)
+            Mode::Target => {
+                let remaining = self.target_progress_revs - self.progress_revs();
+                if travel::should_handoff(remaining, self.travel_estimator.rate_per_ms(), self.travel_stop_model) {
+                    self.drain_imu(obs.yaw);
+                    self.begin_travel_landing(now_ms);
+                    return self.make_step(IntentAction::BrakeAll);
                 }
-                DriveDistanceKind::CurveArc { .. } => {
-                    let remaining = (self.target_inner_revs - self.progress_revs()).max(0.0);
-                    if remaining <= TOLERANCE_REVS {
-                        // The terminal observation's yaw is the controller's final
-                        // heading even though no further correction is commanded.
-                        self.drain_imu(obs.yaw);
-                        let telemetry = self.make_telemetry(now_ms);
-                        self.pending_outcome = Some(DriveOutcome::Completed { telemetry });
-                        self.phase = Phase::Stopping;
-                        return self.make_step(IntentAction::SetTracks { left: 0, right: 0 });
-                    }
-                    travel::approach_speed(self.base_speed, remaining, self.approach_floor)
-                }
-            },
+                travel::approach_speed(self.base_speed, remaining.max(0.0), self.approach_floor)
+            }
             // No target: run at the commanded speed until an interrupt arrives.
             Mode::Continuous => self.base_speed.min(MAX_SPEED),
         };
@@ -727,7 +748,7 @@ impl DistanceState {
         self.accumulated_left_counts = self.accumulated_left_counts.saturating_add(u32::from(left_delta));
         self.accumulated_right_counts = self.accumulated_right_counts.saturating_add(u32::from(right_delta));
 
-        if self.mode == Mode::Target && matches!(self.kind, DriveDistanceKind::Straight { .. }) {
+        if self.mode == Mode::Target {
             let progress = self.progress_revs();
             self.travel_estimator.update(progress, measurement.timestamp_ms);
         }
@@ -739,7 +760,7 @@ impl DistanceState {
     ///
     /// Used by the wait paths where no control tick runs, so the reported
     /// heading stays live without feeding the heading-rate estimator or the
-    /// curve yaw accumulator (which would change the next commanded tracks).
+    /// heading loop (which would change the next commanded tracks).
     const fn record_yaw_sample(&mut self, sample: Option<YawSample>) {
         if let Some(sample) = sample {
             self.last_yaw_deg = Some(sample.yaw_deg);
@@ -747,40 +768,116 @@ impl DistanceState {
         }
     }
 
-    /// Fold the newest yaw sample into the heading or curve state.
+    /// Fold the newest yaw sample into the heading state.
     ///
     /// The observation carries only the newest sample, so there is nothing to
-    /// drain. Returns that sample for the correction.
+    /// drain. Returns that sample for the correction. The heading reference is
+    /// captured on the first fresh sample; the yaw-rate estimator is fed for
+    /// the handoff prediction and trace only.
     fn drain_imu(&mut self, sample: Option<YawSample>) -> Option<YawSample> {
         let sample = sample?;
         self.record_yaw_sample(Some(sample));
 
-        match self.kind {
-            DriveDistanceKind::Straight { .. } => {
-                if self.reference_yaw.is_none() {
-                    self.reference_yaw = Some(sample.yaw_deg);
-                    self.reset_straight_heading_correction(sample.timestamp_ms);
-                }
-                self.heading_estimator.update(sample);
-            }
-            DriveDistanceKind::CurveArc { .. } => {
-                if let Some(last_yaw) = self.curve_last_yaw_deg {
-                    let mut delta = sample.yaw_deg - last_yaw;
-                    if delta > 180.0 {
-                        delta -= 360.0;
-                    } else if delta < -180.0 {
-                        delta += 360.0;
-                    }
-                    self.curve_accumulated_yaw_deg += delta;
-                }
-                self.curve_last_yaw_deg = Some(sample.yaw_deg);
-            }
+        if self.reference_yaw.is_none() {
+            self.reference_yaw = Some(sample.yaw_deg);
+            self.reset_straight_heading_correction(sample.timestamp_ms);
+            self.reset_arc_heading_correction(sample.timestamp_ms);
         }
+        self.heading_estimator.update(sample);
 
         Some(sample)
     }
 
-    /// Apply the curve-ratio correction or the straight heading correction.
+    /// The arc's DMP yaw sign per unit centreline progress, from travel
+    /// direction and Turn Side.
+    const fn arc_turn_sign(&self) -> f32 {
+        match self.kind {
+            DriveDistanceKind::CurveArc { direction: turn, .. } => arc_turn_sign(self.direction, turn),
+            DriveDistanceKind::Straight { .. } => 1.0,
+        }
+    }
+
+    /// The arc's requested radius, guarded against a zero divide.
+    const fn arc_radius_cm(&self) -> f32 {
+        match self.kind {
+            DriveDistanceKind::CurveArc { radius_cm, .. } => radius_cm.max(0.001),
+            DriveDistanceKind::Straight { .. } => 1.0,
+        }
+    }
+
+    /// The arc heading target for the current centreline encoder progress.
+    ///
+    /// Progress is the centreline mean of both tracks converted with the
+    /// sprocket circumference and scaled by [`ARC_DISTANCE_SCALE`]; the target
+    /// is the captured start yaw plus `σ × s_eff / radius`, wrapped into
+    /// (−180, 180].
+    fn arc_target_yaw_deg(&self, reference_yaw: f32) -> f32 {
+        let progress_cm = self.progress_revs() * SPROCKET_CIRCUMFERENCE_CM;
+        let delta_deg = (progress_cm * ARC_DISTANCE_SCALE / self.arc_radius_cm()).to_degrees();
+        normalize_angle_deg(reference_yaw + self.arc_turn_sign() * delta_deg)
+    }
+
+    /// The arc's commanded final heading target `yaw_start + σ × arc_length /
+    /// radius`, wrapped into (−180, 180], seeded into the heading landing.
+    fn arc_final_target_yaw_deg(&self, reference_yaw: f32) -> Option<f32> {
+        let DriveDistanceKind::CurveArc {
+            radius_cm,
+            arc_length_cm,
+            ..
+        } = self.kind
+        else {
+            return None;
+        };
+        let delta_deg = (arc_length_cm / radius_cm.max(0.001)).to_degrees();
+        Some(normalize_angle_deg(reference_yaw + self.arc_turn_sign() * delta_deg))
+    }
+
+    /// Signed arc heading error in degrees: positive means the robot still needs
+    /// to turn in the commanded direction.
+    fn arc_heading_error_deg(&self, target_yaw_deg: f32, yaw_deg: f32) -> f32 {
+        self.arc_turn_sign() * yaw_delta_deg(yaw_deg, target_yaw_deg)
+    }
+
+    /// Update the arc heading loop for one control tick and return the
+    /// curvature bias applied to the nominal inner/outer ratio.
+    ///
+    /// The bias is a proportional-integral function of the signed DMP yaw error,
+    /// clamped to ±[`ARC_MAX_CURVATURE_BIAS`]. The integral advances only on a
+    /// fresh yaw sample timestamp, is clamped to the same bound and stops
+    /// integrating further into saturation (anti-windup). The yaw-rate estimator
+    /// is not part of this law.
+    #[allow(clippy::cast_precision_loss)]
+    fn arc_curvature_bias(&mut self, latest_imu: Option<YawSample>) -> f32 {
+        let Some(reference_yaw) = self.reference_yaw else {
+            return 0.0;
+        };
+        let Some(yaw_deg) = self.last_yaw_deg else {
+            return self.arc_curvature_bias;
+        };
+        let target_yaw_deg = self.arc_target_yaw_deg(reference_yaw);
+        let error_deg = self.arc_heading_error_deg(target_yaw_deg, yaw_deg);
+        let max_bias = ARC_MAX_CURVATURE_BIAS;
+
+        if let Some(sample) = latest_imu
+            && sample.timestamp_ms > self.arc_integral_sample_ms
+        {
+            let dt_ms = sample.timestamp_ms - self.arc_integral_sample_ms;
+            self.arc_integral_sample_ms = sample.timestamp_ms;
+            let step = ARC_IMU_KI * error_deg * (dt_ms as f32 / 1000.0);
+            let p_term = ARC_IMU_KP * error_deg;
+            let saturated_high = p_term + self.arc_heading_integral >= max_bias && step > 0.0;
+            let saturated_low = p_term + self.arc_heading_integral <= -max_bias && step < 0.0;
+            if !saturated_high && !saturated_low {
+                self.arc_heading_integral = (self.arc_heading_integral + step).clamp(-max_bias, max_bias);
+            }
+        }
+
+        let bias = (ARC_IMU_KP * error_deg + self.arc_heading_integral).clamp(-max_bias, max_bias);
+        self.arc_curvature_bias = bias;
+        bias
+    }
+
+    /// Apply the arc curvature bias or the straight heading correction.
     ///
     /// Only a target straight drive quiets its heading correction; a continuous
     /// drive keeps the raw proportional law on the newest yaw sample.
@@ -789,19 +886,18 @@ impl DistanceState {
         let mut left_ratio = self.left_ratio;
         let mut right_ratio = self.right_ratio;
 
-        if matches!(self.kind, DriveDistanceKind::CurveArc { .. }) && self.curve_last_yaw_deg.is_some() {
-            let left_cm = self.accumulated_left_revs * SPROCKET_CIRCUMFERENCE_CM;
-            let right_cm = self.accumulated_right_revs * SPROCKET_CIRCUMFERENCE_CM;
-            let direction_sign = match self.direction {
-                DriveDirection::Forward => 1.0,
-                DriveDirection::Reverse => -1.0,
-            };
-            let expected_yaw_rad = direction_sign * (right_cm - left_cm) / TRACK_WIDTH_CM;
-            let actual_yaw_rad = self.curve_accumulated_yaw_deg.to_radians();
-            let yaw_error = expected_yaw_rad - actual_yaw_rad;
-            let correction = (CURVE_YAW_KP * yaw_error).clamp(-CURVE_YAW_MAX_CORRECTION, CURVE_YAW_MAX_CORRECTION);
-            left_ratio = (left_ratio - correction).clamp(0.0, 1.0);
-            right_ratio = (right_ratio + correction).clamp(0.0, 1.0);
+        if matches!(self.kind, DriveDistanceKind::CurveArc { .. })
+            && self.reference_yaw.is_some()
+            && let Some(inner_left) = self.inner_left
+        {
+            let bias = self.arc_curvature_bias(latest_imu);
+            if inner_left {
+                left_ratio = (left_ratio - bias).clamp(0.0, 1.0);
+                right_ratio = (right_ratio + bias).clamp(0.0, 1.0);
+            } else {
+                left_ratio = (left_ratio + bias).clamp(0.0, 1.0);
+                right_ratio = (right_ratio - bias).clamp(0.0, 1.0);
+            }
         }
 
         let left_speed = roundf(f32::from(signed_base) * left_ratio) as i8;
@@ -957,8 +1053,15 @@ impl DistanceState {
         (left_target, right_target)
     }
 
-    /// Seed the shared Travel Landing from the straight Undershoot Handoff.
+    /// Seed the shared Travel Landing from the drive's Undershoot Handoff.
+    ///
+    /// Straight and arc both close the centreline progress target; the tolerance
+    /// is the straight progress tolerance or the arc progress tolerance (±2 cm).
     fn begin_travel_landing(&mut self, now_ms: u64) {
+        let tolerance_revs = match self.kind {
+            DriveDistanceKind::Straight { .. } => STRAIGHT_PROGRESS_TOLERANCE_REVS,
+            DriveDistanceKind::CurveArc { .. } => ARC_PROGRESS_TOLERANCE_REVS,
+        };
         let seed = TravelTrackSeed {
             counts_per_rev: self.counts_per_rev,
             measure: ProgressMeasure::Centerline,
@@ -971,8 +1074,8 @@ impl DistanceState {
             last_encoder_seen_ms: self.last_encoder_seen_ms,
         };
         self.travel = Some(TravelLanding::new(TravelHandoff {
-            target_revs: self.target_inner_revs,
-            tolerance_revs: STRAIGHT_PROGRESS_TOLERANCE_REVS,
+            target_revs: self.target_progress_revs,
+            tolerance_revs,
             direction: self.direction,
             track: seed,
             times: TravelHandoffTimes { now_ms },
@@ -1034,33 +1137,49 @@ impl DistanceState {
         self.make_step(action)
     }
 
-    /// Seed the shared heading landing from the straight intent's own state.
+    /// Seed the shared heading landing from the drive's own state.
     ///
-    /// The target is the leg's captured reference heading, the current yaw is
-    /// the newest yaw at travel completion, and the direction is the yaw sense
-    /// the positive remaining error points along. The estimator carries the
-    /// yaw-rate history; the stop model is fresh because the travel stop model
-    /// holds position stop behaviour, not yaw stop behaviour.
+    /// A straight drive closes its captured reference heading with the tighter
+    /// straight tolerance, bounded fallback and responsive short-step policy. An
+    /// arc closes its commanded final heading `yaw_start + σ × arc_length /
+    /// radius` with the ±0.5° strict policy (no fallback, rotation rate filter
+    /// and stop-observation gate). The current yaw is the newest yaw at travel
+    /// completion, and the direction is the yaw sense the positive remaining
+    /// error points along. The estimator carries the yaw-rate history; the stop
+    /// model is fresh because the travel stop model holds position stop
+    /// behaviour, not yaw stop behaviour.
     fn begin_heading_landing(&mut self, now_ms: u64) {
         let Some(reference_yaw) = self.reference_yaw else {
             return;
         };
         let yaw_deg = self.last_yaw_deg.unwrap_or(reference_yaw);
-        let residual = normalize_angle_deg(yaw_deg - reference_yaw);
+        let (target_yaw_deg, tolerance_deg, policy) = match self.kind {
+            DriveDistanceKind::Straight { .. } => (
+                reference_yaw,
+                STRAIGHT_HEADING_TOLERANCE_DEG,
+                FineLandingPolicy {
+                    fallback_tolerance_deg: Some(STRAIGHT_HEADING_FALLBACK_TOLERANCE_DEG),
+                    responsive_short_steps: true,
+                },
+            ),
+            DriveDistanceKind::CurveArc { .. } => (
+                self.arc_final_target_yaw_deg(reference_yaw).unwrap_or(reference_yaw),
+                ARC_HEADING_TOLERANCE_DEG,
+                FineLandingPolicy::strict(),
+            ),
+        };
+        let residual = normalize_angle_deg(yaw_deg - target_yaw_deg);
         let direction = if residual >= 0.0 {
             RotationDirection::Clockwise
         } else {
             RotationDirection::CounterClockwise
         };
         self.heading_landing = Some(Correction::new(Handoff {
-            target_yaw_deg: reference_yaw,
+            target_yaw_deg,
             yaw_deg,
             direction,
-            tolerance_deg: STRAIGHT_HEADING_TOLERANCE_DEG,
-            policy: FineLandingPolicy {
-                fallback_tolerance_deg: Some(STRAIGHT_HEADING_FALLBACK_TOLERANCE_DEG),
-                responsive_short_steps: true,
-            },
+            tolerance_deg,
+            policy,
             times: HandoffTimes {
                 sample_ms: self.last_yaw_sample_ms,
                 started_at_ms: self.started_at_ms,
@@ -1128,20 +1247,13 @@ impl DistanceState {
         }
     }
 
-    /// Compute travel progress for completion, the handoff and the trace.
+    /// Compute centreline travel progress for completion, the handoff, the arc
+    /// heading target and the trace.
     ///
-    /// A straight drive uses the centreline mean of both tracks, matching the
-    /// midpoint counts the Distance Calibration scale is measured with. A curve
-    /// closes its inner track.
+    /// Straight and arc both use the centreline mean of both tracks, matching the
+    /// midpoint counts the Distance Calibration scale is measured with.
     const fn progress_revs(&self) -> f32 {
-        match self.kind {
-            DriveDistanceKind::Straight { .. } => self.accumulated_left_revs.midpoint(self.accumulated_right_revs),
-            DriveDistanceKind::CurveArc { .. } => match self.inner_left {
-                Some(true) => self.accumulated_left_revs,
-                Some(false) => self.accumulated_right_revs,
-                None => self.accumulated_left_revs.midpoint(self.accumulated_right_revs),
-            },
-        }
+        self.accumulated_left_revs.midpoint(self.accumulated_right_revs)
     }
 
     /// Record a terminal failure and emit `Finished`.
@@ -1173,13 +1285,43 @@ impl DistanceState {
         }
     }
 
+    /// The trace's target yaw and signed heading error for the current kind: a
+    /// straight drive's captured reference, or the arc's in-flight progress
+    /// target (or its commanded final target once the heading landing owns it).
+    #[cfg(feature = "trace")]
+    fn trace_target_yaw_and_error(&self, heading_landing: bool) -> (Option<f32>, Option<f32>) {
+        let target_yaw_deg = match self.kind {
+            DriveDistanceKind::Straight { .. } => self.reference_yaw,
+            DriveDistanceKind::CurveArc { .. } => self.reference_yaw.map(|reference_yaw| {
+                if heading_landing {
+                    self.arc_final_target_yaw_deg(reference_yaw).unwrap_or(reference_yaw)
+                } else {
+                    self.arc_target_yaw_deg(reference_yaw)
+                }
+            }),
+        };
+        let heading_error_deg = match (self.kind, target_yaw_deg, self.last_yaw_deg) {
+            (DriveDistanceKind::Straight { .. }, Some(reference_yaw), Some(yaw_deg)) => {
+                Some(yaw_delta_deg(reference_yaw, yaw_deg))
+            }
+            (DriveDistanceKind::CurveArc { .. }, Some(target_yaw), Some(yaw_deg)) => {
+                Some(self.arc_heading_error_deg(target_yaw, yaw_deg))
+            }
+            _ => None,
+        };
+        (target_yaw_deg, heading_error_deg)
+    }
+
     /// A snapshot of the decision behind `action`.
     ///
-    /// Before the straight rest heading landing the distance intent has no
-    /// remaining angle, so `remaining_deg` is zero; during it the shared
-    /// heading landing supplies the remaining angle and correction fields. The
-    /// latest yaw, captured heading reference, track speeds and wait deadline
-    /// stay valid throughout.
+    /// Before the rest heading landing the distance intent has no remaining
+    /// angle, so `remaining_deg` is zero; during it the shared heading landing
+    /// supplies the remaining angle and correction fields. A straight drive's
+    /// `target_yaw_deg` is its captured reference; an arc's follows its current
+    /// centreline progress while in flight and travel, and its commanded final
+    /// target while the heading landing closes it. The arc curvature bias and its
+    /// integral are reported while the arc is in flight. The latest yaw, track
+    /// speeds and wait deadline stay valid throughout.
     #[cfg(feature = "trace")]
     fn trace(&self, action: IntentAction) -> crate::Trace {
         let (left, right) = match action {
@@ -1194,10 +1336,10 @@ impl DistanceState {
         };
         let travel = self.travel.as_ref();
         let heading = self.heading_landing.as_ref();
-        let straight_target = self.mode == Mode::Target && matches!(self.kind, DriveDistanceKind::Straight { .. });
+        let target_kind = self.mode == Mode::Target;
         let (travel_rate_revs_per_ms, predicted_rest_revs) = match travel {
             Some(travel) => (travel.rate_revs_per_ms(), Some(travel.predicted_rest_revs())),
-            None if straight_target => {
+            None if target_kind => {
                 let rate = self.travel_estimator.rate_per_ms();
                 let predicted = self
                     .travel_stop_model
@@ -1206,7 +1348,12 @@ impl DistanceState {
             }
             None => (None, None),
         };
-        let yaw_rate_deg_per_ms = heading.and_then(Correction::yaw_rate_deg_per_ms);
+        let yaw_rate_deg_per_ms = heading
+            .and_then(Correction::yaw_rate_deg_per_ms)
+            .or_else(|| match self.kind {
+                DriveDistanceKind::CurveArc { .. } => self.heading_estimator.rate_deg_per_ms(),
+                DriveDistanceKind::Straight { .. } => None,
+            });
         let predicted_rest_yaw_deg = heading.map(Correction::predicted_rest_yaw_deg);
         let correction_step = heading.map_or_else(
             || travel.map(TravelLanding::step_index),
@@ -1229,27 +1376,24 @@ impl DistanceState {
             |correction| Some(correction.stalled()),
         );
 
+        let (target_yaw_deg, heading_error_deg) = self.trace_target_yaw_and_error(heading.is_some());
+        let arc_in_flight = matches!(self.kind, DriveDistanceKind::CurveArc { .. })
+            && matches!(
+                self.phase,
+                Phase::Start | Phase::HeadingWait { .. } | Phase::Control { .. }
+            );
+
         crate::Trace {
             yaw_deg: self.last_yaw_deg,
-            // Only a straight drive has a heading target; a curve steers on the
-            // encoder expectation and the accumulated IMU yaw instead.
-            target_yaw_deg: match self.kind {
-                DriveDistanceKind::Straight { .. } => self.reference_yaw,
-                DriveDistanceKind::CurveArc { .. } => None,
-            },
+            target_yaw_deg,
             remaining_deg: heading.map_or(0.0, Correction::remaining_deg),
             remaining_revs: match self.mode {
-                Mode::Target => (self.target_inner_revs - self.progress_revs()).max(0.0),
+                Mode::Target => (self.target_progress_revs - self.progress_revs()).max(0.0),
                 Mode::Continuous => 0.0,
             },
             achieved_left_revs: self.accumulated_left_revs,
             achieved_right_revs: self.accumulated_right_revs,
-            heading_error_deg: match (self.kind, self.reference_yaw, self.last_yaw_deg) {
-                (DriveDistanceKind::Straight { .. }, Some(reference_yaw), Some(yaw_deg)) => {
-                    Some(yaw_delta_deg(reference_yaw, yaw_deg))
-                }
-                _ => None,
-            },
+            heading_error_deg,
             left,
             right,
             deadline_ms,
@@ -1269,6 +1413,8 @@ impl DistanceState {
             correction_effort,
             correction_retry,
             correction_stalled,
+            arc_curvature_bias: arc_in_flight.then_some(self.arc_curvature_bias),
+            arc_integral_bias: arc_in_flight.then_some(self.arc_heading_integral),
         }
     }
 }
